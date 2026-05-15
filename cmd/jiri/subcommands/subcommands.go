@@ -125,9 +125,9 @@ type helpTopicCmd struct {
 	topic
 }
 
-func (t *helpTopicCmd) Name() string             { return t.topic.Name }
-func (t *helpTopicCmd) Synopsis() string         { return t.topic.Short }
-func (t *helpTopicCmd) Usage() string            { return t.topic.Long }
+func (t *helpTopicCmd) Name() string           { return t.topic.Name }
+func (t *helpTopicCmd) Synopsis() string       { return t.topic.Short }
+func (t *helpTopicCmd) Usage() string          { return t.topic.Long }
 func (t *helpTopicCmd) SetFlags(*flag.FlagSet) {}
 func (t *helpTopicCmd) Execute(ctx context.Context, _ *flag.FlagSet, _ ...any) subcommands.ExitStatus {
 	env := cmdline.EnvFromContext(ctx)

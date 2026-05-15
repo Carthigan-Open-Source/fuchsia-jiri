@@ -49,7 +49,7 @@ func newExponentialBackoff(initialInterval time.Duration, maxInterval time.Durat
 }
 
 func (e *exponentialBackoff) nextBackoff() time.Duration {
-	next := time.Duration(float64(e.InitialInterval)*math.Pow(e.Multiplier, float64(e.Iteration)))
+	next := time.Duration(float64(e.InitialInterval) * math.Pow(e.Multiplier, float64(e.Iteration)))
 	e.Iteration++
 	return min(next, e.MaxInterval)
 }

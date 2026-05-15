@@ -83,25 +83,25 @@ func TestResolvePackages(t *testing.T) {
 			PackageName: "gn/gn/linux-amd64",
 			VersionTag:  "git_revision:bdb0fd02324b120cacde634a9235405061c8ea06",
 			InstanceID:  "0uGjKAZkJXPZjtYktgEwHiNbwsut_qRsk7ZCGGxi82IC",
-			LocalPath: "buildtools/{{.OS}}-x64",
+			LocalPath:   "buildtools/{{.OS}}-x64",
 		},
 		{
 			PackageName: "gn/gn/mac-amd64",
 			VersionTag:  "git_revision:bdb0fd02324b120cacde634a9235405061c8ea06",
 			InstanceID:  "rN2F641yR4Bj-H1q8OwC_RiqRpUYxy3hryzRfPER9wcC",
-			LocalPath: "buildtools/{{.OS}}-x64",
+			LocalPath:   "buildtools/{{.OS}}-x64",
 		},
 		{
 			PackageName: "infra/tools/luci/vpython/linux-amd64",
 			VersionTag:  "git_revision:9a931a5307c46b16b1c12e01e8239d4a73830b89",
 			InstanceID:  "uCjugbKg6wMIF6_H_BHECZQdcGRebhnZ6LzSodPHQ7AC",
-			LocalPath: "buildtools/{{.OS}}-x64",
+			LocalPath:   "buildtools/{{.OS}}-x64",
 		},
 		{
 			PackageName: "infra/tools/luci/vpython/mac-amd64",
 			VersionTag:  "git_revision:9a931a5307c46b16b1c12e01e8239d4a73830b89",
 			InstanceID:  "yAdok-mh5vfwq1vCAHprmejM9iE7R1t9Wn6RxrWmAAEC",
-			LocalPath: "buildtools/{{.OS}}-x64",
+			LocalPath:   "buildtools/{{.OS}}-x64",
 		},
 	}
 	if err := os.WriteFile(fakeroot.X.JiriManifestFile(), pkgData, 0644); err != nil {
