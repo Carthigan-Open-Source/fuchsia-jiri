@@ -752,6 +752,7 @@ func (g *Git) FetchRefspec(remote, refspec string, opts ...FetchOpt) error {
 	fetchTag := ""
 	updateHeadOk := false
 	jobs := uint(0)
+	force := false
 	for _, opt := range opts {
 		switch typedOpt := opt.(type) {
 		case TagsOpt:
@@ -770,6 +771,8 @@ func (g *Git) FetchRefspec(remote, refspec string, opts ...FetchOpt) error {
 			updateHeadOk = bool(typedOpt)
 		case JobsOpt:
 			jobs = uint(typedOpt)
+		case ForceOpt:
+			force = bool(typedOpt)
 		}
 	}
 	args := []string{}
@@ -779,6 +782,9 @@ func (g *Git) FetchRefspec(remote, refspec string, opts ...FetchOpt) error {
 	}
 	if tags {
 		args = append(args, "--tags")
+	}
+	if force {
+		args = append(args, "--force")
 	}
 	if depth > 0 {
 		args = append(args, "--depth", strconv.Itoa(depth))

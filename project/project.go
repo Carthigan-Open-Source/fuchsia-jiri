@@ -1929,19 +1929,40 @@ func checkoutHeadRevision(jirix *jiri.X, project Project, forceCheckout bool) er
 		gitutil.DetachOpt(true),
 		gitutil.ForceOpt(forceCheckout),
 	}
-	err = git.Checkout(revision, opts...)
-	if err == nil {
+
+	initCheckoutErr := git.Checkout(revision, opts...)
+	if initCheckoutErr == nil {
 		return nil
 	}
-	jirix.Logger.Debugf("Checkout %s to head revision %s failed, fallback to fetch: %v", project.Name, revision, err)
-	if project.Revision != "" && project.Revision != "HEAD" {
-		if err2 := git.FetchRefspec("origin", project.Revision); err2 != nil {
-			return fmt.Errorf("error while fetching after failed to checkout revision %s for project %s (%s): %s\ncheckout error: %v", revision, project.Name, project.Path, err2, err)
+	jirix.Logger.Debugf("Initial checkout of %s to head revision %s failed, falling back to fetch: %v", project.Name, revision, initCheckoutErr)
+
+	// Primary fallback: If the checkout failed and it's a pinned revision,
+	// assume that we don't have the revision fetched locally and try to fetch
+	// it.
+	if project.Revision == "" || project.Revision == "HEAD" {
+		return fmt.Errorf("failed to checkout revision %s for project %s: %w", revision, project.Name, initCheckoutErr)
+	}
+	if fetchRefspecErr := git.FetchRefspec("origin", project.Revision); fetchRefspecErr != nil {
+		jirix.Logger.Debugf("Fetch specific revision failed for project %s, trying to fetch tags as fallback: %v", project.Name, fetchRefspecErr)
+
+		// Secondary fallback: Fetch all tags. Gitiles sometimes doesn't return
+		// revisions that are only reachable from tags rather than branches, so
+		// by fetching tags we hope to force Gitiles to return the desired
+		// revision.
+		if fetchTagsErr := git.Fetch("origin", gitutil.TagsOpt(true)); fetchTagsErr != nil {
+			return fmt.Errorf("error while fetching tags after failed to checkout revision %s for project %s (%s): %w\n(fetch refspec error: %v, checkout error: %v)",
+				revision, project.Name, project.Path, fetchTagsErr, fetchRefspecErr, initCheckoutErr)
 		}
-		return git.Checkout(revision, opts...)
 	}
 
-	return err
+	// Retry checkout after either successful FetchRefspec or successful tag
+	// fetch.
+	if checkoutAfterFetchErr := git.Checkout(revision, opts...); checkoutAfterFetchErr != nil {
+		return fmt.Errorf("error while checking out after fetching for revision %s for project %s (%s): %w\ncheckout error: %v",
+			revision, project.Name, project.Path, checkoutAfterFetchErr, initCheckoutErr)
+	}
+
+	return nil
 }
 
 func tryRebase(jirix *jiri.X, project Project, branch string) (bool, error) {
@@ -2244,6 +2265,18 @@ func updateOrCreateCache(jirix *jiri.X, dir, remote, branch, revision string, de
 			jirix.Logger.Warningf("set remote.origin.fetch failed under git cache directory %q due to error: %v", dir, err)
 			return errCacheCorruption
 		}
+		// Configure the cache to automatically prune remote-tracking branches
+		// and tags. This prevents stale tags deleted on the remote from
+		// accumulating in the shared local cache and causing gradual disk and
+		// reference-parsing bloat.
+		if err := scm.Config("fetch.prune", "true"); err != nil {
+			jirix.Logger.Warningf("set fetch.prune failed under git cache directory %q due to error: %v", dir, err)
+			return errCacheCorruption
+		}
+		if err := scm.Config("fetch.pruneTags", "true"); err != nil {
+			jirix.Logger.Warningf("set fetch.pruneTags failed under git cache directory %q due to error: %v", dir, err)
+			return errCacheCorruption
+		}
 		if jirix.UsePartialClone(remote) {
 			if err := scm.AddOrReplacePartialRemote("origin", remote); err != nil {
 				return err
@@ -2266,9 +2299,29 @@ func updateOrCreateCache(jirix *jiri.X, dir, remote, branch, revision string, de
 			// Use --update-head-ok here to force fetch to update the current branch.
 			// This is used in the case of a partial clone having a working tree
 			// checked out in the cache.
-			if err := scm.FetchRefspec("origin", refspec,
-				gitutil.DepthOpt(depth), gitutil.PruneOpt(true), gitutil.UpdateShallowOpt(true), gitutil.UpdateHeadOkOpt(true)); err != nil {
+			fetchOpts := []gitutil.FetchOpt{
+				gitutil.DepthOpt(depth),
+				gitutil.PruneOpt(true),
+				gitutil.UpdateShallowOpt(true),
+				gitutil.UpdateHeadOkOpt(true),
+				// Always fetch with force in mirror cache updates to
+				// automatically overwrite and resolve branch or tag clobbering
+				// rejections (e.g., if a tag was force-updated on the remote)
+				// without crashing the sync.
+				gitutil.ForceOpt(true),
+			}
+			if err := scm.FetchRefspec("origin", refspec, fetchOpts...); err != nil {
 				return err
+			}
+			// If the desired revision is not available after a branch fetch,
+			// fall back to fetching tags with force. Skip this fallback if the
+			// revision is "HEAD", as HEAD is a branch reference and is
+			// guaranteed to be up-to-date after branch fetch.
+			if depth == 0 && revision != "HEAD" && !scm.IsRevAvailable(jirix, remote, revision) {
+				jirix.Logger.Debugf("Revision %s not available after branch fetch for project %s, trying tag fetch fallback", revision, remote)
+				if err := scm.FetchRefspec("origin", refspec, append(fetchOpts, gitutil.TagsOpt(true))...); err != nil {
+					return err
+				}
 			}
 			if jirix.UsePartialClone(remote) {
 				if err := scm.Checkout(revision, gitutil.DetachOpt(true), gitutil.ForceOpt(true)); err != nil {

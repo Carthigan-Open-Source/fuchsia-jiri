@@ -1645,6 +1645,72 @@ func TestTagNotContainedInBranch(t *testing.T) {
 	}
 }
 
+func TestCommitOnlyReachableFromTag(t *testing.T) {
+	t.Parallel()
+
+	localProjects, fake := setupUniverse(t)
+
+	if err := fake.UpdateUniverse(false); err != nil {
+		t.Fatal(err)
+	}
+
+	gitRemote := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
+	if err := gitRemote.CreateAndCheckoutBranch("temp-branch"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create commit reachable only via a tag
+	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "tag-only commit")
+	commitRev, _ := gitRemote.CurrentRevision()
+	if err := gitRemote.CreateLightweightTag("my-tag"); err != nil {
+		t.Fatalf("Creating tag: %s", err)
+	}
+	if err := gitRemote.Checkout("main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitRemote.DeleteBranch("temp-branch", gitutil.ForceOpt(true)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pin the revision in the manifest to the COMMIT HASH
+	m, err := fake.ReadRemoteManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects := []project.Project{}
+	for _, p := range m.Projects {
+		if p.Name == localProjects[1].Name {
+			p.Revision = commitRev
+		}
+		projects = append(projects, p)
+	}
+	m.Projects = projects
+	if err := fake.WriteRemoteManifest(m); err != nil {
+		t.Fatal(err)
+	}
+
+	// Configure the remote git repository to NOT allow fetching arbitrary SHA1s.
+	// This simulates Gerrit/Gitiles behavior and forces FetchRefspec to fail,
+	// exercising the new fallback to Fetch tags.
+	if err := gitRemote.Config("uploadpack.allowAnySHA1InWant", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitRemote.Config("uploadpack.allowReachableSHA1InWant", "false"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run update, which should trigger the checkout fallback to tags
+	if err := fake.UpdateUniverse(false); err != nil {
+		t.Fatal(err)
+	}
+
+	gitLocal := gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[1].Path))
+	localRev, _ := gitLocal.CurrentRevision()
+	if commitRev != localRev {
+		t.Fatalf("Expected local revision %q, got %q", commitRev, localRev)
+	}
+}
+
 // TestCheckoutSnapshotUrl tests checking out snapshot functionality from a url
 func TestCheckoutSnapshotUrl(t *testing.T) {
 	t.Parallel()

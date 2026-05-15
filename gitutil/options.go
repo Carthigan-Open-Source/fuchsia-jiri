@@ -49,6 +49,7 @@ type ForceOpt bool
 func (ForceOpt) checkoutOpt()     {}
 func (ForceOpt) deleteBranchOpt() {}
 func (ForceOpt) pushOpt()         {}
+func (ForceOpt) fetchOpt()        {}
 
 type DetachOpt bool
 
