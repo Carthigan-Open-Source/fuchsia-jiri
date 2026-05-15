@@ -25,6 +25,11 @@ import (
 	"go.fuchsia.dev/jiri/project"
 )
 
+func TestMain(m *testing.M) {
+	jiritest.IsolateGitEnv()
+	os.Exit(m.Run())
+}
+
 func dirExists(dirname string) error {
 	fileInfo, err := os.Stat(dirname)
 	if err != nil {

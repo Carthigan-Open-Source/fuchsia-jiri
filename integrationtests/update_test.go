@@ -5,13 +5,20 @@
 package integrationtests
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/project"
 )
+
+func TestMain(m *testing.M) {
+	jiritest.IsolateGitEnv()
+	os.Exit(m.Run())
+}
 
 func TestSimpleProject(t *testing.T) {
 	t.Parallel()

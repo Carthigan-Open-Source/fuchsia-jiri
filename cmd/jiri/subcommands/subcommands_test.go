@@ -7,11 +7,18 @@ package subcommands
 import (
 	"context"
 	"fmt"
+	"os"
 	"testing"
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri/cmdline"
+	"go.fuchsia.dev/jiri/jiritest"
 )
+
+func TestMain(m *testing.M) {
+	jiritest.IsolateGitEnv()
+	os.Exit(m.Run())
+}
 
 func TestErrToExitStatus(t *testing.T) {
 	t.Parallel()

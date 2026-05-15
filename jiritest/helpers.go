@@ -1,0 +1,32 @@
+// Copyright 2026 The Fuchsia Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package jiritest
+
+import (
+	"os"
+)
+
+// IsolateGitEnv isolates the test environment from system-wide and global Git
+// configurations, preventing Git from reading global or system-wide Git
+// configurations (such as globally registered 'git-secrets' hooks on corporate
+// gLinux workstations). This avoids process fork storms and disk I/O contention
+// under high test concurrency that would dramatically slow down tests, while
+// allowing local repository hooks to function normally.
+//
+// It should be called inside the TestMain(m *testing.M) function of any Jiri
+// package test suite that initializes mock Git repositories, makes commits, or
+// runs external git commands to prevent local workstation settings (like
+// security hooks) from affecting or slowing down test execution.
+func IsolateGitEnv() {
+	// Bypasses system-wide config files (e.g., /etc/gitconfig) in Git versions
+	// >= 1.7.12 to prevent system-level hooks from being loaded.
+	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	// Bypasses the user's global configuration (e.g., ~/.gitconfig) in Git
+	// versions >= 2.32.0 to ensure tests are unaffected by local user settings.
+	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	// Bypasses system-wide configuration in Git versions >= 2.32.0, acting as
+	// defense-in-depth alongside GIT_CONFIG_NOSYSTEM.
+	os.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+}
