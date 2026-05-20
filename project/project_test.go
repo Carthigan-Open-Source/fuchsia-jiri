@@ -27,7 +27,7 @@ import (
 
 func TestMain(m *testing.M) {
 	jiritest.IsolateGitEnv()
-	os.Exit(m.Run())
+	m.Run()
 }
 
 func dirExists(dirname string) error {

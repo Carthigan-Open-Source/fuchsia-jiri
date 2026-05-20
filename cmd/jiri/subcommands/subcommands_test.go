@@ -7,7 +7,6 @@ package subcommands
 import (
 	"context"
 	"fmt"
-	"os"
 	"testing"
 
 	"github.com/google/subcommands"
@@ -17,7 +16,7 @@ import (
 
 func TestMain(m *testing.M) {
 	jiritest.IsolateGitEnv()
-	os.Exit(m.Run())
+	m.Run()
 }
 
 func TestErrToExitStatus(t *testing.T) {

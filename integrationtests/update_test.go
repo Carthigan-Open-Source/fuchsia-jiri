@@ -5,7 +5,6 @@
 package integrationtests
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,7 +16,7 @@ import (
 
 func TestMain(m *testing.M) {
 	jiritest.IsolateGitEnv()
-	os.Exit(m.Run())
+	m.Run()
 }
 
 func TestSimpleProject(t *testing.T) {
