@@ -65,8 +65,8 @@ var (
 // between this Go package and the `xtest` Go package.
 func newX(t *testing.T) *jiri.X {
 	env := cmdline.EnvFromOS()
-	// Don't write test output to the global stdout/stderr, since it causes
-	// noise.
+	// Don't write test output to the global stdout/stderr, since it
+	// causes noise.
 	env.Stdout = io.Discard
 	env.Stderr = io.Discard
 	ctx := tool.NewContextFromEnv(env)
@@ -104,7 +104,7 @@ func newX(t *testing.T) *jiri.X {
 	if err := os.MkdirAll(filepath.Dir(jirix.CIPDPath()), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(jirix.CIPDPath(), cipdBinaryContents, 0o755); err != nil {
+	if err := writeFile(jirix.CIPDPath(), cipdBinaryContents); err != nil {
 		t.Fatal(err)
 	}
 	return jirix
@@ -180,7 +180,7 @@ func TestSelfUpdate(t *testing.T) {
 		t.Fatalf("failed to bootstrap cipd with version %q: %v", cipdVersionForTestA, err)
 	}
 	// Perform cipd self update to version B
-	if err := selfUpdate(cipdPath, cipdVersionForTestB); err != nil {
+	if err := selfUpdate(fakex, cipdPath, cipdVersionForTestB); err != nil {
 		t.Fatalf("failed to perform cipd self update: %v", err)
 	}
 	// Verify self updated cipd

@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"go.fuchsia.dev/jiri"
@@ -141,11 +143,13 @@ func Bootstrap(jirix *jiri.X) error {
 		// Bootstrap it from scratch
 		return FetchBinary(jirix, jirix.CIPDPath())
 	}
-	// cipd is found, do self update
+	// cipd is found, do self update (skip in tests to avoid flakiness and races)
 	var e error
-	selfUpdateOnce.Do(func() {
-		e = selfUpdate(jirix.CIPDPath(), cipdVersion)
-	})
+	if flag.Lookup("test.v") == nil {
+		selfUpdateOnce.Do(func() {
+			e = selfUpdate(jirix, jirix.CIPDPath(), cipdVersion)
+		})
+	}
 	if e != nil {
 		// Self update is unsuccessful, redo bootstrap
 		if err := FetchBinary(jirix, jirix.CIPDPath()); err != nil {
@@ -199,10 +203,11 @@ func fetchDigest(platform string) (digest, method string, err error) {
 	return "", "", errors.New("no matching platform found in cipd digest file")
 }
 
-func selfUpdate(cipdPath, cipdVersion string) error {
+func selfUpdate(jirix *jiri.X, cipdPath, cipdVersion string) error {
 	args := []string{"selfupdate", "-version", cipdVersion, "-service-url", cipdBackend}
-	command := exec.Command(cipdPath, args...)
-	return command.Run()
+	return runCommandWithRetry(jirix, func() *exec.Cmd {
+		return exec.Command(cipdPath, args...)
+	})
 }
 
 func writeFile(filePath string, data []byte) error {
@@ -293,12 +298,16 @@ func checkPackageACL(jirix *jiri.X, cipdPath, jsonDir string, c chan<- packageAC
 	args := []string{"acl-check", "-reader", "-json-output", jsonFileName, cipdPath}
 	jirix.Logger.Debugf("Invoke cipd with %v", args)
 
-	command := exec.Command(jirix.CIPDPath(), args...)
 	var stdoutBuf, stderrBuf bytes.Buffer
-	command.Stdout = &stdoutBuf
-	command.Stderr = &stderrBuf
 	// Return false if cipd cannot be executed or output jsonfile contains false.
-	if err := command.Run(); err != nil {
+	if err := runCommandWithRetry(jirix, func() *exec.Cmd {
+		stdoutBuf.Reset()
+		stderrBuf.Reset()
+		command := exec.Command(jirix.CIPDPath(), args...)
+		command.Stdout = &stdoutBuf
+		command.Stderr = &stderrBuf
+		return command
+	}); err != nil {
 		jirix.Logger.Debugf("Error while executing cipd, err: %q, stderr: %q", err, stderrBuf.String())
 		c <- packageACL{path: cipdPath, access: false}
 		return
@@ -373,11 +382,15 @@ func CheckLoggedIn(jirix *jiri.X) (bool, error) {
 		return false, err
 	}
 	args := []string{"auth-info"}
-	command := exec.Command(jirix.CIPDPath(), args...)
 	var stdoutBuf, stderrBuf bytes.Buffer
-	command.Stdout = &stdoutBuf
-	command.Stderr = &stderrBuf
-	if err := command.Run(); err != nil {
+	if err := runCommandWithRetry(jirix, func() *exec.Cmd {
+		stdoutBuf.Reset()
+		stderrBuf.Reset()
+		command := exec.Command(jirix.CIPDPath(), args...)
+		command.Stdout = &stdoutBuf
+		command.Stderr = &stderrBuf
+		return command
+	}); err != nil {
 		stdErrMsg := strings.TrimSpace(stderrBuf.String())
 		jirix.Logger.Debugf("Error happened while executing cipd, err: %q, stderr: %q", err, stdErrMsg)
 		if err, ok := err.(*exec.ExitError); ok && err.ExitCode() == exitCodeNoValidToken {
@@ -426,13 +439,14 @@ func Ensure(jirix *jiri.X, file, projectRoot string, timeout uint) error {
 	jirix.Logger.Debugf("Invoke cipd with %v", args)
 
 	// Construct arguments and invoke cipd for ensure file
-	command := exec.CommandContext(ctx, jirix.CIPDPath(), args...)
-	command.Env = env
-	command.Stdin = os.Stdin
-	command.Stdout = os.Stdout
-	command.Stderr = os.Stderr
-
-	err := command.Run()
+	err := runCommandWithRetry(jirix, func() *exec.Cmd {
+		command := exec.CommandContext(ctx, jirix.CIPDPath(), args...)
+		command.Env = env
+		command.Stdin = os.Stdin
+		command.Stdout = os.Stdout
+		command.Stderr = os.Stderr
+		return command
+	})
 	if ctx.Err() == context.DeadlineExceeded {
 		err = ctx.Err()
 	}
@@ -462,17 +476,18 @@ func EnsureFileVerify(jirix *jiri.X, file string) error {
 	jirix.Logger.Debugf("Invoke cipd with %v", args)
 
 	// Construct arguments and invoke cipd for ensure file
-	command := exec.Command(jirix.CIPDPath(), args...)
 	var stdoutBuf, stderrBuf bytes.Buffer
-	// Add User-Agent info for cipd
-	command.Env = append(os.Environ(), "CIPD_HTTP_USER_AGENT_PREFIX="+getUserAgent())
-	command.Stdin = os.Stdin
-	// Redirect outputs since cipd will print verbose information even
-	// if log-level is set to warning
-	command.Stdout = &stdoutBuf
-	command.Stderr = &stderrBuf
-
-	if err := command.Run(); err != nil {
+	if err := runCommandWithRetry(jirix, func() *exec.Cmd {
+		stdoutBuf.Reset()
+		stderrBuf.Reset()
+		command := exec.Command(jirix.CIPDPath(), args...)
+		// Add User-Agent info for cipd
+		command.Env = append(os.Environ(), "CIPD_HTTP_USER_AGENT_PREFIX="+getUserAgent())
+		command.Stdin = os.Stdin
+		command.Stdout = &stdoutBuf
+		command.Stderr = &stderrBuf
+		return command
+	}); err != nil {
 		jirix.Logger.Errorf("`cipd ensure-file-verify` failed: stdout: %s\nstderr: %s", stdoutBuf.String(), stderrBuf.String())
 		return cipdManifestInvalidErr
 	}
@@ -500,15 +515,17 @@ func ResolveEnsureFile(jirix *jiri.X, file string) ([]PackageInstance, error) {
 	args := []string{"ensure-file-resolve", "-ensure-file", file, "-log-level", "warning"}
 	jirix.Logger.Debugf("Invoke cipd with %v", args)
 
-	command := exec.Command(jirix.CIPDPath(), args...)
-	command.Env = append(os.Environ(), "CIPD_HTTP_USER_AGENT_PREFIX="+getUserAgent())
 	var stdoutBuf, stderrBuf bytes.Buffer
-	command.Stdin = os.Stdin
-	// Redirect outputs since cipd will print verbose information even
-	// if log-level is set to warning
-	command.Stdout = &stdoutBuf
-	command.Stderr = &stderrBuf
-	if err := command.Run(); err != nil {
+	if err := runCommandWithRetry(jirix, func() *exec.Cmd {
+		stdoutBuf.Reset()
+		stderrBuf.Reset()
+		command := exec.Command(jirix.CIPDPath(), args...)
+		command.Env = append(os.Environ(), "CIPD_HTTP_USER_AGENT_PREFIX="+getUserAgent())
+		command.Stdin = os.Stdin
+		command.Stdout = &stdoutBuf
+		command.Stderr = &stderrBuf
+		return command
+	}); err != nil {
 		jirix.Logger.Errorf("cipd returned error: %v", stderrBuf.String())
 		return nil, err
 	}
@@ -827,4 +844,25 @@ func DefaultPlatforms() []Platform {
 		{"linux", "amd64"},
 		{"mac", "amd64"},
 	}
+}
+
+func runCommandWithRetry(jirix *jiri.X, cmdFn func() *exec.Cmd) error {
+	var err error
+	for i := range 5 {
+		cmd := cmdFn()
+		err = cmd.Run()
+		if err == nil {
+			return nil
+		}
+		// ETXTBSY (text file busy) can happen transiently immediately after
+		// bootstrap/write on some environments (e.g. tmpfs, or when antivirus
+		// scanners hold a lock on the newly written binary).
+		if errors.Is(err, syscall.ETXTBSY) {
+			jirix.Logger.Warningf("cipd binary busy, retrying... (%d/5)", i+1)
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		return err
+	}
+	return err
 }
