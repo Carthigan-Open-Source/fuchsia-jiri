@@ -37,6 +37,7 @@ var (
 	errVersionMismatch    = errors.New("snapshot file version mismatch")
 	httpsRe               = regexp.MustCompile("^https://(.*?)\\.googlesource\\.com/(.*)")
 	ssoRe                 = regexp.MustCompile("^sso://(.*?)/")
+	sha1Re                = regexp.MustCompile("^[0-9a-f]{40}$")
 	DefaultHookTimeout    = uint(5)  // DefaultHookTimeout is the time in minutes to wait for a hook to timeout.
 	DefaultPackageTimeout = uint(20) // DefaultPackageTimeout is the time in minutes to wait for cipd fetching packages.
 )
@@ -1017,16 +1018,38 @@ func CurrentProject(jirix *jiri.X) (*Project, error) {
 func setProjectRevisions(jirix *jiri.X, projects Projects) (Projects, error) {
 	jirix.TimerPush("set revisions")
 	defer jirix.TimerPop()
+
+	limit := make(chan struct{}, jirix.Jobs)
+	var g errgroup.Group
+	// Create a new map to store results and avoid concurrent map iteration/write
+	results := Projects{}
+	var mutex sync.Mutex
+
 	for name, project := range projects {
-		scm := gitutil.New(jirix, gitutil.RootDirOpt(project.Path))
-		revision, err := scm.CurrentRevision()
-		if err != nil {
-			return nil, fmt.Errorf("Can't get revision for project %q: %v", project.Name, err)
-		}
-		project.Revision = revision
-		projects[name] = project
+		limit <- struct{}{}
+		n := name
+		p := project
+		g.Go(func() error {
+			defer func() { <-limit }()
+
+			scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
+			revision, err := scm.CurrentRevision()
+			if err != nil {
+				return fmt.Errorf("Can't get revision for project %q: %v", p.Name, err)
+			}
+			p.Revision = revision
+
+			mutex.Lock()
+			results[n] = p
+			mutex.Unlock()
+			return nil
+		})
 	}
-	return projects, nil
+
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	return results, nil
 }
 
 func rewriteHTTPSToSSO(remote string) string {
@@ -2453,16 +2476,25 @@ func fetchLocalProjects(jirix *jiri.X, localProjects, remoteProjects Projects) e
 			wg.Add(1)
 			fetchLimit <- struct{}{}
 			project.HistoryDepth = r.HistoryDepth
-			go func(project Project) {
+			go func(project Project, r Project) {
 				defer func() { <-fetchLimit }()
 				defer wg.Done()
+
+				if sha1Re.MatchString(r.Revision) {
+					scm := gitutil.New(jirix, gitutil.RootDirOpt(project.Path))
+					if scm.IsRevAvailable(jirix, r.Remote, r.Revision) {
+						jirix.Logger.Debugf("Revision %s already available for project %s, skipping fetch", r.Revision, project.Name)
+						return
+					}
+				}
+
 				task := jirix.Logger.AddTaskMsg("Fetching remotes for project %q", project.Name)
 				defer task.Done()
 				if err := fetchAll(jirix, project); err != nil {
 					errs <- fmt.Errorf("fetch failed for %v: %v", project.Name, err)
 					return
 				}
-			}(project)
+			}(project, r)
 		}
 	}
 	wg.Wait()
