@@ -547,13 +547,10 @@ type PackageKey struct {
 }
 
 func (k PackageKey) Less(other PackageKey) bool {
-	if k.path < other.path {
-		return true
+	if k.path != other.path {
+		return k.path < other.path
 	}
-	if k.name < other.name {
-		return true
-	}
-	return false
+	return k.name < other.name
 }
 
 type Packages map[PackageKey]Package
