@@ -6,3 +6,9 @@ package project
 
 // InternalWriteMetadata exports writeMetadata for tests.
 var InternalWriteMetadata = writeMetadata
+
+// InternalRestorePackageFromCache exports restorePackageFromCache for tests.
+var InternalRestorePackageFromCache = restorePackageFromCache
+
+// InternalComputeGroupHash exports computeGroupHash for tests.
+var InternalComputeGroupHash = computeGroupHash

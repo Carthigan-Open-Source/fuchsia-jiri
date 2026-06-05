@@ -63,9 +63,10 @@ type Config struct {
 	PartialSkip       []string `xml:"partialSkip,omitempty"`
 	OffloadPackfiles  bool     `xml:"offloadPackfiles,omitempty"`
 	// version user has opted-in to
-	AnalyticsVersion string   `xml:"analytics>version,omitempty"`
-	KeepGitHooks     bool     `xml:"keepGitHooks,omitempty"`
-	ExcludeDirs      []string `xml:"excludeDirs,omitempty"`
+	AnalyticsVersion     string   `xml:"analytics>version,omitempty"`
+	KeepGitHooks         bool     `xml:"keepGitHooks,omitempty"`
+	ExcludeDirs          []string `xml:"excludeDirs,omitempty"`
+	PackageCacheEnabled  bool     `xml:"package_cache>enabled,omitempty"`
 
 	XMLName struct{} `xml:"config"`
 }
@@ -114,38 +115,39 @@ func GitGetConfig(key string) (string, error) {
 // including the manifest and related operations.
 type X struct {
 	*tool.Context
-	Root                string
-	Cwd                 string
-	Usage               func(format string, args ...any) error
-	config              *Config
-	Cache               string
-	CipdParanoidMode    bool
-	CipdMaxThreads      int
-	Dissociate          bool
-	Shared              bool
-	Jobs                uint
-	KeepGitHooks        bool
-	RewriteSsoToHttps   bool
-	LockfileEnabled     bool
-	LockfileName        string
-	OffloadPackfiles    bool
-	SsoCookiePath       string
-	Partial             bool
-	PartialSkip         []string
-	PrebuiltJSON        string
-	FetchingAttrs       string
-	UsingSnapshot       bool
-	UsingImportOverride bool
-	OverrideOptional    bool
-	IgnoreLockConflicts bool
-	Color               color.Color
-	Logger              *log.Logger
-	failures            uint32
-	Attempts            uint
-	cleanupFuncs        []func()
-	AnalyticsSession    *analytics_util.AnalyticsSession
-	OverrideWarned      bool
-	ExcludeDirs         []string
+	Root                 string
+	Cwd                  string
+	Usage                func(format string, args ...any) error
+	config               *Config
+	Cache                string
+	CipdParanoidMode     bool
+	CipdMaxThreads       int
+	Dissociate           bool
+	Shared               bool
+	Jobs                 uint
+	KeepGitHooks         bool
+	RewriteSsoToHttps    bool
+	LockfileEnabled      bool
+	LockfileName         string
+	OffloadPackfiles     bool
+	SsoCookiePath        string
+	Partial              bool
+	PartialSkip          []string
+	PrebuiltJSON         string
+	FetchingAttrs        string
+	UsingSnapshot        bool
+	UsingImportOverride  bool
+	OverrideOptional     bool
+	IgnoreLockConflicts  bool
+	Color                color.Color
+	Logger               *log.Logger
+	failures             uint32
+	Attempts             uint
+	cleanupFuncs         []func()
+	AnalyticsSession     *analytics_util.AnalyticsSession
+	OverrideWarned       bool
+	ExcludeDirs          []string
+	PackageCacheEnabled  bool
 }
 
 func (jirix *X) IncrementFailures() {
@@ -326,6 +328,7 @@ func NewX(env *cmdline.Env, flags TopLevelFlags) (*X, error) {
 			x.ExcludeDirs = append(x.ExcludeDirs, "out")
 			x.ExcludeDirs = append(x.ExcludeDirs, "prebuilt")
 		}
+		x.PackageCacheEnabled = x.config.PackageCacheEnabled
 	}
 	x.Cache, err = findCache(x.config)
 	if err != nil {
@@ -419,19 +422,20 @@ func FindRoot(flags TopLevelFlags, timer *timing.Timer) (string, error) {
 // Clone returns a clone of the environment.
 func (x *X) Clone(opts tool.ContextOpts) *X {
 	return &X{
-		Context:           x.Context.Clone(opts),
-		Root:              x.Root,
-		Cwd:               x.Cwd,
-		Usage:             x.Usage,
-		Jobs:              x.Jobs,
-		Cache:             x.Cache,
-		Color:             x.Color,
-		RewriteSsoToHttps: x.RewriteSsoToHttps,
-		Logger:            x.Logger,
-		failures:          x.failures,
-		Attempts:          x.Attempts,
-		cleanupFuncs:      x.cleanupFuncs,
-		AnalyticsSession:  x.AnalyticsSession,
+		Context:              x.Context.Clone(opts),
+		Root:                 x.Root,
+		Cwd:                  x.Cwd,
+		Usage:                x.Usage,
+		Jobs:                 x.Jobs,
+		Cache:                x.Cache,
+		Color:                x.Color,
+		RewriteSsoToHttps:    x.RewriteSsoToHttps,
+		Logger:               x.Logger,
+		failures:             x.failures,
+		Attempts:             x.Attempts,
+		cleanupFuncs:         x.cleanupFuncs,
+		AnalyticsSession:     x.AnalyticsSession,
+		PackageCacheEnabled:  x.PackageCacheEnabled,
 	}
 }
 
@@ -546,4 +550,9 @@ func setupAnalytics(x *X, env *cmdline.Env) {
 		as.Done(id)
 		as.SendAllAndWaitToFinish()
 	})
+}
+
+// PackageCacheDir returns the path to the unified package cache directory.
+func (x *X) PackageCacheDir() string {
+	return filepath.Join(x.Root, RootMetaDir, "packages")
 }

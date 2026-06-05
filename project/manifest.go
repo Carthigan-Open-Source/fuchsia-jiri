@@ -937,22 +937,14 @@ func FetchPackages(jirix *jiri.X, pkgs Packages, fetchTimeout uint) error {
 		return err
 	}
 
-	ensureFilePath, err := generateEnsureFile(jirix, pkgsWAccess, !jirix.LockfileEnabled || jirix.UsingSnapshot, "")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(ensureFilePath)
-
-	if jirix.LockfileEnabled && !jirix.UsingSnapshot {
-		versionFilePath, err := generateVersionFile(jirix, ensureFilePath, pkgsWAccess)
-		if err != nil {
+	if jirix.PackageCacheEnabled {
+		if err := fetchPackagesWithPackageCache(jirix, pkgsWAccess, fetchTimeout); err != nil {
 			return err
 		}
-		defer os.Remove(versionFilePath)
-	}
-
-	if err := cipd.Ensure(jirix, ensureFilePath, jirix.Root, fetchTimeout); err != nil {
-		return err
+	} else {
+		if err := fetchPackagesWithoutPackageCache(jirix, pkgsWAccess, pkgsWAccess, fetchTimeout); err != nil {
+			return err
+		}
 	}
 
 	if hasInternalPkgs {
@@ -976,6 +968,36 @@ func FetchPackages(jirix *jiri.X, pkgs Packages, fetchTimeout uint) error {
 		}
 	}
 	return writeAttributesJSON(jirix)
+}
+
+func fetchPackagesWithoutPackageCache(jirix *jiri.X, pkgs Packages, allPkgs Packages, fetchTimeout uint) error {
+	ensureFilePath, err := generateEnsureFile(jirix, pkgs, !jirix.LockfileEnabled || jirix.UsingSnapshot, "")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(ensureFilePath)
+
+	if jirix.LockfileEnabled && !jirix.UsingSnapshot {
+		versionFilePath, err := generateVersionFile(jirix, ensureFilePath, pkgs)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(versionFilePath)
+	}
+
+	groups, err := groupPackages(jirix, allPkgs)
+	if err != nil {
+		return err
+	}
+
+	// Check if we can copy the package from the package cache instead of downloading.
+	for _, v := range pkgs {
+		if err := restorePackageFromCache(jirix, v, groups); err != nil {
+			return err
+		}
+	}
+
+	return cipd.Ensure(jirix, ensureFilePath, jirix.Root, fetchTimeout)
 }
 
 // WritePackageFlags write flag files into project directory using in "flag"
@@ -1133,6 +1155,12 @@ func (p *Package) cipdDecl(jirix *jiri.X) (string, error) {
 	subdir, err := p.ResolvePath()
 	if err != nil {
 		return "", err
+	}
+	if subdir == "." {
+		// In CIPD ensure file syntax, the standard way to specify installing
+		// in the root directory (or resetting the active subdirectory to root)
+		// is to use "@Subdir" with an empty value. Convert "." to "" to achieve this.
+		subdir = ""
 	}
 	buf.WriteString(fmt.Sprintf("@Subdir %s\n", subdir))
 	// Write package version line to cipd declaration

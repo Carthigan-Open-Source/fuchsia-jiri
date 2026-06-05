@@ -43,6 +43,7 @@ type initCmd struct {
 	offloadPackfiles  bool
 	cipdParanoid      string
 	cipdMaxThreads    int
+	packageCache      string
 	excludeDirs       arrayFlag
 }
 
@@ -83,6 +84,7 @@ func (c *initCmd) SetFlags(f *flag.FlagSet) {
 	f.StringVar(&c.cipdParanoid, "cipd-paranoid-mode", "", "Whether to use paranoid mode in cipd.")
 	// Default (0) causes CIPD to use as many threads as there are CPUs.
 	f.IntVar(&c.cipdMaxThreads, "cipd-max-threads", 0, "Number of threads to use for unpacking CIPD packages. If zero, uses all CPUs.")
+	f.StringVar(&c.packageCache, "package-cache", "", "Enable package cache. Takes true/false.")
 	f.Var(&c.excludeDirs, "exclude-dirs", "Directories to skip when searching for local projects (Default: out).")
 }
 
@@ -256,6 +258,14 @@ func (c *initCmd) run(_ context.Context, args []string) error {
 
 	for _, r := range c.excludeDirs {
 		config.ExcludeDirs = append(config.ExcludeDirs, r)
+	}
+
+	if c.packageCache != "" {
+		val, err := strconv.ParseBool(c.packageCache)
+		if err != nil {
+			return fmt.Errorf("'package-cache' should be true or false")
+		}
+		config.PackageCacheEnabled = val
 	}
 
 	if err := config.Write(configPath); err != nil {

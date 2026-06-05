@@ -5,9 +5,12 @@
 package jiri
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"go.fuchsia.dev/jiri/cmdline"
 )
 
 // TestFindRootEnvSymlink checks that FindRoot interprets the value of the
@@ -45,5 +48,101 @@ func TestFindRootEnvSymlink(t *testing.T) {
 	want := root
 	if got != want {
 		t.Fatalf("unexpected output: got %v, want %v", got, want)
+	}
+}
+
+func TestConfig(t *testing.T) {
+	// Create a temporary directory.
+	tmpDir := t.TempDir()
+
+	// Create .jiri_root directory.
+	jiriRootDir := filepath.Join(tmpDir, RootMetaDir)
+	if err := os.Mkdir(jiriRootDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		configContent string
+		wantEnabled   bool
+		expectErr     bool
+	}{
+		{
+			configContent: `<config></config>`,
+			wantEnabled:   false,
+		},
+		{
+			configContent: `<config><package_cache><enabled>true</enabled></package_cache></config>`,
+			wantEnabled:   true,
+		},
+		{
+			configContent: `<config><package_cache><enabled>false</enabled></package_cache></config>`,
+			wantEnabled:   false,
+		},
+		{
+			configContent: `<config><package_cache><enabled>invalid</enabled></package_cache></config>`,
+			expectErr:     true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.configContent, func(t *testing.T) {
+			configPath := filepath.Join(jiriRootDir, ConfigFile)
+			if err := os.WriteFile(configPath, []byte(tc.configContent), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			env := cmdline.EnvFromOS()
+			env.Stdout = io.Discard
+			env.Stderr = io.Discard
+
+			flags := TopLevelFlags{Root: tmpDir, Jobs: DefaultJobs, Color: "never"}
+			x, err := NewX(env, flags)
+			if tc.expectErr {
+				if err == nil {
+					t.Error("expected error, got nil")
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("NewX failed: %v", err)
+				}
+				if x.PackageCacheEnabled != tc.wantEnabled {
+					t.Errorf("PackageCacheEnabled: got %t, want %t", x.PackageCacheEnabled, tc.wantEnabled)
+				}
+			}
+		})
+	}
+}
+
+func TestPackageCacheDir(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	tests := []struct {
+		name    string
+		enabled bool
+		wantDir string
+	}{
+		{
+			name:    "disabled",
+			enabled: false,
+			wantDir: filepath.Join(tmpDir, RootMetaDir, "packages"),
+		},
+		{
+			name:    "enabled no parent root",
+			enabled: true,
+			wantDir: filepath.Join(tmpDir, RootMetaDir, "packages"),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			x := &X{
+				Root:                tmpDir,
+				PackageCacheEnabled: tc.enabled,
+			}
+			got := x.PackageCacheDir()
+			if got != tc.wantDir {
+				t.Errorf("PackageCacheDir() = %q, want %q", got, tc.wantDir)
+			}
+		})
 	}
 }
