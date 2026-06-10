@@ -1,0 +1,236 @@
+// Copyright 2026 The Fuchsia Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+package integrationtests
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"go.fuchsia.dev/jiri/project"
+)
+
+func setupWorktreeTest(t *testing.T) (string, func(args ...string) string) {
+	t.Helper()
+
+	// 1. Setup remote repos
+	subprojRemoteDir := t.TempDir()
+	setupGitRepo(t, subprojRemoteDir, map[string]any{
+		"foo.txt": "subproj content",
+	})
+
+	remoteDir := t.TempDir()
+	setupGitRepo(t, remoteDir, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest_dir",
+					Remote: remoteDir,
+				},
+				{
+					Name:   "subproj",
+					Path:   "subproj_dir",
+					Remote: subprojRemoteDir,
+				},
+			},
+		},
+	})
+
+	// 2. Initialize parent Jiri root
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", remoteDir)
+	jiri("update")
+
+	return root, jiri
+}
+
+func verifyWorktree(t *testing.T, root, wtDir string) {
+	t.Helper()
+
+	// - All sub-projects are created as worktrees.
+	manifestWtPath := filepath.Join(wtDir, "manifest_dir")
+	subprojWtPath := filepath.Join(wtDir, "subproj_dir")
+
+	if !fileExists(t, manifestWtPath) {
+		t.Errorf("Expected manifest worktree path %s to exist", manifestWtPath)
+	}
+	if !fileExists(t, subprojWtPath) {
+		t.Errorf("Expected subproj worktree path %s to exist", subprojWtPath)
+	}
+
+	// - The .jiri_root/bin symlink in the new worktree is absolute and points to the fake Jiri root's bin.
+	wtBinDir := filepath.Join(wtDir, ".jiri_root", "bin")
+	fi, err := os.Lstat(wtBinDir)
+	if err != nil {
+		t.Fatalf("Lstat failed for %s: %v", wtBinDir, err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("Expected %s to be a symlink", wtBinDir)
+	}
+	linkTarget, err := os.Readlink(wtBinDir)
+	if err != nil {
+		t.Fatalf("Readlink failed for %s: %v", wtBinDir, err)
+	}
+	if !filepath.IsAbs(linkTarget) {
+		t.Errorf("Expected symlink target %s to be absolute", linkTarget)
+	}
+	expectedBinDir := filepath.Join(root, ".jiri_root", "bin")
+	if linkTarget != expectedBinDir {
+		t.Errorf("Expected symlink to point to %s, got %s", expectedBinDir, linkTarget)
+	}
+
+	// - The .git file exists and contains the gitdir pointer.
+	subprojGitLink := filepath.Join(wtDir, "subproj_dir", ".git")
+	fi, err = os.Lstat(subprojGitLink)
+	if err != nil {
+		t.Fatalf("Lstat failed for %s: %v", subprojGitLink, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		t.Errorf("Expected %s to be a regular file, but it is a symlink", subprojGitLink)
+	}
+
+	contentBytes, err := os.ReadFile(subprojGitLink)
+	if err != nil {
+		t.Fatalf("Failed to read %s: %v", subprojGitLink, err)
+	}
+	content := string(contentBytes)
+	if !strings.HasPrefix(content, "gitdir: ") {
+		t.Errorf("Expected %s to start with 'gitdir: ', got %q", subprojGitLink, content)
+	}
+	wtGitDir := strings.TrimSpace(strings.TrimPrefix(content, "gitdir: "))
+	if !filepath.IsAbs(wtGitDir) {
+		wtGitDir = filepath.Clean(filepath.Join(filepath.Dir(subprojGitLink), wtGitDir))
+	}
+
+	// Verify the worktree git dir exists.
+	if _, err := os.Stat(wtGitDir); os.IsNotExist(err) {
+		t.Errorf("Worktree Git directory %s does not exist", wtGitDir)
+	}
+
+	// Verify commondir file exists in worktree git dir and points to parent .git.
+	commonDirFile := filepath.Join(wtGitDir, "commondir")
+	if _, err := os.Stat(commonDirFile); os.IsNotExist(err) {
+		t.Errorf("commondir file %s does not exist", commonDirFile)
+	}
+	commonDirContentBytes, err := os.ReadFile(commonDirFile)
+	if err != nil {
+		t.Fatalf("Failed to read %s: %v", commonDirFile, err)
+	}
+	commonDirContent := strings.TrimSpace(string(commonDirContentBytes))
+	resolvedCommonDir := filepath.Clean(filepath.Join(wtGitDir, commonDirContent))
+	expectedCommonDir := filepath.Join(root, "subproj_dir", ".git")
+
+	resolvedCommonDirReal, err := filepath.EvalSymlinks(resolvedCommonDir)
+	if err != nil {
+		t.Fatalf("Failed to resolve resolvedCommonDir: %v", err)
+	}
+	expectedCommonDirReal, err := filepath.EvalSymlinks(expectedCommonDir)
+	if err != nil {
+		t.Fatalf("Failed to resolve expectedCommonDir: %v", err)
+	}
+	if resolvedCommonDirReal != expectedCommonDirReal {
+		t.Errorf("Expected common dir %q, got %q", expectedCommonDirReal, resolvedCommonDirReal)
+	}
+
+	// Verify there is NO Jiri metadata symlink in the worktree git dir.
+	wtJiriMeta := filepath.Join(wtGitDir, "jiri")
+	if _, err := os.Lstat(wtJiriMeta); !os.IsNotExist(err) {
+		t.Errorf("Expected Jiri metadata %s to not exist in worktree git dir, but it does", wtJiriMeta)
+	}
+}
+
+func TestWorktreeAddArbitraryPath(t *testing.T) {
+	t.Parallel()
+	root, jiri := setupWorktreeTest(t)
+
+	wtDir := t.TempDir()
+	jiri("worktree", "add", wtDir)
+
+	verifyWorktree(t, root, wtDir)
+}
+
+func TestWorktreeAddRelativePath(t *testing.T) {
+	// Do not use t.Parallel() because we might create file in process CWD.
+	root, jiri := setupWorktreeTest(t)
+
+	wtDir := "relative_wt_test_dir_add"
+	// Ensure cleanup
+	defer os.RemoveAll(wtDir)
+	// Remove in case it existed before
+	os.RemoveAll(wtDir)
+
+	jiri("worktree", "add", wtDir)
+
+	// Resolve wtDir to absolute for verification
+	absWtDir, err := filepath.Abs(wtDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	verifyWorktree(t, root, absWtDir)
+}
+
+func TestWorktreeRemoveArbitraryPath(t *testing.T) {
+	t.Parallel()
+	root, jiri := setupWorktreeTest(t)
+
+	wtDir := t.TempDir()
+	jiri("worktree", "add", wtDir)
+
+	// Delete worktree directory manually
+	if err := os.RemoveAll(wtDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run jiri worktree remove
+	jiri("worktree", "remove", wtDir)
+
+	// Assert that Git worktree metadata in parent repositories is pruned
+	for _, projDir := range []string{"manifest_dir", "subproj_dir"} {
+		projPath := filepath.Join(root, projDir)
+		stdout := runSubprocess(t, projPath, "git", "worktree", "list")
+		lines := strings.Split(stdout, "\n")
+		for _, line := range lines {
+			if strings.HasPrefix(line, wtDir) {
+				t.Errorf("Worktree %s still listed in %s git worktree list: %s", wtDir, projDir, line)
+			}
+		}
+	}
+}
+
+func TestWorktreeListAndRemove(t *testing.T) {
+	root, jiri := setupWorktreeTest(t)
+
+	wtDir := filepath.Join(t.TempDir(), "my-custom-wt")
+	jiri("worktree", "add", wtDir)
+
+	verifyWorktree(t, root, wtDir)
+
+	// Verify it is listed
+	listStdout := jiri("worktree", "list")
+	listLines := strings.Split(strings.TrimSpace(listStdout), "\n")
+	found := false
+	for _, line := range listLines {
+		if line == wtDir {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("Expected worktree path %s to be listed in:\n%s", wtDir, listStdout)
+	}
+
+	// Remove it
+	jiri("worktree", "remove", wtDir)
+
+	// Verify it is not listed anymore
+	listStdoutAfter := jiri("worktree", "list")
+	if strings.Contains(listStdoutAfter, wtDir) {
+		t.Errorf("Worktree path %s still listed after removal:\n%s", wtDir, listStdoutAfter)
+	}
+}

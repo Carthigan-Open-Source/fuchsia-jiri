@@ -264,20 +264,16 @@ func (op deleteOperation) Run(jirix *jiri.X) error {
 		jirix.Logger.Warningf("Project %s(%s) won't be deleted due to its local-config\n\n", op.project.Name, op.source)
 		return nil
 	}
-	// Never delete projects with non-main branches, uncommitted work, or
-	// untracked content.
+	// Never delete projects with non-main branches, uncommitted work,
+	// untracked content, or active worktrees.
 	scm := gitutil.New(jirix, gitutil.RootDirOpt(op.project.Path))
 	branches, _, err := scm.GetBranches()
 	if err != nil {
 		return fmt.Errorf("Cannot get branches for project %q: %s", op.Project().Name, err)
 	}
-	uncommitted, err := scm.HasUncommittedChanges()
+	dirty, err := scm.IsDirty()
 	if err != nil {
-		return fmt.Errorf("Cannot get uncommitted changes for project %q: %s", op.Project().Name, err)
-	}
-	untracked, err := scm.HasUntrackedFiles()
-	if err != nil {
-		return fmt.Errorf("Cannot get untracked changes for project %q: %s", op.Project().Name, err)
+		return fmt.Errorf("Cannot check if project %q is dirty: %s", op.Project().Name, err)
 	}
 	extraBranches := false
 	for _, branch := range branches {
@@ -287,7 +283,12 @@ func (op deleteOperation) Run(jirix *jiri.X) error {
 		}
 	}
 
-	if extraBranches || uncommitted || untracked {
+	hasWts, err := hasWorktrees(jirix, op.project)
+	if err != nil {
+		return err
+	}
+
+	if extraBranches || dirty || hasWts {
 		gitDir, err := op.project.AbsoluteGitDir(jirix)
 		if err != nil {
 			return err
@@ -297,6 +298,8 @@ func (op deleteOperation) Run(jirix *jiri.X) error {
 		msg := ""
 		if extraBranches {
 			msg = fmt.Sprintf("Project %q won't be deleted as it contains branches", op.project.Name)
+		} else if hasWts {
+			msg = fmt.Sprintf("Project %q won't be deleted as it has active worktrees", op.project.Name)
 		} else {
 			msg = fmt.Sprintf("Project %q won't be deleted as it might contain changes", op.project.Name)
 		}
@@ -344,6 +347,37 @@ func removeEmptyParents(jirix *jiri.X, dir string) error {
 		return removeEmptyParents(jirix, path.Dir(dir))
 	}
 	return nil
+}
+
+func hasWorktrees(jirix *jiri.X, proj Project) (bool, error) {
+	gitDir, err := proj.AbsoluteGitDir(jirix)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	// Prune stale worktrees first. If a worktree directory was deleted on disk
+	// (either manually or by Jiri GC in the worktree workspace), the parent
+	// repository's Git metadata (.git/worktrees/) is not automatically cleaned
+	// up. Pruning ensures we don't have false positives when checking for
+	// active worktrees, allowing Jiri to correctly GC the parent repository
+	// when all worktrees are gone.
+	scm := gitutil.New(jirix, gitutil.RootDirOpt(proj.Path))
+	if err := scm.WorktreePrune(); err != nil {
+		return false, err
+	}
+	wtDir := filepath.Join(gitDir, "worktrees")
+	if _, err := os.Stat(wtDir); os.IsNotExist(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	files, err := os.ReadDir(wtDir)
+	if err != nil {
+		return false, err
+	}
+	return len(files) > 0, nil
 }
 
 func (op deleteOperation) String() string {
@@ -716,7 +750,7 @@ func computeOperations(
 		allProjects[p.Key()] = p
 	}
 
-	skipProjects, err := getProjectsToSkip(slices.Collect(maps.Values(allProjects)), localManifestProjects)
+	skipProjects, err := getProjectsToSkip(slices.Collect(maps.Values(allProjects)), remoteProjects, localManifestProjects)
 	if err != nil {
 		return nil, err
 	}
@@ -750,7 +784,7 @@ func computeOperations(
 // Based on localManifestProjects, determine which projects to skip updating.
 // A project will be skipped unless it is in localManifestProjects, or is a
 // dependency of one of the localManifestProjects.
-func getProjectsToSkip(allProjects []Project, localManifestProjects []string) (map[ProjectKey]bool, error) {
+func getProjectsToSkip(allProjects []Project, remoteProjects Projects, localManifestProjects []string) (map[ProjectKey]bool, error) {
 	skipProjects := make(map[ProjectKey]bool)
 	if len(localManifestProjects) == 0 {
 		return skipProjects, nil
@@ -771,6 +805,14 @@ func getProjectsToSkip(allProjects []Project, localManifestProjects []string) (m
 	// For each project, skip it if it's not a local manifest project or a
 	// dependency of a local manifest project.
 	for _, proj := range allProjects {
+		// If the project is not in the target (remote) manifest, it has been
+		// removed. We must not skip it, so that the update process can identify
+		// it as a candidate for deletion and garbage collect it if GC is
+		// enabled. This is important for testing local manifest changes where
+		// projects are removed.
+		if _, ok := remoteProjects[proj.Key()]; !ok {
+			continue
+		}
 		skip := true
 		// Traverse up the import graph to see if `proj` is a dependency of a
 		// local manifest project.

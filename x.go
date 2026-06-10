@@ -7,6 +7,8 @@ package jiri
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/xml"
 	"flag"
 	"fmt"
@@ -63,10 +65,16 @@ type Config struct {
 	PartialSkip       []string `xml:"partialSkip,omitempty"`
 	OffloadPackfiles  bool     `xml:"offloadPackfiles,omitempty"`
 	// version user has opted-in to
-	AnalyticsVersion     string   `xml:"analytics>version,omitempty"`
-	KeepGitHooks         bool     `xml:"keepGitHooks,omitempty"`
-	ExcludeDirs          []string `xml:"excludeDirs,omitempty"`
-	PackageCacheEnabled  bool     `xml:"package_cache>enabled,omitempty"`
+	AnalyticsVersion string   `xml:"analytics>version,omitempty"`
+	KeepGitHooks     bool     `xml:"keepGitHooks,omitempty"`
+	ExcludeDirs      []string `xml:"excludeDirs,omitempty"`
+	// WorktreeParentRoot is the path to the root directory of the parent main checkout.
+	// Only set when this environment is a Git worktree.
+	WorktreeParentRoot string `xml:"worktree>parent_root,omitempty"`
+	// WorktreeCurrentUpdateID is the parent's current update history ID (snapshot hash)
+	// at the time this worktree was last synchronized.
+	WorktreeCurrentUpdateID string `xml:"worktree>parent_update_id,omitempty"`
+	PackageCacheEnabled     bool   `xml:"package_cache>enabled,omitempty"`
 
 	XMLName struct{} `xml:"config"`
 }
@@ -115,39 +123,41 @@ func GitGetConfig(key string) (string, error) {
 // including the manifest and related operations.
 type X struct {
 	*tool.Context
-	Root                 string
-	Cwd                  string
-	Usage                func(format string, args ...any) error
-	config               *Config
-	Cache                string
-	CipdParanoidMode     bool
-	CipdMaxThreads       int
-	Dissociate           bool
-	Shared               bool
-	Jobs                 uint
-	KeepGitHooks         bool
-	RewriteSsoToHttps    bool
-	LockfileEnabled      bool
-	LockfileName         string
-	OffloadPackfiles     bool
-	SsoCookiePath        string
-	Partial              bool
-	PartialSkip          []string
-	PrebuiltJSON         string
-	FetchingAttrs        string
-	UsingSnapshot        bool
-	UsingImportOverride  bool
-	OverrideOptional     bool
-	IgnoreLockConflicts  bool
-	Color                color.Color
-	Logger               *log.Logger
-	failures             uint32
-	Attempts             uint
-	cleanupFuncs         []func()
-	AnalyticsSession     *analytics_util.AnalyticsSession
-	OverrideWarned       bool
-	ExcludeDirs          []string
-	PackageCacheEnabled  bool
+	Root                    string
+	Cwd                     string
+	Usage                   func(format string, args ...any) error
+	config                  *Config
+	Cache                   string
+	CipdParanoidMode        bool
+	CipdMaxThreads          int
+	Dissociate              bool
+	Shared                  bool
+	Jobs                    uint
+	KeepGitHooks            bool
+	RewriteSsoToHttps       bool
+	LockfileEnabled         bool
+	LockfileName            string
+	OffloadPackfiles        bool
+	SsoCookiePath           string
+	Partial                 bool
+	PartialSkip             []string
+	PrebuiltJSON            string
+	FetchingAttrs           string
+	UsingSnapshot           bool
+	UsingImportOverride     bool
+	OverrideOptional        bool
+	IgnoreLockConflicts     bool
+	Color                   color.Color
+	Logger                  *log.Logger
+	failures                uint32
+	Attempts                uint
+	cleanupFuncs            []func()
+	AnalyticsSession        *analytics_util.AnalyticsSession
+	OverrideWarned          bool
+	ExcludeDirs             []string
+	PackageCacheEnabled     bool
+	WorktreeParentRoot      string
+	WorktreeCurrentUpdateID string
 }
 
 func (jirix *X) IncrementFailures() {
@@ -328,6 +338,8 @@ func NewX(env *cmdline.Env, flags TopLevelFlags) (*X, error) {
 			x.ExcludeDirs = append(x.ExcludeDirs, "out")
 			x.ExcludeDirs = append(x.ExcludeDirs, "prebuilt")
 		}
+		x.WorktreeParentRoot = x.config.WorktreeParentRoot
+		x.WorktreeCurrentUpdateID = x.config.WorktreeCurrentUpdateID
 		x.PackageCacheEnabled = x.config.PackageCacheEnabled
 	}
 	x.Cache, err = findCache(x.config)
@@ -422,20 +434,22 @@ func FindRoot(flags TopLevelFlags, timer *timing.Timer) (string, error) {
 // Clone returns a clone of the environment.
 func (x *X) Clone(opts tool.ContextOpts) *X {
 	return &X{
-		Context:              x.Context.Clone(opts),
-		Root:                 x.Root,
-		Cwd:                  x.Cwd,
-		Usage:                x.Usage,
-		Jobs:                 x.Jobs,
-		Cache:                x.Cache,
-		Color:                x.Color,
-		RewriteSsoToHttps:    x.RewriteSsoToHttps,
-		Logger:               x.Logger,
-		failures:             x.failures,
-		Attempts:             x.Attempts,
-		cleanupFuncs:         x.cleanupFuncs,
-		AnalyticsSession:     x.AnalyticsSession,
-		PackageCacheEnabled:  x.PackageCacheEnabled,
+		Context:                 x.Context.Clone(opts),
+		Root:                    x.Root,
+		Cwd:                     x.Cwd,
+		Usage:                   x.Usage,
+		Jobs:                    x.Jobs,
+		Cache:                   x.Cache,
+		Color:                   x.Color,
+		RewriteSsoToHttps:       x.RewriteSsoToHttps,
+		Logger:                  x.Logger,
+		failures:                x.failures,
+		Attempts:                x.Attempts,
+		cleanupFuncs:            x.cleanupFuncs,
+		AnalyticsSession:        x.AnalyticsSession,
+		PackageCacheEnabled:     x.PackageCacheEnabled,
+		WorktreeParentRoot:      x.WorktreeParentRoot,
+		WorktreeCurrentUpdateID: x.WorktreeCurrentUpdateID,
 	}
 }
 
@@ -554,5 +568,40 @@ func setupAnalytics(x *X, env *cmdline.Env) {
 
 // PackageCacheDir returns the path to the unified package cache directory.
 func (x *X) PackageCacheDir() string {
+	if x.IsWorktree() {
+		return filepath.Join(x.WorktreeParentRoot, RootMetaDir, "packages")
+	}
 	return filepath.Join(x.Root, RootMetaDir, "packages")
+}
+
+func GetParentUpdateID(parentRoot string) (string, error) {
+	parentLatest := filepath.Join(parentRoot, RootMetaDir, "update_history", "latest")
+	data, err := os.ReadFile(parentLatest)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	hash := sha256.Sum256(data)
+	return hex.EncodeToString(hash[:]), nil
+}
+
+// WorktreeSynced returns true if this worktree is synced with its parent.
+// It returns false if it is not a worktree, if the parent's update history cannot
+// be read, or if the parent has been updated since the last sync.
+func (x *X) WorktreeSynced() bool {
+	if !x.IsWorktree() {
+		return false
+	}
+	currentParentID, err := GetParentUpdateID(x.WorktreeParentRoot)
+	if err != nil || currentParentID == "" {
+		return false
+	}
+	return x.WorktreeCurrentUpdateID == currentParentID
+}
+
+// IsWorktree returns true if the environment is a Git worktree.
+func (x *X) IsWorktree() bool {
+	return x.WorktreeParentRoot != ""
 }

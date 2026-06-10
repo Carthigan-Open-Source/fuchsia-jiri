@@ -46,14 +46,18 @@ func (FollowTagsOpt) pushOpt() {}
 
 type ForceOpt bool
 
-func (ForceOpt) checkoutOpt()     {}
-func (ForceOpt) deleteBranchOpt() {}
-func (ForceOpt) pushOpt()         {}
-func (ForceOpt) fetchOpt()        {}
+func (ForceOpt) checkoutOpt()       {}
+func (ForceOpt) deleteBranchOpt()   {}
+func (ForceOpt) pushOpt()           {}
+func (ForceOpt) fetchOpt()          {}
+func (ForceOpt) worktreeAddOpt()    {}
+func (ForceOpt) worktreeRemoveOpt() {}
+func (ForceOpt) cleanOpt()          {}
 
 type DetachOpt bool
 
-func (DetachOpt) checkoutOpt() {}
+func (DetachOpt) checkoutOpt()    {}
+func (DetachOpt) worktreeAddOpt() {}
 
 type MessageOpt string
 
@@ -154,3 +158,23 @@ func (RepackAllOpt) repackOpt() {}
 type RemoveRedundantOpt bool
 
 func (RemoveRedundantOpt) repackOpt() {}
+
+type WorktreeAddOpt interface {
+	worktreeAddOpt()
+}
+
+type WorktreeRemoveOpt interface {
+	worktreeRemoveOpt()
+}
+
+type CleanOpt interface {
+	cleanOpt()
+}
+
+type DirsOpt bool
+
+func (DirsOpt) cleanOpt() {}
+
+type IgnoredOpt bool
+
+func (IgnoredOpt) cleanOpt() {}

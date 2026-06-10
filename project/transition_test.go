@@ -127,3 +127,72 @@ func TestTransition(t *testing.T) {
 		t.Errorf("Marker content mismatch after opt-out: got %q, want %q", string(gotContent), markerContent)
 	}
 }
+
+func TestTransitionInWorktree(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+
+	fake := jiritest.NewFakeJiriRoot(t)
+
+	parentRoot := t.TempDir()
+	fake.X.WorktreeParentRoot = parentRoot
+
+	pkg := project.Package{
+		Name:    "gn/gn/${platform}",
+		Path:    "prebuilt/third_party/gn",
+		Version: "git_revision:bdb0fd02324b120cacde634a9235405061c8ea06",
+	}
+	if err := fake.AddPackage(pkg); err != nil {
+		t.Fatal(err)
+	}
+
+	resolvedPath := "prebuilt/third_party/gn"
+	destDir := filepath.Join(fake.X.Root, resolvedPath)
+
+	// 1. Start with cache disabled (but in worktree, so it should symlink anyway because worktree forces cache)
+	fake.X.PackageCacheEnabled = false
+
+	if err := fake.UpdateUniverse(false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify destDir is a symlink
+	fi, err := os.Lstat(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("Expected symlink, got directory at %s", destDir)
+	}
+
+	// 2. Enable cache
+	fake.X.PackageCacheEnabled = true
+	if err := fake.UpdateUniverse(false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify destDir is still a symlink
+	fi, err = os.Lstat(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("Expected symlink, got directory at %s", destDir)
+	}
+
+	// 3. Disable cache again
+	fake.X.PackageCacheEnabled = false
+	if err := fake.UpdateUniverse(false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify destDir is STILL a symlink
+	fi, err = os.Lstat(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("Expected symlink, got directory at %s after disabling cache in worktree", destDir)
+	}
+}

@@ -24,7 +24,12 @@ func TestGetProjectsToSkip(t *testing.T) {
 		projects = append(projects, proj)
 	}
 
-	toSkipMap, err := getProjectsToSkip(projects, []string{"C", "E"})
+	remoteProjects := Projects{}
+	for _, proj := range projects {
+		remoteProjects[proj.Key()] = proj
+	}
+
+	toSkipMap, err := getProjectsToSkip(projects, remoteProjects, []string{"C", "E"})
 	if err != nil {
 		t.Fatal(err)
 	}

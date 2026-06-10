@@ -117,9 +117,10 @@ func TestPackageCacheDir(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	tests := []struct {
-		name    string
-		enabled bool
-		wantDir string
+		name       string
+		enabled    bool
+		parentRoot string
+		wantDir    string
 	}{
 		{
 			name:    "disabled",
@@ -131,6 +132,12 @@ func TestPackageCacheDir(t *testing.T) {
 			enabled: true,
 			wantDir: filepath.Join(tmpDir, RootMetaDir, "packages"),
 		},
+		{
+			name:       "enabled with parent root",
+			enabled:    true,
+			parentRoot: "/fake/parent/root",
+			wantDir:    filepath.Join("/fake/parent/root", RootMetaDir, "packages"),
+		},
 	}
 
 	for _, tc := range tests {
@@ -138,6 +145,7 @@ func TestPackageCacheDir(t *testing.T) {
 			x := &X{
 				Root:                tmpDir,
 				PackageCacheEnabled: tc.enabled,
+				WorktreeParentRoot:  tc.parentRoot,
 			}
 			got := x.PackageCacheDir()
 			if got != tc.wantDir {

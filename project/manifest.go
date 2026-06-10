@@ -937,7 +937,7 @@ func FetchPackages(jirix *jiri.X, pkgs Packages, fetchTimeout uint) error {
 		return err
 	}
 
-	if jirix.PackageCacheEnabled {
+	if jirix.PackageCacheEnabled || jirix.IsWorktree() {
 		if err := fetchPackagesWithPackageCache(jirix, pkgsWAccess, fetchTimeout); err != nil {
 			return err
 		}

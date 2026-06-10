@@ -246,6 +246,11 @@ func (p *Project) AbsoluteGitDir(jirix *jiri.X) (string, error) {
 	return scm.AbsoluteGitDir()
 }
 
+func (p *Project) CommonGitDir(jirix *jiri.X) (string, error) {
+	scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
+	return scm.CommonGitDir()
+}
+
 // Key returns the unique ProjectKey for the project.
 func (p Project) Key() ProjectKey {
 	if p.ComputedKey == (ProjectKey{}) {
@@ -998,7 +1003,7 @@ func LoadSnapshotFile(jirix *jiri.X, snapshot string) (Projects, Hooks, Packages
 // reading the jiri project metadata located in a directory at the root of the
 // current repository.
 func CurrentProject(jirix *jiri.X) (*Project, error) {
-	gitDir, err := gitutil.New(jirix).AbsoluteGitDir()
+	gitDir, err := gitutil.New(jirix).CommonGitDir()
 	if err != nil {
 		return nil, nil
 	}
@@ -1118,7 +1123,7 @@ func LocalProjects(jirix *jiri.X, scanMode ScanMode) (Projects, error) {
 		}
 		if projectsExist {
 			for key, p := range snapshotProjects {
-				gitDir, err := p.AbsoluteGitDir(jirix)
+				gitDir, err := p.CommonGitDir(jirix)
 				if err != nil {
 					return nil, err
 				}
@@ -1748,7 +1753,7 @@ func IsLocalProject(jirix *jiri.X, path string) (bool, error) {
 		return false, nil
 	}
 	scm := gitutil.New(jirix, gitutil.RootDirOpt(path))
-	gitDir, err := scm.AbsoluteGitDir()
+	gitDir, err := scm.CommonGitDir()
 	if err != nil {
 		return false, nil
 	}
@@ -1778,7 +1783,7 @@ func IsLocalProject(jirix *jiri.X, path string) (bool, error) {
 // path in the filesystem.
 func ProjectAtPath(jirix *jiri.X, path string) (Project, error) {
 	scm := gitutil.New(jirix, gitutil.RootDirOpt(path))
-	gitDir, err := scm.AbsoluteGitDir()
+	gitDir, err := scm.CommonGitDir()
 	if err != nil {
 		return Project{}, err
 	}
@@ -2634,18 +2639,22 @@ func updateProjects(jirix *jiri.X, localProjects, remoteProjects Projects, hooks
 				}
 				return nil
 			}
-			if err := project.setDefaultConfigs(jirix); err != nil {
-				return err
+			if !jirix.IsWorktree() {
+				if err := project.setDefaultConfigs(jirix); err != nil {
+					return err
+				}
 			}
 			if err := project.writeJiriRevisionFiles(jirix); err != nil {
 				return err
 			}
-			if err := project.setupDefaultPushTarget(jirix); err != nil {
-				return err
-			}
-			if hasSso {
-				if err := project.setupPushURL(jirix); err != nil {
+			if !jirix.IsWorktree() {
+				if err := project.setupDefaultPushTarget(jirix); err != nil {
 					return err
+				}
+				if hasSso {
+					if err := project.setupPushURL(jirix); err != nil {
+						return err
+					}
 				}
 			}
 			return nil
@@ -2706,6 +2715,12 @@ func updateProjects(jirix *jiri.X, localProjects, remoteProjects Projects, hooks
 		hookRun = true
 		if err := RunHooks(jirix, hooks, params.RunHookTimeout); err != nil {
 			return err
+		}
+	}
+
+	if params.GC {
+		if err := PackageGC(jirix, 168*time.Hour); err != nil {
+			jirix.Logger.Warningf("Package garbage collection failed: %v", err)
 		}
 	}
 
@@ -2832,7 +2847,7 @@ func writeMetadata(jirix *jiri.X, project Project, dir string) (e error) {
 			return err
 		}
 	}
-	gitDir, err := project.AbsoluteGitDir(jirix)
+	gitDir, err := project.CommonGitDir(jirix)
 	if err != nil {
 		return err
 	}

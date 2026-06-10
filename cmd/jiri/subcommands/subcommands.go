@@ -53,6 +53,7 @@ func NewCommander(args []string) (*subcommands.Commander, error) {
 	cdr.Register(&updateCmd{cmdBase: b}, "")
 	cdr.Register(&uploadCmd{cmdBase: b}, "")
 	cdr.Register(&versionCmd{cmdBase: b}, "")
+	cdr.Register(&worktreeCmd{cmdBase: b}, "")
 
 	lowLevelGroup := "advanced operations"
 	cdr.Register(&bootstrapCmd{cmdBase: b}, lowLevelGroup)

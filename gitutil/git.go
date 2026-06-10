@@ -188,6 +188,22 @@ func (g *Git) AssumeUnchanged(unchanged bool, dir string) error {
 	return g.run("update-index", "--no-assume-unchanged", dir)
 }
 
+// RefreshIndex runs `git update-index --refresh` and ignores exit status 1.
+// We ignore exit status 1 because it indicates that there are local changes
+// (dirty files), which is expected and fine since we might be doing a reset
+// afterwards. We only care about refreshing the stat cache for clean files
+// whose metadata (like ctime) has changed.
+func (g *Git) RefreshIndex() error {
+	var stdout, stderr bytes.Buffer
+	if err := g.runGit(&stdout, &stderr, "update-index", "--refresh"); err != nil {
+		if exitError, ok := err.(*exec.ExitError); ok && exitError.ExitCode() == 1 {
+			return nil
+		}
+		return Error(stdout.String(), stderr.String(), err, g.rootDir, "update-index", "--refresh")
+	}
+	return nil
+}
+
 // GetRemoteBranchesContaining returns a slice of the remote branches
 // which contains the given commit
 func (g *Git) GetRemoteBranchesContaining(commit string) ([]string, error) {
@@ -814,18 +830,79 @@ func (g *Git) FetchRefspec(remote, refspec string, opts ...FetchOpt) error {
 	return g.run(args...)
 }
 
+// StatusItem represents a single status entry from git status.
+type StatusItem struct {
+	X, Y    byte
+	Path    string
+	OldPath string
+}
+
+// Status returns the git status.
+// It uses --porcelain and -z to ensure robust parsing.
+func (g *Git) Status(args ...string) ([]StatusItem, error) {
+	cmdArgs := []string{"--no-optional-locks", "status", "--porcelain", "-z"}
+	cmdArgs = append(cmdArgs, args...)
+	var stdout, stderr bytes.Buffer
+	if err := g.runGit(&stdout, &stderr, cmdArgs...); err != nil {
+		return nil, Error(stdout.String(), stderr.String(), err, g.rootDir, cmdArgs...)
+	}
+
+	var items []StatusItem
+	output := stdout.Bytes()
+	if len(output) == 0 {
+		return nil, nil
+	}
+
+	parts := bytes.Split(output, []byte{0})
+	for i := 0; i < len(parts); i++ {
+		part := parts[i]
+		if len(part) == 0 {
+			continue
+		}
+		if len(part) < 3 {
+			// Malformed
+			continue
+		}
+		item := StatusItem{
+			X:    part[0],
+			Y:    part[1],
+			Path: string(part[3:]),
+		}
+		if item.X == 'R' || item.X == 'C' || item.Y == 'R' || item.Y == 'C' {
+			i++
+			if i < len(parts) {
+				item.OldPath = string(parts[i])
+			}
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
 // FilesWithUncommittedChanges returns the list of files that have
-// uncommitted changes.
+// uncommitted changes (excluding untracked files).
 func (g *Git) FilesWithUncommittedChanges() ([]string, error) {
-	out, err := g.runOutput("diff", "--name-only", "--no-ext-diff")
+	items, err := g.Status("-uno")
 	if err != nil {
 		return nil, err
 	}
-	out2, err := g.runOutput("diff", "--cached", "--name-only", "--no-ext-diff")
-	if err != nil {
-		return nil, err
+	var files []string
+	for _, item := range items {
+		files = append(files, item.Path)
+		if item.OldPath != "" {
+			files = append(files, item.OldPath)
+		}
 	}
-	return append(out, out2...), nil
+	return files, nil
+}
+
+// IsDirty returns true if the repository has any uncommitted changes or untracked files.
+func (g *Git) IsDirty() (bool, error) {
+	var stdout, stderr bytes.Buffer
+	if err := g.runGit(&stdout, &stderr, "--no-optional-locks", "status", "--porcelain"); err != nil {
+		return false, Error(stdout.String(), stderr.String(), err, g.rootDir, "--no-optional-locks", "status", "--porcelain")
+	}
+	return stdout.Len() > 0, nil
 }
 
 // MergedBranches returns the list of all branches that were already merged.
@@ -1369,6 +1446,20 @@ func (g *Git) AbsoluteGitDir() (string, error) {
 	return out[0], nil
 }
 
+// CommonGitDir returns the absolute common git dir for the repository.
+// For a standard repository, this is the same as AbsoluteGitDir().
+// For a Git worktree, this points to the parent repository's .git directory.
+func (g *Git) CommonGitDir() (string, error) {
+	out, err := g.runOutput("rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	if got, want := len(out), 1; got != want {
+		return "", fmt.Errorf("unexpected length of %v: got %v, want %v", out, got, want)
+	}
+	return out[0], nil
+}
+
 // UntrackedFiles returns the list of files that are not tracked.
 func (g *Git) UntrackedFiles() ([]string, error) {
 	out, err := g.runOutput("ls-files", "--others", "--directory", "--no-empty-directory", "--exclude-standard")
@@ -1462,6 +1553,17 @@ func (g *Git) runGit(stdout, stderr io.Writer, args ...string) error {
 	command.Stderr = io.MultiWriter(stderr, &errbuf)
 	env := g.jirix.Env()
 	env = envvar.MergeMaps(g.opts, env, GitConfigEnvVars(config))
+	// If jiri is executed within a Git hook (e.g. pre-commit, post-checkout),
+	// Git sets environment variables like GIT_DIR, GIT_WORK_TREE, and GIT_INDEX_FILE
+	// pointing to the triggering repository. If we don't clear these, any
+	// Git commands run by jiri in other repositories (as part of project updates)
+	// will mistakenly operate on the triggering repository instead of their own.
+	// We delete them to isolate the Git execution and let Git resolve paths
+	// naturally from command.Dir.
+	delete(env, "GIT_DIR")
+	delete(env, "GIT_WORK_TREE")
+	delete(env, "GIT_PREFIX")
+	delete(env, "GIT_INDEX_FILE")
 	// Disable git's advice notices that suggest trying different operations.
 	// Such information isn't useful to show to users, since users aren't
 	// running the commands directly.
@@ -1532,4 +1634,83 @@ func (g *Git) NewCommitter(edit bool) *Committer {
 			commitWithMessage: g.CommitWithMessage,
 		}
 	}
+}
+
+// WorktreeAdd adds a git worktree at the given path.
+func (g *Git) WorktreeAdd(path, revision string, opts ...WorktreeAddOpt) error {
+	args := []string{"worktree", "add"}
+	var force ForceOpt = false
+	var detach DetachOpt = false
+	for _, opt := range opts {
+		switch typedOpt := opt.(type) {
+		case ForceOpt:
+			force = typedOpt
+		case DetachOpt:
+			detach = typedOpt
+		}
+	}
+	if force {
+		args = append(args, "--force")
+	}
+	if detach {
+		args = append(args, "--detach")
+	}
+	args = append(args, path)
+	if revision != "" {
+		args = append(args, revision)
+	}
+	return g.run(args...)
+}
+
+// WorktreeRemove removes a git worktree at the given path.
+func (g *Git) WorktreeRemove(path string, opts ...WorktreeRemoveOpt) error {
+	args := []string{"worktree", "remove"}
+	var force ForceOpt = false
+	for _, opt := range opts {
+		switch typedOpt := opt.(type) {
+		case ForceOpt:
+			force = typedOpt
+		}
+	}
+	if force {
+		args = append(args, "--force")
+	}
+	args = append(args, path)
+	return g.run(args...)
+}
+
+// WorktreePrune prunes git worktree information.
+func (g *Git) WorktreePrune() error {
+	return g.run("worktree", "prune")
+}
+
+// Clean runs git clean with the given options.
+func (g *Git) Clean(excludes []string, opts ...CleanOpt) error {
+	args := []string{"clean"}
+	var force ForceOpt = false
+	var dirs DirsOpt = false
+	var ignored IgnoredOpt = false
+	for _, opt := range opts {
+		switch typedOpt := opt.(type) {
+		case ForceOpt:
+			force = typedOpt
+		case DirsOpt:
+			dirs = typedOpt
+		case IgnoredOpt:
+			ignored = typedOpt
+		}
+	}
+	if force {
+		args = append(args, "-f")
+	}
+	if dirs {
+		args = append(args, "-d")
+	}
+	if ignored {
+		args = append(args, "-x")
+	}
+	for _, exclude := range excludes {
+		args = append(args, "-e", exclude)
+	}
+	return g.run(args...)
 }
