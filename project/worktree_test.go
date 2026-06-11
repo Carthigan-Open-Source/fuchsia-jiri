@@ -232,6 +232,25 @@ func TestWorktreeRootProject(t *testing.T) {
 		t.Errorf("Expected worktree root revision %s, got %s", parentRev, wtRev)
 	}
 
+	// Modify a file in the worktree.
+	wtTmpFile := filepath.Join(wtRoot, "new_root_file")
+	if err := os.WriteFile(wtTmpFile, []byte("worktree change"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Clean worktree.
+	if err := project.Clean(fake.X, wtRoot); err != nil {
+		t.Fatalf("Clean failed: %v", err)
+	}
+
+	// Verify file is restored.
+	content, err := os.ReadFile(wtTmpFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "root change" {
+		t.Errorf("Expected cleaned content 'root change', got %q", string(content))
+	}
 	// Remove worktree.
 	if err := project.WorktreeRemove(fake.X, wtRoot, true); err != nil {
 		t.Fatalf("WorktreeRemove failed: %v", err)
