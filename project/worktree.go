@@ -493,6 +493,13 @@ func WorktreeRemove(jirix *jiri.X, wtRoot string, force bool) error {
 	}
 
 	if _, err := os.Stat(wtRoot); os.IsNotExist(err) {
+		list, errList := WorktreeList(jirix)
+		if errList != nil {
+			return errList
+		}
+		if !slices.Contains(list, wtRoot) {
+			return fmt.Errorf("worktree %q not found", wtRoot)
+		}
 		// If the worktree directory was already deleted manually on disk,
 		// run prune on parent repos to clean up orphaned git worktree metadata.
 		return WorktreePrune(jirix)

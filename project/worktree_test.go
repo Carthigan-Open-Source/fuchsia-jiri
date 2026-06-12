@@ -7,6 +7,7 @@ package project_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.fuchsia.dev/jiri/gitutil"
@@ -385,5 +386,17 @@ func TestWorktreeRemoveSafety(t *testing.T) {
 	// Remove worktree with force. It should succeed.
 	if err := project.WorktreeRemove(fake.X, wtRoot, true); err != nil {
 		t.Fatalf("WorktreeRemove with force failed: %v", err)
+	}
+}
+
+func TestWorktreeRemoveNonExistent(t *testing.T) {
+	fake := jiritest.NewFakeJiriRoot(t)
+
+	wtRoot := filepath.Join(fake.X.Root, "nonexistent-wt")
+	err := project.WorktreeRemove(fake.X, wtRoot, false)
+	if err == nil {
+		t.Errorf("Expected WorktreeRemove to fail for non-existent worktree, but it succeeded")
+	} else if !strings.Contains(err.Error(), "not found") {
+		t.Errorf("Expected error to contain 'not found', got: %v", err)
 	}
 }
