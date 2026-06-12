@@ -65,6 +65,14 @@ func WorktreeAdd(jirix *jiri.X, wtRoot string) error {
 		wtRoot = filepath.Clean(filepath.Join(jirix.Cwd, wtRoot))
 	}
 
+	if !jirix.PackageCacheEnabled {
+		jirix.Logger.Warningf("package-cache is not enabled. Enabling it makes 'jiri worktree add' faster by sharing packages with the main tree.\n" +
+			"To enable it, run:\n" +
+			"  jiri init -package-cache=true\n" +
+			"After enabling, run the following to migrate:\n" +
+			"  jiri fetch-packages -local-manifest")
+	}
+
 	rootProj, projectsThatNeedWorktrees, _, _, pkgs, err := getProjectsThatNeedWorktrees(jirix)
 	if err != nil {
 		return err

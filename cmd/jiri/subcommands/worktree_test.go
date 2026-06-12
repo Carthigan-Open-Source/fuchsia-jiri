@@ -372,3 +372,52 @@ func TestWorktreeListStatus(t *testing.T) {
 		t.Errorf("Expected output %q, got %q", expected, output)
 	}
 }
+
+func TestWorktreeAddWarning(t *testing.T) {
+	fake := jiritest.NewFakeJiriRoot(t)
+
+	numProjects := 1
+	localProjects := createProjects(t, fake, numProjects)
+	if err := fake.UpdateUniverse(false); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, lp := range localProjects {
+		setDummyUser(t, fake.X, lp.Path)
+	}
+
+	// 1. Package cache is disabled by default, check if warning is printed.
+	wtDir1 := filepath.Join(t.TempDir(), "wt1")
+	cmd := &worktreeAddCmd{}
+	if err := cmd.run(fake.X, []string{wtDir1}); err != nil {
+		t.Fatalf("worktree add failed: %v", err)
+	}
+
+	logOutput := fake.X.Logger.GetLogBuffer().String()
+	expectedWarning := "package-cache is not enabled. Enabling it makes 'jiri worktree add' faster"
+	if !strings.Contains(logOutput, expectedWarning) {
+		t.Errorf("Expected log to contain warning %q, but it didn't. Log: %q", expectedWarning, logOutput)
+	}
+
+	// 2. Enable package cache, check if warning is NOT printed.
+	fake2 := jiritest.NewFakeJiriRoot(t)
+	fake2.X.PackageCacheEnabled = true
+
+	localProjects2 := createProjects(t, fake2, numProjects)
+	if err := fake2.UpdateUniverse(false); err != nil {
+		t.Fatal(err)
+	}
+	for _, lp := range localProjects2 {
+		setDummyUser(t, fake2.X, lp.Path)
+	}
+
+	wtDir2 := filepath.Join(t.TempDir(), "wt2")
+	if err := cmd.run(fake2.X, []string{wtDir2}); err != nil {
+		t.Fatalf("worktree add failed: %v", err)
+	}
+
+	logOutput2 := fake2.X.Logger.GetLogBuffer().String()
+	if strings.Contains(logOutput2, expectedWarning) {
+		t.Errorf("Expected log NOT to contain warning %q, but it did. Log: %q", expectedWarning, logOutput2)
+	}
+}
