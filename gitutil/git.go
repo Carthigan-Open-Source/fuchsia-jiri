@@ -39,15 +39,19 @@ func Error(output, errorOutput string, err error, root string, args ...string) G
 }
 
 func (ge GitError) Error() string {
-	result := fmt.Sprintf("(%s) git ", ge.Root)
-	result += strings.Join(ge.Args, " ")
-	result += "' failed:\n"
-	result += "stdout:\n"
-	result += ge.Output + "\n"
-	result += "stderr:\n"
-	result += ge.ErrorOutput
-	result += "\ncommand fail error: " + ge.err.Error()
-	return result
+	var b strings.Builder
+	fmt.Fprintf(&b, "(%s) git ", ge.Root)
+	b.WriteString(strings.Join(ge.Args, " "))
+	fmt.Fprintf(&b, "' failed (%s)", ge.err)
+	if ge.Output != "" {
+		b.WriteString("\nstdout:\n")
+		b.WriteString(ge.Output)
+	}
+	if ge.ErrorOutput != "" {
+		b.WriteString("\nstderr:\n")
+		b.WriteString(ge.ErrorOutput)
+	}
+	return b.String()
 }
 
 type Git struct {
