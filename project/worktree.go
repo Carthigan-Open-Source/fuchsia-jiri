@@ -261,6 +261,8 @@ func runProjectsParallelWithDepth(jirix *jiri.X, projects []Project, rootPath st
 }
 
 func createWorktrees(jirix *jiri.X, projects []Project, parentRoot, wtRoot string) error {
+	jirix.TimerPush("create worktrees")
+	defer jirix.TimerPop()
 	return runProjectsParallelWithDepth(jirix, projects, parentRoot, false /*reverse*/, func(p Project) error {
 		return createWorktree(jirix, p, parentRoot, wtRoot)
 	})
@@ -382,6 +384,7 @@ func WorktreeSync(jirix *jiri.X, wtRoot string) error {
 		FetchPackages:        true,
 		RunHookTimeout:       DefaultHookTimeout,
 		FetchPackagesTimeout: DefaultPackageTimeout,
+		SkipStatus:           true,
 	}
 
 	if err := updateProjects(jirix, worktreeProjects, parentProjects, hooks, pkgs, false /*snapshot*/, params); err != nil {
@@ -544,25 +547,26 @@ func WorktreeRemove(jirix *jiri.X, wtRoot string, force bool) error {
 
 	// Safety checks
 	if !force {
-		// Check sub-projects
-		for _, p := range otherProjects {
-			dirtyFiles, err := getDirtyFiles(jirix, p, wtProjects, pkgPaths)
-			if err != nil {
-				return err
+		err := func() error {
+			jirix.TimerPush("safety checks")
+			defer jirix.TimerPop()
+			allWtsToCheck := append([]Project{}, otherProjects...)
+			if rootProj != nil {
+				allWtsToCheck = append(allWtsToCheck, *rootProj)
 			}
-			if len(dirtyFiles) > 0 {
-				return fmt.Errorf("worktree %s contains modified or untracked files:\n%s", p.Name, strings.Join(dirtyFiles, "\n"))
-			}
-		}
-		// Check root project (ignoring Jiri metadata and package symlinks)
-		if rootProj != nil {
-			dirtyFiles, err := getDirtyFiles(jirix, *rootProj, wtProjects, pkgPaths)
-			if err != nil {
-				return err
-			}
-			if len(dirtyFiles) > 0 {
-				return fmt.Errorf("worktree %s contains modified or untracked files:\n%s", rootProj.Name, strings.Join(dirtyFiles, "\n"))
-			}
+			return runProjectsParallel(jirix, allWtsToCheck, func(p Project) error {
+				dirtyFiles, err := getDirtyFiles(jirix, p, wtProjects, pkgPaths)
+				if err != nil {
+					return err
+				}
+				if len(dirtyFiles) > 0 {
+					return fmt.Errorf("worktree %s contains modified or untracked files:\n%s", p.Name, strings.Join(dirtyFiles, "\n"))
+				}
+				return nil
+			})
+		}()
+		if err != nil {
+			return err
 		}
 		// If we got here, all worktrees are clean (except for ignored submodules or Jiri metadata).
 		// We can now force remove them to bypass Git's submodule safety checks.
@@ -575,9 +579,11 @@ func WorktreeRemove(jirix *jiri.X, wtRoot string, force bool) error {
 	}
 
 	if len(otherProjects) > 0 {
+		jirix.TimerPush("remove project worktrees")
 		err := runProjectsParallelWithDepth(jirix, otherProjects, wtJirix.Root, true /*reverse*/, func(p Project) error {
 			return removeProjectWorktree(jirix, p, parentProjects, force)
 		})
+		jirix.TimerPop()
 		if err != nil {
 			return err
 		}
@@ -586,7 +592,10 @@ func WorktreeRemove(jirix *jiri.X, wtRoot string, force bool) error {
 	// Remove root project worktree last.
 	if rootProj != nil {
 		cleanupJiriMetadata(jirix, wtJirix.Root, pkgPaths)
-		if err := removeProjectWorktree(jirix, *rootProj, parentProjects, force); err != nil {
+		jirix.TimerPush("remove root worktree")
+		err := removeProjectWorktree(jirix, *rootProj, parentProjects, force)
+		jirix.TimerPop()
+		if err != nil {
 			return err
 		}
 	}
@@ -596,9 +605,6 @@ func WorktreeRemove(jirix *jiri.X, wtRoot string, force bool) error {
 	}
 	if err := deregisterWorktree(jirix, wtRoot); err != nil {
 		return err
-	}
-	if err := PackageGC(jirix, 168*time.Hour); err != nil {
-		jirix.Logger.Warningf("Package garbage collection failed: %v", err)
 	}
 	return nil
 }

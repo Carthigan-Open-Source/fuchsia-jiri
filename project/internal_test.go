@@ -12,3 +12,10 @@ var InternalRestorePackageFromCache = restorePackageFromCache
 
 // InternalComputeGroupHash exports computeGroupHash for tests.
 var InternalComputeGroupHash = computeGroupHash
+
+// InternalIsPackageGroupCached exports isPackageGroupCached for tests.
+var InternalIsPackageGroupCached = isPackageGroupCached
+
+// InternalPartitionPackages exports partitionPackages for tests.
+var InternalPartitionPackages = partitionPackages
+

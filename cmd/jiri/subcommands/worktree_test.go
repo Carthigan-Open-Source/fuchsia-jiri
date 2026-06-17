@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
@@ -251,57 +250,7 @@ func TestWorktreeList(t *testing.T) {
 	}
 }
 
-func TestWorktreeRemoveGC(t *testing.T) {
-	fake := jiritest.NewFakeJiriRoot(t)
 
-	numProjects := 1
-	localProjects := createProjects(t, fake, numProjects)
-	if err := fake.UpdateUniverse(false); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, lp := range localProjects {
-		setDummyUser(t, fake.X, lp.Path)
-	}
-
-	wtDir := filepath.Join(t.TempDir(), "wt")
-
-	addCmd := &worktreeAddCmd{}
-	if err := addCmd.run(fake.X, []string{wtDir}); err != nil {
-		t.Fatalf("worktree add failed: %v", err)
-	}
-
-	// Enable cache
-	fake.X.PackageCacheEnabled = true
-	cacheDir := fake.X.PackageCacheDir()
-
-	// Create a fake package in cache
-	pkgDir := filepath.Join(cacheDir, "hashbar")
-	if err := os.MkdirAll(pkgDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	// Set its mtime to 8 days ago (more than 7 days default threshold)
-	oldTime := time.Now().Add(-8 * 24 * time.Hour)
-	if err := os.Chtimes(pkgDir, oldTime, oldTime); err != nil {
-		t.Fatal(err)
-	}
-
-	// Verify it exists before remove
-	if _, err := os.Stat(pkgDir); os.IsNotExist(err) {
-		t.Fatalf("Fake package dir does not exist before remove")
-	}
-
-	removeCmd := &worktreeRemoveCmd{}
-	if err := removeCmd.run(fake.X, []string{wtDir}); err != nil {
-		t.Fatalf("worktree remove failed: %v", err)
-	}
-
-	// Verify the package is deleted (because GC was triggered)
-	if _, err := os.Stat(pkgDir); !os.IsNotExist(err) {
-		t.Errorf("Expected fake package dir to be deleted, but it still exists")
-	}
-}
 
 func TestWorktreeListStatus(t *testing.T) {
 	fake := jiritest.NewFakeJiriRoot(t)

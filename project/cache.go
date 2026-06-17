@@ -103,53 +103,61 @@ func fetchAndCachePackageGroup(jirix *jiri.X, destRelPath string, groupPkgs []Pa
 				return err
 			}
 		} else {
-			// Download from CIPD.
-			// Download to a temporary directory first and then rename to cacheDir.
-			// This ensures the cache population is atomic: if the download or mtime
-			// clamping is interrupted, we do not leave a corrupted cacheDir that
-			// subsequent runs would assume is correct. It also avoids rename conflicts
-			// if cacheDir were created beforehand.
-			tmpDir := filepath.Join(sharedPackagesDir, "tmp")
-			if err := os.MkdirAll(tmpDir, 0755); err != nil {
-				return err
-			}
-			tempDir, err := os.MkdirTemp(tmpDir, "merged-*")
-			if err != nil {
-				return err
-			}
-			defer os.RemoveAll(tempDir)
-
-			tempPkgs := make(Packages)
-			for _, v := range groupPkgs {
-				pkgCopy := v
-				pkgCopy.Path = "."
-				newKey := PackageKey{name: v.Name, path: "."}
-				tempPkgs[newKey] = pkgCopy
-			}
-
-			ensureFilePath, err := generateEnsureFile(jirix, tempPkgs, !jirix.LockfileEnabled || jirix.UsingSnapshot, "")
-			if err != nil {
-				return err
-			}
-			defer os.Remove(ensureFilePath)
-
-			if jirix.LockfileEnabled && !jirix.UsingSnapshot {
-				versionFilePath, err := generateVersionFile(jirix, ensureFilePath, tempPkgs)
+			err := func() error {
+				jirix.TimerPush("download package: " + destRelPath)
+				defer jirix.TimerPop()
+				// Download from CIPD.
+				// Download to a temporary directory first and then rename to cacheDir.
+				// This ensures the cache population is atomic: if the download or mtime
+				// clamping is interrupted, we do not leave a corrupted cacheDir that
+				// subsequent runs would assume is correct. It also avoids rename conflicts
+				// if cacheDir were created beforehand.
+				tmpDir := filepath.Join(sharedPackagesDir, "tmp")
+				if err := os.MkdirAll(tmpDir, 0755); err != nil {
+					return err
+				}
+				tempDir, err := os.MkdirTemp(tmpDir, "merged-*")
 				if err != nil {
 					return err
 				}
-				defer os.Remove(versionFilePath)
-			}
+				defer os.RemoveAll(tempDir)
 
-			if err := cipd.Ensure(jirix, ensureFilePath, tempDir, fetchTimeout); err != nil {
-				return err
-			}
+				tempPkgs := make(Packages)
+				for _, v := range groupPkgs {
+					pkgCopy := v
+					pkgCopy.Path = "."
+					newKey := PackageKey{name: v.Name, path: "."}
+					tempPkgs[newKey] = pkgCopy
+				}
 
-			if err := fixSymlinksInCache(jirix, tempDir, cacheDir, destDir); err != nil {
-				return err
-			}
+				ensureFilePath, err := generateEnsureFile(jirix, tempPkgs, !jirix.LockfileEnabled || jirix.UsingSnapshot, "")
+				if err != nil {
+					return err
+				}
+				defer os.Remove(ensureFilePath)
 
-			if err := osutil.Rename(tempDir, cacheDir); err != nil {
+				if jirix.LockfileEnabled && !jirix.UsingSnapshot {
+					versionFilePath, err := generateVersionFile(jirix, ensureFilePath, tempPkgs)
+					if err != nil {
+						return err
+					}
+					defer os.Remove(versionFilePath)
+				}
+
+				if err := cipd.Ensure(jirix, ensureFilePath, tempDir, fetchTimeout); err != nil {
+					return err
+				}
+
+				if err := fixSymlinksInCache(jirix, tempDir, cacheDir, destDir); err != nil {
+					return err
+				}
+
+				if err := osutil.Rename(tempDir, cacheDir); err != nil {
+					return err
+				}
+				return nil
+			}()
+			if err != nil {
 				return err
 			}
 		}
@@ -427,4 +435,43 @@ func restorePackageFromCache(jirix *jiri.X, pkg Package, groups map[string][]Pac
 	// If restoration wasn't possible/failed, just delete the symlink and let cipd download.
 	jirix.Logger.Infof("Removing symlink %q for copy-only or cache-disabled package", destDir)
 	return os.RemoveAll(destDir)
+}
+
+// isPackageGroupCached checks if the given package group is already cached.
+func isPackageGroupCached(jirix *jiri.X, groupPkgs []Package) bool {
+	sharedPackagesDir := jirix.PackageCacheDir()
+	hash := computeGroupHash(groupPkgs)
+	cacheDir := filepath.Join(sharedPackagesDir, hash)
+	cacheFileInfo, err := os.Lstat(cacheDir)
+	return err == nil && cacheFileInfo.IsDir() && cacheFileInfo.Mode()&os.ModeSymlink == 0
+}
+
+// partitionPackages splits packages into cached and uncached packages.
+// Cached packages can skip ACL checks and downloads.
+func partitionPackages(jirix *jiri.X, pkgs Packages) (Packages, Packages, error) {
+	cached := make(Packages)
+	uncached := make(Packages)
+
+	if !jirix.PackageCacheEnabled && !jirix.IsWorktree() {
+		return cached, pkgs, nil
+	}
+
+	groups, err := groupPackages(jirix, pkgs)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	for destRelPath, groupPkgs := range groups {
+		if isPackageGroupCached(jirix, groupPkgs) {
+			jirix.Logger.Debugf("Package group %q is cached, skipping ACL check", destRelPath)
+			for _, pkg := range groupPkgs {
+				cached[pkg.Key()] = pkg
+			}
+		} else {
+			for _, pkg := range groupPkgs {
+				uncached[pkg.Key()] = pkg
+			}
+		}
+	}
+	return cached, uncached, nil
 }

@@ -1545,6 +1545,7 @@ type UpdateUniverseParams struct {
 	FetchPackagesTimeout  uint
 	PackagesToSkip        []string
 	LocalManifestProjects []string
+	SkipStatus            bool
 }
 
 // UpdateUniverse updates all local projects and tools to match the remote
@@ -2672,29 +2673,31 @@ func updateProjects(jirix *jiri.X, localProjects, remoteProjects Projects, hooks
 	}
 	jirix.TimerPop()
 
-	if projectStatuses, err := getProjectStatus(jirix, remoteProjects); err != nil {
-		return fmt.Errorf("Error getting project status: %s", err)
-	} else if len(projectStatuses) != 0 {
-		msg := "Projects with local changes and/or not on JIRI_HEAD:"
-		for _, p := range projectStatuses {
-			relativePath, err := filepath.Rel(jirix.Cwd, p.Project.Path)
-			if err != nil {
-				// Just use the full path if an error occurred.
-				relativePath = p.Project.Path
-			}
-			msg = fmt.Sprintf("%s\n%s (%s):", msg, p.Project.Name, relativePath)
-			if p.HasChanges {
-				if jirix.Logger.LoggerLevel >= log.DebugLevel {
-					msg = fmt.Sprintf("%s (%s: %s)", msg, jirix.Color.Yellow("Has changes"), p.Changes)
-				} else {
-					msg = fmt.Sprintf("%s (%s)", msg, jirix.Color.Yellow("Has changes"))
+	if !params.SkipStatus {
+		if projectStatuses, err := getProjectStatus(jirix, remoteProjects); err != nil {
+			return fmt.Errorf("Error getting project status: %s", err)
+		} else if len(projectStatuses) != 0 {
+			msg := "Projects with local changes and/or not on JIRI_HEAD:"
+			for _, p := range projectStatuses {
+				relativePath, err := filepath.Rel(jirix.Cwd, p.Project.Path)
+				if err != nil {
+					// Just use the full path if an error occurred.
+					relativePath = p.Project.Path
+				}
+				msg = fmt.Sprintf("%s\n%s (%s):", msg, p.Project.Name, relativePath)
+				if p.HasChanges {
+					if jirix.Logger.LoggerLevel >= log.DebugLevel {
+						msg = fmt.Sprintf("%s (%s: %s)", msg, jirix.Color.Yellow("Has changes"), p.Changes)
+					} else {
+						msg = fmt.Sprintf("%s (%s)", msg, jirix.Color.Yellow("Has changes"))
+					}
+				}
+				if !p.IsOnJiriHead {
+					msg = fmt.Sprintf("%s (%s)", msg, jirix.Color.Yellow("Not on JIRI_HEAD"))
 				}
 			}
-			if !p.IsOnJiriHead {
-				msg = fmt.Sprintf("%s (%s)", msg, jirix.Color.Yellow("Not on JIRI_HEAD"))
-			}
+			jirix.Logger.Warningf("%s\n\nTo force an update to JIRI_HEAD, you may run 'jiri runp git checkout JIRI_HEAD'", msg)
 		}
-		jirix.Logger.Warningf("%s\n\nTo force an update to JIRI_HEAD, you may run 'jiri runp git checkout JIRI_HEAD'", msg)
 	}
 
 	if params.FetchPackages {

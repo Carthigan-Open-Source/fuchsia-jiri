@@ -932,9 +932,31 @@ func FetchPackages(jirix *jiri.X, pkgs Packages, fetchTimeout uint) error {
 	jirix.TimerPush("fetch cipd packages")
 	defer jirix.TimerPop()
 
-	pkgsWAccess, hasInternalPkgs, err := pkgs.FilterACL(jirix)
+	pkgsWAccess := make(Packages)
+	hasInternalPkgs := false
+	for _, pkg := range pkgs {
+		if pkg.Internal {
+			hasInternalPkgs = true
+			break
+		}
+	}
+
+	pkgsToKeep, pkgsToCheckACL, err := partitionPackages(jirix, pkgs)
 	if err != nil {
 		return err
+	}
+
+	if len(pkgsToCheckACL) > 0 {
+		var err error
+		pkgsWAccess, _, err = pkgsToCheckACL.FilterACL(jirix)
+		if err != nil {
+			return err
+		}
+	}
+
+	// Merge cached packages back
+	for k, v := range pkgsToKeep {
+		pkgsWAccess[k] = v
 	}
 
 	if jirix.PackageCacheEnabled || jirix.IsWorktree() {
