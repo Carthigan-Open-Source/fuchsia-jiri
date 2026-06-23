@@ -78,14 +78,14 @@ else
   pattern=".*"
 fi
 
-if git interpret-trailers --no-divider --parse < "$1" | grep -q "^$token: $pattern$" ; then
+if git -c trailer.separators=':=' interpret-trailers --no-divider --parse < "$1" | grep -q "^$token: $pattern$" ; then
   exit 0
 fi
 
 # There must be a Signed-off-by trailer for the code below to work. Insert a
 # sentinel at the end to make sure there is one.
 # Avoid the --in-place option which only appeared in Git 2.8
-if ! git interpret-trailers \
+if ! git -c trailer.separators=':=' interpret-trailers \
          --no-divider \
          --trailer "Signed-off-by: SENTINEL" < "$1" > "$dest-2" ; then
   echo "cannot insert Signed-off-by sentinel line in $1"
@@ -97,7 +97,7 @@ fi
 # Signed-off-by prefix and the Signed-off-by sentinel line.
 # Avoid the --in-place option which only appeared in Git 2.8
 # Avoid the --where option which only appeared in Git 2.15
-if ! git -c trailer.where=before interpret-trailers \
+if ! git -c trailer.separators=':=' -c trailer.where=before interpret-trailers \
          --no-divider \
          --trailer "Signed-off-by: $token: $value" < "$dest-2" |
      sed -e "s/^Signed-off-by: \($token: \)/\1/" \
