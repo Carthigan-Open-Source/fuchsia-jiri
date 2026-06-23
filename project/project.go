@@ -784,10 +784,13 @@ func (p *Project) setupDefaultPushTarget(jirix *jiri.X) error {
 
 func (p *Project) setupPushURL(jirix *jiri.X) error {
 	scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
-	if err := scm.Config("remote.origin.pushurl", rewriteHTTPSToSSO(p.Remote)); err != nil {
-		return fmt.Errorf("not able to set remote.origin.pushurl for project %s(%s) due to error: %v", p.Name, p.Path, err)
+	targetURL := rewriteHTTPSToSSO(p.Remote)
+	if currentURL, err := scm.ConfigGetKey("remote.origin.pushurl"); err != nil || currentURL != targetURL {
+		if err := scm.Config("remote.origin.pushurl", targetURL); err != nil {
+			return fmt.Errorf("not able to set remote.origin.pushurl for project %s(%s) due to error: %v", p.Name, p.Path, err)
+		}
 	}
-	jirix.Logger.Debugf("set remote.origin.pushurl to %s for project %s(%s)", rewriteHTTPSToSSO(p.Remote), p.Name, p.Path)
+	jirix.Logger.Debugf("set remote.origin.pushurl to %s for project %s(%s)", targetURL, p.Name, p.Path)
 	return nil
 }
 
