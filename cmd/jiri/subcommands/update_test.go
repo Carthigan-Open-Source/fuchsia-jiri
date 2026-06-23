@@ -56,3 +56,27 @@ func TestUpdateGC(t *testing.T) {
 		t.Errorf("Expected fake package dir to be deleted, but it still exists")
 	}
 }
+
+func TestUpdateInWorktree(t *testing.T) {
+	fake := jiritest.NewFakeJiriRoot(t)
+	fake.X.Attempts = 1
+
+	parentRoot := fake.X.Root
+	wtRoot := filepath.Join(parentRoot, "fake_worktree")
+
+	wtX := *fake.X
+	wtX.Root = wtRoot
+	wtX.Cwd = wtRoot
+	wtX.WorktreeParentRoot = parentRoot
+
+	cmd := &updateCmd{
+		attempts:      1,
+		fetchPkgs:     false,
+		runHooks:      false,
+		rebaseTracked: true,
+	}
+
+	if err := cmd.run(&wtX, []string{}); err != nil {
+		t.Fatalf("update command in worktree failed: %v", err)
+	}
+}

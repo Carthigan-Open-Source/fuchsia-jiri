@@ -83,6 +83,19 @@ func (c *updateCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subc
 }
 
 func (c *updateCmd) run(jirix *jiri.X, args []string) error {
+	// When operating inside a git worktree, redirect all operations to the
+	// parent repository root so that 'jiri update' updates the parent root's
+	// state rather than mutating checkouts inside the worktree.
+	if jirix.WorktreeParentRoot != "" {
+		jirix.Logger.Infof("Running inside a worktree; " +
+			"updating parent checkout state. To update checkouts " +
+			"in this worktree, run 'jiri worktree sync'.")
+		parentJirix := *jirix
+		parentJirix.Root = jirix.WorktreeParentRoot
+		parentJirix.Cwd = jirix.WorktreeParentRoot
+		parentJirix.WorktreeParentRoot = ""
+		jirix = &parentJirix
+	}
 	if len(args) > 1 {
 		return jirix.UsageErrorf("unexpected number of arguments")
 	}
