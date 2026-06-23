@@ -105,7 +105,7 @@ type worktreeRemoveCmd struct {
 func (c *worktreeRemoveCmd) Name() string     { return "remove" }
 func (c *worktreeRemoveCmd) Synopsis() string { return "Remove a Jiri worktree" }
 func (c *worktreeRemoveCmd) Usage() string {
-	return `Usage: jiri worktree remove <path>
+	return `Usage: jiri worktree remove [flags] <path>
 
 Safely removes a Jiri worktree at the given path.
 `

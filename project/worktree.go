@@ -490,6 +490,7 @@ func WorktreePrune(jirix *jiri.X) error {
 	return multiErr
 }
 
+// WorktreeRemove safely removes a Jiri worktree at the given path.
 func WorktreeRemove(jirix *jiri.X, wtRoot string, force bool) error {
 	if !filepath.IsAbs(wtRoot) {
 		wtRoot = filepath.Clean(filepath.Join(jirix.Cwd, wtRoot))
@@ -618,6 +619,13 @@ func removeProjectWorktree(jirix *jiri.X, wtProj Project, parentProjects Project
 	parentProjGit := gitutil.New(jirix, gitutil.RootDirOpt(parentProj.Path))
 
 	if err := parentProjGit.WorktreeRemove(wtProj.Path, gitutil.ForceOpt(force)); err != nil {
+		if force {
+			jirix.Logger.Warningf("git worktree remove failed for %s (%v); proceeding with directory cleanup", wtProj.Name, err)
+			if err := os.RemoveAll(wtProj.Path); err != nil && !os.IsNotExist(err) {
+				jirix.Logger.Warningf("failed to delete worktree directory %s: %v", wtProj.Name, err)
+			}
+			return nil
+		}
 		return fmt.Errorf("git worktree remove failed for %s: %v", wtProj.Name, err)
 	}
 

@@ -400,3 +400,48 @@ func TestWorktreeRemoveNonExistent(t *testing.T) {
 		t.Errorf("Expected error to contain 'not found', got: %v", err)
 	}
 }
+
+func TestWorktreeRemoveForceBroken(t *testing.T) {
+	fake := jiritest.NewFakeJiriRoot(t)
+
+	if err := fake.CreateRemoteProject("project-0"); err != nil {
+		t.Fatal(err)
+	}
+	p := project.Project{
+		Name:   "project-0",
+		Path:   filepath.Join(fake.X.Root, "path-0"),
+		Remote: fake.Projects["project-0"],
+	}
+	if err := fake.AddProject(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.UpdateUniverse(false); err != nil {
+		t.Fatal(err)
+	}
+
+	wtRoot := t.TempDir()
+	if err := project.WorktreeAdd(fake.X, wtRoot); err != nil {
+		t.Fatalf("WorktreeAdd failed: %v", err)
+	}
+
+	worktreeDir := filepath.Join(fake.X.Root, "path-0", ".git", "worktrees")
+	entries, err := os.ReadDir(worktreeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) == 0 {
+		t.Fatalf("No worktrees found in %s", worktreeDir)
+	}
+	gitdirFile := filepath.Join(worktreeDir, entries[0].Name(), "gitdir")
+	if err := os.Remove(gitdirFile); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := project.WorktreeRemove(fake.X, wtRoot, true); err != nil {
+		t.Fatalf("Expected WorktreeRemove(force=true) to succeed on broken worktree, got: %v", err)
+	}
+
+	if _, err := os.Stat(wtRoot); !os.IsNotExist(err) {
+		t.Errorf("Worktree directory %s still exists after force removal", wtRoot)
+	}
+}
