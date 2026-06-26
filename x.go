@@ -424,7 +424,7 @@ func FindRoot(flags TopLevelFlags, timer *timing.Timer) (string, error) {
 	for _, path := range paths {
 		fi, err := os.Stat(filepath.Join(path, RootMetaDir))
 		if err == nil && fi.IsDir() {
-			return path, nil
+			return cleanPath(path)
 		}
 	}
 
