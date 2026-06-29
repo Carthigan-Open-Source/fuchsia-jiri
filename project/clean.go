@@ -13,8 +13,8 @@ import (
 )
 
 // Clean resets and cleans the Jiri workspace (main tree or worktree) at root.
-// It discards uncommitted changes and untracked files, while preserving
-// git-ignored files (such as build caches in out/ and Jiri metadata in .jiri_root/).
+// It discards uncommitted changes and untracked files, and detaches HEAD if on a branch,
+// while preserving git-ignored files (such as build caches in out/ and Jiri metadata in .jiri_root/).
 func Clean(jirix *jiri.X, root string) error {
 	wsJirix, err := getWorkspaceContext(jirix, root)
 	if err != nil {
@@ -56,12 +56,18 @@ func Clean(jirix *jiri.X, root string) error {
 			}
 		}
 
-		if !dirty {
-			return nil
+		isOnBranch := git.IsOnBranch()
+
+		if dirty {
+			if err := git.Reset("HEAD"); err != nil {
+				return fmt.Errorf("git reset failed for %s: %v", proj.Name, err)
+			}
 		}
 
-		if err := git.Reset("HEAD"); err != nil {
-			return fmt.Errorf("git reset failed for %s: %v", proj.Name, err)
+		if isOnBranch {
+			if err := git.Checkout("HEAD", gitutil.DetachOpt(true)); err != nil {
+				return fmt.Errorf("git checkout detach failed for %s: %v", proj.Name, err)
+			}
 		}
 
 		isRootProject := relPath == "."
