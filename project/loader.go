@@ -401,10 +401,8 @@ func (ld *loader) loadLockFile(jirix *jiri.X, repoPath, dir, lockFileName, ref s
 		data = []byte(s)
 	} else {
 		if _, err := os.Stat(lockfile); err != nil {
-			if os.IsNotExist(err) {
-				jirix.Logger.Debugf("could not find %q file at %q", lockFileName, lockfile)
-			} else {
-				jirix.Logger.Debugf("could not access %q file at %q due to error %v", lockFileName, lockfile, err)
+			if !os.IsNotExist(err) {
+				jirix.Logger.Debugf("could not access lockfile %q: %s", lockfile, err)
 			}
 			return nil
 		}
