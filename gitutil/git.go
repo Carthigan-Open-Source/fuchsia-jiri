@@ -1543,7 +1543,11 @@ func (g *Git) runGit(stdout, stderr io.Writer, args ...string) error {
 	if g.userEmail != "" {
 		config["user.email"] = g.userEmail
 	}
+	// Jiri handles installing all necessary dependencies. No project should
+	// ever have submodules enabled, even if the user has submodule recursion or
+	// fetch recursion enabled globally.
 	config["submodule.recurse"] = "false"
+	config["fetch.recurseSubmodules"] = "false"
 	if g.jirix.OffloadPackfiles {
 		config["fetch.uriprotocols"] = "https"
 	}

@@ -741,8 +741,9 @@ func (p *Project) setDefaultConfigs(jirix *jiri.X) error {
 	configs := map[string]string{
 		// Jiri handles installing all necessary dependencies. No project should
 		// ever have submodules enabled, even if the user has submodule
-		// recursion enabled globally.
-		"submodule.recurse": "false",
+		// recursion or fetch recursion enabled globally.
+		"submodule.recurse":       "false",
+		"fetch.recurseSubmodules": "false",
 	}
 	scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
 	for k, v := range configs {
