@@ -1568,8 +1568,13 @@ func (g *Git) runGit(stdout, stderr io.Writer, args ...string) error {
 	command.Stdin = os.Stdin
 	command.Stdout = io.MultiWriter(stdout, &outbuf)
 	command.Stderr = io.MultiWriter(stderr, &errbuf)
-	env := g.jirix.Env()
-	env = envvar.MergeMaps(g.opts, env, GitConfigEnvVars(config))
+	env := envvar.MergeMaps(g.opts, g.jirix.Env())
+	// Make sure not to apply config overrides for the "git config" command so
+	// we read/write the actual configuration files instead of seeing the
+	// overridden values.
+	if len(args) == 0 || args[0] != "config" {
+		env = envvar.MergeMaps(env, GitConfigEnvVars(config))
+	}
 	// If jiri is executed within a Git hook (e.g. pre-commit, post-checkout),
 	// Git sets environment variables like GIT_DIR, GIT_WORK_TREE, and GIT_INDEX_FILE
 	// pointing to the triggering repository. If we don't clear these, any

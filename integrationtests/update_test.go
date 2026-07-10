@@ -43,6 +43,16 @@ func TestSimpleProject(t *testing.T) {
 	checkDirContents(t, root, []string{
 		"manifest_dir/manifest",
 	})
+
+	// Check that configs are set in the project repo
+	configPath := filepath.Join(root, "manifest_dir", ".git", "config")
+	configContent := string(readFile(t, configPath))
+	if !strings.Contains(configContent, "recurse = false") {
+		t.Errorf("expected submodule.recurse to be set to false in .git/config")
+	}
+	if !strings.Contains(configContent, "recurseSubmodules = false") {
+		t.Errorf("expected fetch.recurseSubmodules to be set to false in .git/config")
+	}
 }
 
 func TestUpdateWithDirtyProject(t *testing.T) {
