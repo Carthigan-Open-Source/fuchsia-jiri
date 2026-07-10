@@ -451,3 +451,52 @@ func TestStatus(t *testing.T) {
 		t.Errorf("Status mismatch (-want +got):\n%s", diff)
 	}
 }
+
+func TestConfig(t *testing.T) {
+	jirix := xtest.NewX(t)
+	repoDir := t.TempDir()
+
+	g := gitutil.New(jirix, gitutil.RootDirOpt(repoDir))
+	if err := g.Init(repoDir); err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+
+	key := "test.key"
+	val1 := "value1"
+	val2 := "value2"
+
+	// Key should not be set initially
+	if _, err := g.ConfigGetKey(key); err == nil {
+		t.Fatalf("expected error for non-existent key")
+	}
+
+	// Set key
+	if err := g.ConfigSetIfNeeded(key, val1); err != nil {
+		t.Fatalf("ConfigSetIfNeeded failed: %v", err)
+	}
+	if got, err := g.ConfigGetKey(key); err != nil {
+		t.Fatalf("ConfigGetKey failed: %v", err)
+	} else if got != val1 {
+		t.Errorf("expected %q, got %q", val1, got)
+	}
+
+	// Set key to same value
+	if err := g.ConfigSetIfNeeded(key, val1); err != nil {
+		t.Fatalf("ConfigSetIfNeeded failed: %v", err)
+	}
+	if got, err := g.ConfigGetKey(key); err != nil {
+		t.Fatalf("ConfigGetKey failed: %v", err)
+	} else if got != val1 {
+		t.Errorf("expected %q, got %q", val1, got)
+	}
+
+	// Set key to different value
+	if err := g.ConfigSetIfNeeded(key, val2); err != nil {
+		t.Fatalf("ConfigSetIfNeeded failed: %v", err)
+	}
+	if got, err := g.ConfigGetKey(key); err != nil {
+		t.Fatalf("ConfigGetKey failed: %v", err)
+	} else if got != val2 {
+		t.Errorf("expected %q, got %q", val2, got)
+	}
+}

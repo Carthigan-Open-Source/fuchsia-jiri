@@ -747,13 +747,7 @@ func (p *Project) setDefaultConfigs(jirix *jiri.X) error {
 	}
 	scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
 	for k, v := range configs {
-		if currentVal, err := scm.ConfigGetKey(k); err != nil {
-			return err
-		} else if currentVal == v {
-			// Already set correctly.
-			continue
-		}
-		if err := scm.Config(k, v); err != nil {
+		if err := scm.ConfigSetIfNeeded(k, v); err != nil {
 			return err
 		}
 	}
@@ -767,11 +761,8 @@ func (p *Project) setupDefaultPushTarget(jirix *jiri.X) error {
 	}
 	scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
 	defaultPushRefSpec := "HEAD:refs/for/main"
-	pushRefSpec, err := scm.ConfigGetKey("remote.origin.push")
-	if err != nil || pushRefSpec != defaultPushRefSpec {
-		if err := scm.Config("remote.origin.push", defaultPushRefSpec); err != nil {
-			return fmt.Errorf("not able to set remote.origin.push for project %s(%s) due to error: %v", p.Name, p.Path, err)
-		}
+	if err := scm.ConfigSetIfNeeded("remote.origin.push", defaultPushRefSpec); err != nil {
+		return fmt.Errorf("not able to set remote.origin.push for project %s(%s) due to error: %v", p.Name, p.Path, err)
 	}
 	if err := scm.Config("--get", "push.default"); err != nil {
 		// push.default does not exist.
@@ -786,10 +777,8 @@ func (p *Project) setupDefaultPushTarget(jirix *jiri.X) error {
 func (p *Project) setupPushURL(jirix *jiri.X) error {
 	scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
 	targetURL := rewriteHTTPSToSSO(p.Remote)
-	if currentURL, err := scm.ConfigGetKey("remote.origin.pushurl"); err != nil || currentURL != targetURL {
-		if err := scm.Config("remote.origin.pushurl", targetURL); err != nil {
-			return fmt.Errorf("not able to set remote.origin.pushurl for project %s(%s) due to error: %v", p.Name, p.Path, err)
-		}
+	if err := scm.ConfigSetIfNeeded("remote.origin.pushurl", targetURL); err != nil {
+		return fmt.Errorf("not able to set remote.origin.pushurl for project %s(%s) due to error: %v", p.Name, p.Path, err)
 	}
 	jirix.Logger.Debugf("set remote.origin.pushurl to %s for project %s(%s)", targetURL, p.Name, p.Path)
 	return nil

@@ -1288,9 +1288,18 @@ func (g *Git) ConfigGetKey(key string) (string, error) {
 		return "", err
 	}
 	if got, want := len(out), 1; got != want {
-		g.jirix.Logger.Warningf("wanted one line log, got %d line log: %q", got, out)
+		g.jirix.Logger.Warningf("wanted one config value, got %d values: %q", got, out)
 	}
 	return out[0], nil
+}
+
+// ConfigSetIfNeeded sets the config key to the given value if it is not already set to that value.
+func (g *Git) ConfigSetIfNeeded(key, val string) error {
+	currentVal, err := g.ConfigGetKey(key)
+	if err == nil && currentVal == val {
+		return nil
+	}
+	return g.Config(key, val)
 }
 
 // RemoteUrl gets the url of the remote with the given name.
