@@ -116,6 +116,20 @@ func New(jirix *jiri.X, opts ...gitOpt) *Git {
 			userEmail = string(typedOpt)
 		}
 	}
+
+	// Auto-detect bare repository and set GIT_DIR="."
+	// This is necessary for using bare repos when
+	// safe.bareRepository is set to 'explicit'
+	if rootDir != "" {
+		configPath := filepath.Join(rootDir, "config")
+		if _, err := os.Stat(configPath); err == nil {
+			content, err := os.ReadFile(configPath)
+			if err == nil && strings.Contains(string(content), "bare = true") {
+				env["GIT_DIR"] = "."
+			}
+		}
+	}
+
 	return &Git{
 		jirix:     jirix,
 		opts:      env,
