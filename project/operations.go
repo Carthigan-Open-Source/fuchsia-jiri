@@ -260,6 +260,10 @@ func (op deleteOperation) Kind() string {
 }
 
 func (op deleteOperation) Run(jirix *jiri.X) error {
+	if op.source == jirix.Root {
+		jirix.Logger.Warningf("Project %s(%s) won't be deleted as it is the Jiri root directory\n\n", op.project.Name, op.source)
+		return nil
+	}
 	if op.project.LocalConfig.Ignore {
 		jirix.Logger.Warningf("Project %s(%s) won't be deleted due to its local-config\n\n", op.project.Name, op.source)
 		return nil
