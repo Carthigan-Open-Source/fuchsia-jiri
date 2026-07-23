@@ -624,6 +624,12 @@ func (ld *loader) load(jirix *jiri.X, root, repoPath, file, ref string, parentIm
 		project.Name = filepath.Join(root, project.Name)
 		key := project.Key()
 
+		if parentImport != nil && parentImport.RemoteBranch != "" {
+			if (project.Revision == "" || project.Revision == "HEAD") && project.RemoteBranch == "" {
+				project.RemoteBranch = parentImport.RemoteBranch
+			}
+		}
+
 		if r, ok := ld.importProjects[key]; ok {
 			// update revision for this project
 			if r.Revision != "" && r.Revision != "HEAD" {
@@ -631,6 +637,11 @@ func (ld *loader) load(jirix *jiri.X, root, repoPath, file, ref string, parentIm
 					project.Revision = r.Revision
 				} else if r.Revision != project.Revision {
 					return fmt.Errorf("project %q found in %q defines different revision than its corresponding import tag.", key, shortFileName(jirix.Root, repoPath, file, ref))
+				}
+			}
+			if r.RemoteBranch != "" {
+				if (project.Revision == "" || project.Revision == "HEAD") && (project.RemoteBranch == "" || (parentImport != nil && project.RemoteBranch == parentImport.RemoteBranch)) {
+					project.RemoteBranch = r.RemoteBranch
 				}
 			}
 		}

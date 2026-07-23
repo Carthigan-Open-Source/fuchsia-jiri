@@ -260,9 +260,6 @@ func (p Project) Key() ProjectKey {
 }
 
 func (p *Project) fillDefaults() error {
-	if p.RemoteBranch == "" {
-		p.RemoteBranch = "main"
-	}
 	if p.Revision == "" {
 		p.Revision = "HEAD"
 	}
@@ -270,9 +267,6 @@ func (p *Project) fillDefaults() error {
 }
 
 func (p *Project) unfillDefaults() error {
-	if p.RemoteBranch == "main" {
-		p.RemoteBranch = ""
-	}
 	if p.Revision == "HEAD" {
 		p.Revision = ""
 	}
@@ -1938,7 +1932,11 @@ func GetHeadRevision(project Project) (string, error) {
 	if project.Revision != "HEAD" {
 		return project.Revision, nil
 	}
-	return "remotes/origin/" + project.RemoteBranch, nil
+	b := "main"
+	if project.RemoteBranch != "" {
+		b = project.RemoteBranch
+	}
+	return "remotes/origin/" + b, nil
 }
 
 func checkoutHeadRevision(jirix *jiri.X, project Project, forceCheckout bool) error {

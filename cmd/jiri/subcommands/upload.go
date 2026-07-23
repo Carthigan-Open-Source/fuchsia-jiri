@@ -204,9 +204,9 @@ func (c *uploadCmd) run(jirix *jiri.X, args []string) error {
 		}
 		if remoteBranch == "" { // Un-tracked branch
 			remoteBranch = "main"
-			if r, ok := remoteProjects[project.Key()]; ok {
+			if r, ok := remoteProjects[project.Key()]; ok && r.RemoteBranch != "" {
 				remoteBranch = r.RemoteBranch
-			} else {
+			} else if !ok {
 				jirix.Logger.Warningf("Project %s(%s) not found in manifest, will upload change to %q", project.Name, relativePath, remoteBranch)
 			}
 		}

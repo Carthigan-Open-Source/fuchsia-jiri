@@ -2114,7 +2114,7 @@ func TestManifestToFromBytes(t *testing.T) {
 						Name:         "remoteimport1",
 						Remote:       "remote1",
 						Revision:     "HEAD",
-						RemoteBranch: "main",
+						RemoteBranch: "",
 					},
 					{
 						Manifest:     "manifest2",
@@ -2139,7 +2139,7 @@ func TestManifestToFromBytes(t *testing.T) {
 						Name:         "project1",
 						Path:         "path1",
 						Remote:       "remote1",
-						RemoteBranch: "main",
+						RemoteBranch: "",
 						Revision:     "HEAD",
 						GerritHost:   "https://test-review.googlesource.com",
 						GitHooks:     "path/to/githooks",
@@ -2211,7 +2211,7 @@ func TestProjectToFromFile(t *testing.T) {
 				Name:         "project1",
 				Path:         filepath.Join(jirix.Root, "path1"),
 				Remote:       "remote1",
-				RemoteBranch: "main",
+				RemoteBranch: "",
 				Revision:     "HEAD",
 			},
 			`<project name="project1" path="path1" remote="remote1"/>
@@ -2935,5 +2935,73 @@ func TestUpdateUniverseWithInvalidLocalManifests(t *testing.T) {
 		LocalManifestProjects: []string{"fake"},
 	}); err == nil {
 		t.Fatal(err)
+	}
+}
+
+func TestImportRemoteBranch(t *testing.T) {
+	t.Parallel()
+
+	fake := jiritest.NewFakeJiriRoot(t)
+
+	// Create a remote manifest project
+	if err := fake.CreateRemoteProject("remote-manifest"); err != nil {
+		t.Fatal(err)
+	}
+	remoteManifestPath := fake.Projects["remote-manifest"]
+
+	// Create non-main branch on remote manifest project
+	gitRemote := gitutil.New(fake.X, gitutil.RootDirOpt(remoteManifestPath))
+	if err := gitRemote.CreateAndCheckoutBranch("feature-branch"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a manifest file inside remote-manifest on feature-branch that includes itself as a project
+	m := &project.Manifest{
+		Projects: []project.Project{
+			{
+				Name:   "remote-manifest",
+				Path:   "remote-manifest",
+				Remote: remoteManifestPath,
+			},
+		},
+	}
+	manifestFile := filepath.Join(remoteManifestPath, "default")
+	if err := m.ToFile(fake.X, manifestFile); err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, fake.X, remoteManifestPath, manifestFile, "add default manifest")
+
+	// Set up .jiri_manifest to import remote-manifest at feature-branch
+	jiriManifest := project.Manifest{
+		Imports: []project.Import{
+			{
+				Manifest:     "default",
+				Name:         "remote-manifest",
+				Remote:       remoteManifestPath,
+				RemoteBranch: "feature-branch",
+			},
+		},
+	}
+	if err := jiriManifest.ToFile(fake.X, fake.X.JiriManifestFile()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := fake.UpdateUniverse(false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify that the manifest project was checked out on feature-branch
+	projects, err := project.LocalProjects(fake.X, project.FastScan)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manifestProj, ok := projects[project.MakeProjectKey("remote-manifest", remoteManifestPath)]
+	if !ok {
+		t.Fatalf("remote-manifest project not found in local projects")
+	}
+
+	if manifestProj.RemoteBranch != "feature-branch" {
+		t.Fatalf("Expected RemoteBranch to be %q, got %q", "feature-branch", manifestProj.RemoteBranch)
 	}
 }

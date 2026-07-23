@@ -59,7 +59,7 @@ Usage:
 
 func (c *importCmd) SetFlags(f *flag.FlagSet) {
 	f.StringVar(&c.name, "name", "manifest", `The name of the remote manifest project.`)
-	f.StringVar(&c.remoteBranch, "remote-branch", "main", `The branch of the remote manifest project to track, without the leading "origin/".`)
+	f.StringVar(&c.remoteBranch, "remote-branch", "", `The branch of the remote manifest project to track, without the leading "origin/".`)
 	f.StringVar(&c.revision, "revision", "", `Revision to check out for the remote.`)
 	f.StringVar(&c.root, "manifest-root", "", `Root to store the manifest project locally.`)
 	f.BoolVar(&c.overwrite, "overwrite", false, `Write a new .jiri_manifest file with the given specification.  If it already exists, the existing content will be ignored and the file will be overwritten.`)

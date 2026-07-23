@@ -373,9 +373,6 @@ func testImport(t *testing.T, test importTestCase) error {
 		if test.Flags.name == "" {
 			test.Flags.name = "manifest"
 		}
-		if test.Flags.remoteBranch == "" {
-			test.Flags.remoteBranch = "main"
-		}
 
 		stdout, _, err := collectStdio(jirix, test.Args, test.Flags.run)
 		if err != nil {

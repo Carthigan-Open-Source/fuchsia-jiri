@@ -271,9 +271,6 @@ type Import struct {
 }
 
 func (i *Import) fillDefaults() error {
-	if i.RemoteBranch == "" {
-		i.RemoteBranch = "main"
-	}
 	if i.Revision == "" {
 		i.Revision = "HEAD"
 	}
@@ -281,9 +278,6 @@ func (i *Import) fillDefaults() error {
 }
 
 func (i *Import) RemoveDefaults() {
-	if i.RemoteBranch == "main" {
-		i.RemoteBranch = ""
-	}
 	if i.Revision == "HEAD" {
 		i.Revision = ""
 	}
