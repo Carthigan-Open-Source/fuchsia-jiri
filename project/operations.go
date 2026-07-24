@@ -500,7 +500,8 @@ func (op changeRemoteOperation) Run(jirix *jiri.X) error {
 	}
 	git := gitutil.New(jirix, gitutil.RootDirOpt(op.project.Path))
 	tempRemote := "new-remote-origin"
-	if err := git.AddRemote(tempRemote, op.project.Remote); err != nil {
+	remote := rewriteRemote(jirix, op.project.Remote)
+	if err := git.AddRemote(tempRemote, remote); err != nil {
 		return err
 	}
 	defer git.DeleteRemote(tempRemote)
@@ -532,7 +533,7 @@ func (op changeRemoteOperation) Run(jirix *jiri.X) error {
 	}
 
 	// Everything ok, change the remote url
-	if err := git.SetRemoteUrl("origin", op.project.Remote); err != nil {
+	if err := git.SetRemoteUrl("origin", remote); err != nil {
 		return err
 	}
 
