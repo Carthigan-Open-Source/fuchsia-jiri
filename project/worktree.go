@@ -351,18 +351,43 @@ func WorktreeSync(jirix *jiri.X, wtRoot string) error {
 
 	MatchLocalWithRemote(worktreeProjects, parentProjects)
 
-	// Align worktree with parent's local revisions by default.
+	// Align worktree with parent's sync point (latest snapshot) by default.
 	parentJirix := *jirix
 	parentJirix.Root = jirix.WorktreeParentRoot
 	parentJirix.Cwd = jirix.WorktreeParentRoot
 	parentJirix.WorktreeParentRoot = ""
-	parentLocalProjects, err := LocalProjects(&parentJirix, FullScan)
+
+	var targetRevisions map[ProjectKey]string
+
+	parentLatestSnapshot := filepath.Join(jirix.WorktreeParentRoot, jiri.RootMetaDir, "update_history", "latest")
+	latestSnapshotExists, err := isFile(parentLatestSnapshot)
 	if err != nil {
 		return err
 	}
+
+	if latestSnapshotExists {
+		snapshotProjects, _, _, err := LoadSnapshotFile(jirix, parentLatestSnapshot)
+		if err != nil {
+			return err
+		}
+		targetRevisions = make(map[ProjectKey]string)
+		for key, p := range snapshotProjects {
+			targetRevisions[key] = p.Revision
+		}
+	} else {
+		parentLocalProjects, err := LocalProjects(&parentJirix, FullScan)
+		if err != nil {
+			return err
+		}
+		targetRevisions = make(map[ProjectKey]string)
+		for key, p := range parentLocalProjects {
+			targetRevisions[key] = p.Revision
+		}
+	}
+
 	for key, pp := range parentProjects {
-		if plp, ok := parentLocalProjects[key]; ok {
-			pp.Revision = plp.Revision
+		if rev, ok := targetRevisions[key]; ok {
+			pp.Revision = rev
 			parentProjects[key] = pp
 		}
 	}

@@ -234,3 +234,36 @@ func TestWorktreeListAndRemove(t *testing.T) {
 		t.Errorf("Worktree path %s still listed after removal:\n%s", wtDir, listStdoutAfter)
 	}
 }
+
+func TestWorktreeSyncMirrorsSyncPoint(t *testing.T) {
+	root, jiri := setupWorktreeTest(t)
+
+	// Get the initial revision of subproj in the parent root (sync point)
+	subprojParentDir := filepath.Join(root, "subproj_dir")
+	rev1 := strings.TrimSpace(runSubprocess(t, subprojParentDir, "git", "rev-parse", "HEAD"))
+
+	// Create an extra commit in the parent root's subproj
+	writeFile(t, filepath.Join(subprojParentDir, "bar.txt"), "extra content")
+	runSubprocess(t, subprojParentDir, "git", "add", "bar.txt")
+	runSubprocess(t, subprojParentDir, "git", "commit", "-m", "Extra commit")
+
+	rev2 := strings.TrimSpace(runSubprocess(t, subprojParentDir, "git", "rev-parse", "HEAD"))
+	if rev1 == rev2 {
+		t.Fatal("Failed to create a new commit, revisions are the same")
+	}
+
+	// Add a worktree. This will trigger WorktreeSync.
+	wtDir := t.TempDir()
+	jiri("worktree", "add", wtDir)
+
+	// Verify worktree subproj revision.
+	// It should mirror the sync point (rev1) instead of the parent's current state (rev2).
+	subprojWtDir := filepath.Join(wtDir, "subproj_dir")
+	wtRev := strings.TrimSpace(runSubprocess(t, subprojWtDir, "git", "rev-parse", "HEAD"))
+
+	if wtRev == rev2 {
+		t.Errorf("Worktree got the extra commit (rev2: %s). Expected it to mirror the sync point (rev1: %s)", rev2, rev1)
+	} else if wtRev != rev1 {
+		t.Errorf("Worktree revision is %s. Expected it to be the sync point (rev1: %s)", wtRev, rev1)
+	}
+}

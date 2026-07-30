@@ -98,6 +98,11 @@ func TestWorktreeSync(t *testing.T) {
 	parentProjPath := filepath.Join(fake.X.Root, "path-0")
 	parentGit := gitutil.New(fake.X, gitutil.RootDirOpt(parentProjPath))
 
+	baseRev, err := parentGit.CurrentRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	tmpFile := filepath.Join(parentProjPath, "new_file")
 	if err := os.WriteFile(tmpFile, []byte("parent change"), 0644); err != nil {
 		t.Fatal(err)
@@ -114,15 +119,35 @@ func TestWorktreeSync(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Run WorktreeSync. It should align the worktree with parent's local revision.
+	// Run WorktreeSync. It should align the worktree with parent's sync point (snapshot),
+	// which is baseRev, not parentRev.
 	if err := project.WorktreeSync(fake.X, wtRoot); err != nil {
 		t.Fatalf("WorktreeSync failed: %v", err)
 	}
 
-	// Verify worktree project-0 is at parentRev.
 	wtProjPath := filepath.Join(wtRoot, "path-0")
 	wtGit := gitutil.New(fake.X, gitutil.RootDirOpt(wtProjPath))
 	wtRev, err := wtGit.CurrentRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if wtRev != baseRev {
+		t.Errorf("Expected worktree revision to remain at snapshot revision %s, got %s", baseRev, wtRev)
+	}
+
+	// Now delete the latest snapshot to force fallback to local revisions.
+	parentLatestSnapshot := filepath.Join(fake.X.Root, ".jiri_root", "update_history", "latest")
+	if err := os.Remove(parentLatestSnapshot); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run WorktreeSync. It should now fallback and align the worktree with parent's local revision.
+	if err := project.WorktreeSync(fake.X, wtRoot); err != nil {
+		t.Fatalf("WorktreeSync failed: %v", err)
+	}
+
+	wtRev, err = wtGit.CurrentRevision()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,6 +228,11 @@ func TestWorktreeRootProject(t *testing.T) {
 
 	// Modify root project in parent repository.
 	gitParent := gitutil.New(fake.X, gitutil.RootDirOpt(fake.X.Root))
+	baseRev, err := gitParent.CurrentRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	tmpFile := filepath.Join(fake.X.Root, "new_root_file")
 	if err := os.WriteFile(tmpFile, []byte("root change"), 0644); err != nil {
 		t.Fatal(err)
@@ -218,14 +248,38 @@ func TestWorktreeRootProject(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Sync worktree.
+	// Sync worktree. It should align with snapshot (baseRev).
 	if err := project.WorktreeSync(fake.X, wtRoot); err != nil {
 		t.Fatalf("WorktreeSync failed: %v", err)
 	}
 
-	// Verify worktree revision of root project is at parentRev.
 	gitWt := gitutil.New(fake.X, gitutil.RootDirOpt(wtRoot))
 	wtRev, err := gitWt.CurrentRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wtRev != baseRev {
+		t.Errorf("Expected worktree root revision to remain at snapshot revision %s, got %s", baseRev, wtRev)
+	}
+
+	// Verify new_root_file does not exist in worktree yet.
+	checkWtTmpFile := filepath.Join(wtRoot, "new_root_file")
+	if _, err := os.Stat(checkWtTmpFile); !os.IsNotExist(err) {
+		t.Errorf("Expected file %s to not exist in worktree yet", checkWtTmpFile)
+	}
+
+	// Delete the latest snapshot to force fallback to local revisions.
+	parentLatestSnapshot := filepath.Join(fake.X.Root, ".jiri_root", "update_history", "latest")
+	if err := os.Remove(parentLatestSnapshot); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sync worktree again. Now it should fallback and align with parentRev.
+	if err := project.WorktreeSync(fake.X, wtRoot); err != nil {
+		t.Fatalf("WorktreeSync failed: %v", err)
+	}
+
+	wtRev, err = gitWt.CurrentRevision()
 	if err != nil {
 		t.Fatal(err)
 	}
