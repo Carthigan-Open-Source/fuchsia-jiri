@@ -1736,6 +1736,9 @@ func resetLocalProject(jirix *jiri.X, local, remote Project, cleanupBranches boo
 
 // IsLocalProject returns true if there is a project at the given path.
 func IsLocalProject(jirix *jiri.X, path string) (bool, error) {
+	if evaluated, err := filepath.EvalSymlinks(path); err == nil {
+		path = evaluated
+	}
 	dotGit := filepath.Join(path, ".git")
 	if _, err := os.Stat(dotGit); err != nil {
 		return false, nil
@@ -1770,6 +1773,9 @@ func IsLocalProject(jirix *jiri.X, path string) (bool, error) {
 // ProjectAtPath returns a Project struct corresponding to the project at the
 // path in the filesystem.
 func ProjectAtPath(jirix *jiri.X, path string) (Project, error) {
+	if evaluated, err := filepath.EvalSymlinks(path); err == nil {
+		path = evaluated
+	}
 	scm := gitutil.New(jirix, gitutil.RootDirOpt(path))
 	gitDir, err := scm.CommonGitDir()
 	if err != nil {

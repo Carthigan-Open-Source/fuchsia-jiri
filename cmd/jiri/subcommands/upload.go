@@ -90,6 +90,9 @@ func (c *uploadCmd) run(jirix *jiri.X, args []string) error {
 		return jirix.UsageErrorf("can only use HEAD as <ref> when using -multipart flag.")
 	}
 	cwd := jirix.Cwd
+	if evaluated, err := filepath.EvalSymlinks(cwd); err == nil {
+		cwd = evaluated
+	}
 	var p *project.Project
 	// Walk up the path until we find a project at that path, or hit the jirix.Root parent.
 	// Note that we can't just compare path prefixes because of soft links.
