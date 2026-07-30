@@ -7,10 +7,8 @@ package integrationtests
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -61,23 +59,19 @@ func TestPackageCacheToggle(t *testing.T) {
 
 	jiriRun("update")
 
-	// Verify destDir is now a symlink
+	// Verify destDir is now a directory (hard links)
 	fi, err = os.Lstat(destDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("Expected symlink, got directory at %s", destDir)
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		t.Fatalf("Expected directory, got symlink or non-dir at %s", destDir)
 	}
 
-	// Verify symlink points to cache
-	linkTarget, err := os.Readlink(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	expectedCachePrefix := filepath.Join(root, jiri.RootMetaDir, "packages")
-	if !strings.HasPrefix(linkTarget, expectedCachePrefix) {
-		t.Errorf("Expected symlink to point to cache %s, got %s", expectedCachePrefix, linkTarget)
+	// Verify .jiri_cache_hash file exists
+	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
+	if _, err := os.Stat(hashFile); err != nil {
+		t.Errorf("Expected .jiri_cache_hash to exist, got error: %v", err)
 	}
 
 	// Verify marker file is still there

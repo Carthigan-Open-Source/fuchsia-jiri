@@ -1019,11 +1019,23 @@ func writeRegistry(regPath string, wts []string) error {
 }
 
 func cleanupJiriMetadata(jirix *jiri.X, wtRoot string, pkgPaths []string) {
-	// 1. Remove package symlinks
+	// 1. Remove package symlinks (old style worktrees) or hard-linked directories (new style).
 	for _, pkgPath := range pkgPaths {
-		if fi, err := os.Lstat(pkgPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			if err := os.Remove(pkgPath); err != nil {
-				jirix.Logger.Warningf("Failed to remove package symlink %s: %v", pkgPath, err)
+		if fi, err := os.Lstat(pkgPath); err == nil {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				// Old style worktree used symlinks for packages.
+				if err := os.Remove(pkgPath); err != nil {
+					jirix.Logger.Warningf("Failed to remove package symlink %s: %v", pkgPath, err)
+				}
+			} else if fi.IsDir() {
+				// New style worktree uses hard-linked directories.
+				// We identify them by checking for the `.jiri_cache_hash` file.
+				hashFile := filepath.Join(pkgPath, ".jiri_cache_hash")
+				if _, err := os.Stat(hashFile); err == nil {
+					if err := os.RemoveAll(pkgPath); err != nil {
+						jirix.Logger.Warningf("Failed to remove package directory %s: %v", pkgPath, err)
+					}
+				}
 			}
 		}
 	}

@@ -54,23 +54,13 @@ func fetchAndCachePackageGroup(jirix *jiri.X, destRelPath string, groupPkgs []Pa
 	cacheDir := filepath.Join(sharedPackagesDir, hash)
 	destDir := filepath.Join(jirix.Root, destRelPath)
 
+	if isHardLinkDestCorrect(destDir, cacheDir, hash) {
+		return nil
+	}
+
 	destFileInfo, destErr := os.Lstat(destDir)
 	destExists := destErr == nil
 	destIsSymlink := destExists && (destFileInfo.Mode()&os.ModeSymlink != 0)
-
-	// early return if the cache is correct, and dest is already symlinked to it
-	if destIsSymlink {
-		link, err := os.Readlink(destDir)
-		if err == nil {
-			if !filepath.IsAbs(link) {
-				link = filepath.Clean(filepath.Join(filepath.Dir(destDir), link))
-			}
-			cacheFileInfo, err := os.Lstat(cacheDir)
-			if err == nil && link == cacheDir && cacheFileInfo.IsDir() && cacheFileInfo.Mode()&os.ModeSymlink == 0 {
-				return nil
-			}
-		}
-	}
 
 	// delete the cache contents if it is incorrect
 	cacheFileInfo, cacheErr := os.Lstat(cacheDir)
@@ -99,6 +89,10 @@ func fetchAndCachePackageGroup(jirix *jiri.X, destRelPath string, groupPkgs []Pa
 			if err := osutil.Rename(destDir, cacheDir); err != nil {
 				return err
 			}
+			// If we migrated a hard-linked directory, it might contain the hash file.
+			// Remove it from the cache.
+			os.Remove(filepath.Join(cacheDir, ".jiri_cache_hash"))
+
 			if err := fixSymlinksInCache(jirix, cacheDir, cacheDir, destDir); err != nil {
 				return err
 			}
@@ -163,29 +157,37 @@ func fetchAndCachePackageGroup(jirix *jiri.X, destRelPath string, groupPkgs []Pa
 		}
 	}
 
-	// recreate symlink to cache if not already correct.
-	destLinkIncorrect := true
-	if destIsSymlink {
-		link, err := os.Readlink(destDir)
-		if err == nil {
-			if !filepath.IsAbs(link) {
-				link = filepath.Clean(filepath.Join(filepath.Dir(destDir), link))
-			}
-			if link == cacheDir {
-				destLinkIncorrect = false
-			}
-		}
+	// 1. Ensure the parent directory of the destination exists.
+	if err := os.MkdirAll(filepath.Dir(destDir), 0755); err != nil {
+		return err
 	}
-	if destLinkIncorrect {
-		if err := os.MkdirAll(filepath.Dir(destDir), 0755); err != nil {
-			return err
-		}
-		if err := os.RemoveAll(destDir); err != nil {
-			return err
-		}
-		if err := os.Symlink(cacheDir, destDir); err != nil {
-			return err
-		}
+
+	// 2. Clean up the destination path.
+	// Remove whatever is currently at destDir (could be an old symlink,
+	// an outdated version of the package, or a dirty directory).
+	if err := os.RemoveAll(destDir); err != nil {
+		return err
+	}
+
+	// 3. Create the hard links.
+	// Recursively walk the cacheDir and create hard links in destDir.
+	if err := osutil.LinkPath(cacheDir, destDir); err != nil {
+		return err
+	}
+
+	// 4. Fix internal relative symlinks.
+	// Re-resolve and adjust any symlinks inside the package that point
+	// outside the package directory.
+	if err := fixSymlinksAfterRestoration(jirix, destDir, cacheDir); err != nil && err != errBrokenSymlink {
+		return err
+	}
+
+	// 5. Write the cache verification metadata.
+	// Store the hash in a .jiri_cache_hash file to allow fast-path validation
+	// on subsequent updates.
+	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
+	if err := os.WriteFile(hashFile, []byte(hash), 0644); err != nil {
+		return err
 	}
 	return nil
 }
@@ -474,4 +476,25 @@ func partitionPackages(jirix *jiri.X, pkgs Packages) (Packages, Packages, error)
 		}
 	}
 	return cached, uncached, nil
+}
+
+// isHardLinkDestCorrect verifies if the destination directory is a valid
+// hard-linked package matching the expected cache directory and hash.
+// It checks that destDir is a real directory (not a symlink), cacheDir exists,
+// and the .jiri_cache_hash file in destDir matches expectedHash.
+func isHardLinkDestCorrect(destDir, cacheDir, expectedHash string) bool {
+	fi, err := os.Lstat(destDir)
+	if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	cfi, err := os.Lstat(cacheDir)
+	if err != nil || !cfi.IsDir() || cfi.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
+	data, err := os.ReadFile(hashFile)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(data)) == expectedHash
 }

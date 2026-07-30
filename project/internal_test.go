@@ -18,4 +18,3 @@ var InternalIsPackageGroupCached = isPackageGroupCached
 
 // InternalPartitionPackages exports partitionPackages for tests.
 var InternalPartitionPackages = partitionPackages
-

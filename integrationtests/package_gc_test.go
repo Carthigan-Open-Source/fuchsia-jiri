@@ -7,6 +7,7 @@ package integrationtests
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,28 +60,25 @@ func TestPackageGC(t *testing.T) {
 	jiriRun("import", "manifest", remoteDir)
 	jiriRun("update")
 
-	// Verify package was downloaded and symlinked
+	// Verify package was downloaded and hard-linked
 	destDir := filepath.Join(root, "prebuilt/third_party/gn")
 	fi, err := os.Lstat(destDir)
 	if err != nil {
 		t.Fatalf("Failed to stat prebuilt dest dir: %v", err)
 	}
-	if fi.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("Expected symlink at %s", destDir)
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		t.Fatalf("Expected directory at %s", destDir)
 	}
 
-	linkTarget, err := os.Readlink(destDir)
+	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
+	hashBytes, err := os.ReadFile(hashFile)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Failed to read .jiri_cache_hash: %v", err)
 	}
+	hash := strings.TrimSpace(string(hashBytes))
 
 	cacheDir := filepath.Join(root, jiri.RootMetaDir, "packages")
-	if !filepath.IsAbs(linkTarget) {
-		linkTarget = filepath.Clean(filepath.Join(filepath.Dir(destDir), linkTarget))
-	}
-
-	// Active cache dir is the target of the symlink
-	activePkgCacheDir := linkTarget
+	activePkgCacheDir := filepath.Join(cacheDir, hash)
 	if _, err := os.Stat(activePkgCacheDir); os.IsNotExist(err) {
 		t.Fatalf("Active package cache dir %s does not exist", activePkgCacheDir)
 	}

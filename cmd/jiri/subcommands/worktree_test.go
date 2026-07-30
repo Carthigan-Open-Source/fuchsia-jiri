@@ -250,8 +250,6 @@ func TestWorktreeList(t *testing.T) {
 	}
 }
 
-
-
 func TestWorktreeListStatus(t *testing.T) {
 	fake := jiritest.NewFakeJiriRoot(t)
 

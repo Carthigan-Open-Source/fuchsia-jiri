@@ -69,23 +69,19 @@ func TestTransition(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify destDir is now a symlink
+	// Verify destDir is now a directory (hard links)
 	fi, err = os.Lstat(destDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("Expected symlink, got directory at %s", destDir)
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		t.Fatalf("Expected directory, got symlink or non-dir at %s", destDir)
 	}
 
-	// Verify symlink points to cache
-	linkTarget, err := os.Readlink(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cacheDir := fake.X.PackageCacheDir()
-	if !strings.HasPrefix(linkTarget, cacheDir) {
-		t.Errorf("Expected symlink to point to cache %s, got %s", cacheDir, linkTarget)
+	// Verify .jiri_cache_hash file exists
+	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
+	if _, err := os.Stat(hashFile); err != nil {
+		t.Errorf("Expected .jiri_cache_hash to exist, got error: %v", err)
 	}
 
 	// Verify marker file is still there and has correct content
@@ -157,13 +153,17 @@ func TestTransitionInWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify destDir is a symlink
+	// Verify destDir is a directory and has hash file
 	fi, err := os.Lstat(destDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("Expected symlink, got directory at %s", destDir)
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		t.Fatalf("Expected directory, got %s at %s", fi.Mode(), destDir)
+	}
+	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
+	if _, err := os.Stat(hashFile); err != nil {
+		t.Fatalf("Expected .jiri_cache_hash file to exist: %v", err)
 	}
 
 	// 2. Enable cache
@@ -172,13 +172,16 @@ func TestTransitionInWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify destDir is still a symlink
+	// Verify destDir is still a directory
 	fi, err = os.Lstat(destDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("Expected symlink, got directory at %s", destDir)
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		t.Fatalf("Expected directory, got %s at %s", fi.Mode(), destDir)
+	}
+	if _, err := os.Stat(hashFile); err != nil {
+		t.Fatalf("Expected .jiri_cache_hash file to exist: %v", err)
 	}
 
 	// 3. Disable cache again
@@ -187,12 +190,91 @@ func TestTransitionInWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify destDir is STILL a symlink
+	// Verify destDir is STILL a directory
+	fi, err = os.Lstat(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		t.Fatalf("Expected directory, got %s at %s after disabling cache in worktree", fi.Mode(), destDir)
+	}
+	if _, err := os.Stat(hashFile); err != nil {
+		t.Fatalf("Expected .jiri_cache_hash file to exist: %v", err)
+	}
+}
+
+func TestMigrationFromSymlinkToHardLink(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+
+	fake := jiritest.NewFakeJiriRoot(t)
+
+	pkg := project.Package{
+		Name:    "gn/gn/${platform}",
+		Path:    "prebuilt/third_party/gn",
+		Version: "git_revision:bdb0fd02324b120cacde634a9235405061c8ea06",
+	}
+	if err := fake.AddPackage(pkg); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Enable cache and sync to create hard links
+	fake.X.PackageCacheEnabled = true
+	if err := fake.UpdateUniverse(false); err != nil {
+		t.Fatal(err)
+	}
+
+	resolvedPath := "prebuilt/third_party/gn"
+	destDir := filepath.Join(fake.X.Root, resolvedPath)
+
+	// Verify it is a directory and get the hash
+	fi, err := os.Lstat(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		t.Fatalf("Expected directory, got %s at %s", fi.Mode(), destDir)
+	}
+	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
+	hashBytes, err := os.ReadFile(hashFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.TrimSpace(string(hashBytes))
+
+	// 2. Simulate old style worktree: delete destDir and replace it with a symlink to cache
+	if err := os.RemoveAll(destDir); err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := filepath.Join(fake.X.PackageCacheDir(), hash)
+	if err := os.Symlink(cacheDir, destDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify it is now a symlink
 	fi, err = os.Lstat(destDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if fi.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("Expected symlink, got directory at %s after disabling cache in worktree", destDir)
+		t.Fatalf("Expected symlink, got %s at %s", fi.Mode(), destDir)
+	}
+
+	// 3. Sync again using new Jiri: it should migrate symlink to hard links
+	if err := fake.UpdateUniverse(false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify it migrated back to a directory (hard links)
+	fi, err = os.Lstat(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		t.Fatalf("Expected directory after migration, got %s at %s", fi.Mode(), destDir)
+	}
+	if _, err := os.Stat(hashFile); err != nil {
+		t.Fatalf("Expected .jiri_cache_hash file to exist after migration: %v", err)
 	}
 }
