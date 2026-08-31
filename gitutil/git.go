@@ -159,16 +159,22 @@ func (g *Git) AddRemote(name, path string) error {
 	return g.run("remote", "add", name, path)
 }
 
-// AddOrReplacePartialRemote adds a new partial remote with given name and path.
-// If the name already exists, it replaces the named remote with new path.
-func (g *Git) AddOrReplacePartialRemote(name, path string) error {
+// AddOrReplacePartialRemote adds a new partial remote with given name, path, and filter.
+// If the name already exists, it replaces the named remote with new path and filter.
+// If filter is empty, partialCloneFilter is unset/omitted.
+func (g *Git) AddOrReplacePartialRemote(name, path, filter string) error {
 	configKey := fmt.Sprintf("remote.%s.url", name)
 	if err := g.Config(configKey, path); err != nil {
 		return err
 	}
 	configKey = fmt.Sprintf("remote.%s.partialCloneFilter", name)
-	if err := g.Config(configKey, "blob:none"); err != nil {
-		return err
+	if filter == "" {
+		// If filter is empty, unset any existing partialCloneFilter.
+		_ = g.Config("--unset-all", configKey)
+	} else {
+		if err := g.Config(configKey, filter); err != nil {
+			return err
+		}
 	}
 	configKey = fmt.Sprintf("remote.%s.promisor", name)
 	if err := g.Config(configKey, "true"); err != nil {
@@ -295,7 +301,7 @@ func (g *Git) IsRevAvailable(jirix *jiri.X, remote, rev string) bool {
 		return false
 	}
 	// Ensure the revision is present.
-	if jirix.UsePartialClone(remote) {
+	if jirix.PartialCloneFilter(remote) != "" {
 		currentRevision, err := g.CurrentRevision()
 		if err != nil {
 			jirix.Logger.Errorf("could not get current revision\n")
@@ -370,9 +376,9 @@ func (g *Git) Clone(repo, path string, opts ...CloneOpt) error {
 			if typedOpt > 0 {
 				args = append(args, []string{"--depth", strconv.Itoa(int(typedOpt))}...)
 			}
-		case OmitBlobsOpt:
-			if typedOpt {
-				args = append(args, "--filter=blob:none")
+		case PartialFilterOpt:
+			if string(typedOpt) != "" {
+				args = append(args, "--filter="+string(typedOpt))
 			}
 		case DissociateOpt:
 			if typedOpt {

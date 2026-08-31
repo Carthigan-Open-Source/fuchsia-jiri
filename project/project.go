@@ -672,7 +672,7 @@ func cacheDirPathFromRemote(jirix *jiri.X, remote string) (string, error) {
 		}
 		dirname := url.Host + strings.Replace(strings.Replace(url.Path, "-", "--", -1), "/", "-", -1)
 		referenceDir := filepath.Join(jirix.Cache, dirname)
-		if jirix.UsePartialClone(remote) {
+		if jirix.PartialCloneFilter(remote) != "" {
 			referenceDir = filepath.Join(jirix.Cache, "partial", dirname)
 		}
 		return referenceDir, nil
@@ -2265,7 +2265,7 @@ func updateOrCreateCache(jirix *jiri.X, dir, remote, branch, revision string, de
 		scm := gitutil.New(jirix, gitutil.RootDirOpt(dir))
 		// Test if git cache is intact
 		var objectsDir string
-		if jirix.UsePartialClone(remote) {
+		if jirix.PartialCloneFilter(remote) != "" {
 			// Partial clones do not use --bare so objects is in .git/
 			gitDir, err := scm.AbsoluteGitDir()
 			if err != nil {
@@ -2303,8 +2303,8 @@ func updateOrCreateCache(jirix *jiri.X, dir, remote, branch, revision string, de
 			jirix.Logger.Warningf("set fetch.pruneTags failed under git cache directory %q due to error: %v", dir, err)
 			return errCacheCorruption
 		}
-		if jirix.UsePartialClone(remote) {
-			if err := scm.AddOrReplacePartialRemote("origin", remote); err != nil {
+		if filter := jirix.PartialCloneFilter(remote); filter != "" {
+			if err := scm.AddOrReplacePartialRemote("origin", remote, filter); err != nil {
 				return err
 			}
 		}
@@ -2349,7 +2349,7 @@ func updateOrCreateCache(jirix *jiri.X, dir, remote, branch, revision string, de
 					return err
 				}
 			}
-			if jirix.UsePartialClone(remote) {
+			if jirix.PartialCloneFilter(remote) != "" {
 				if err := scm.Checkout(revision, gitutil.DetachOpt(true), gitutil.ForceOpt(true)); err != nil {
 					return err
 				}
@@ -2373,8 +2373,8 @@ func updateOrCreateCache(jirix *jiri.X, dir, remote, branch, revision string, de
 		defer t.Done()
 
 		opts := []gitutil.CloneOpt{gitutil.DepthOpt(depth)}
-		if jirix.UsePartialClone(remote) {
-			opts = append(opts, gitutil.NoCheckoutOpt(true), gitutil.OmitBlobsOpt(true))
+		if filter := jirix.PartialCloneFilter(remote); filter != "" {
+			opts = append(opts, gitutil.NoCheckoutOpt(true), gitutil.PartialFilterOpt(filter))
 		} else {
 			opts = append(opts, gitutil.BareOpt(true))
 		}
@@ -2383,7 +2383,7 @@ func updateOrCreateCache(jirix *jiri.X, dir, remote, branch, revision string, de
 		}
 
 		git := gitutil.New(jirix, gitutil.RootDirOpt(dir))
-		if jirix.UsePartialClone(remote) {
+		if jirix.PartialCloneFilter(remote) != "" {
 			if err := git.Checkout(revision, gitutil.DetachOpt(true), gitutil.ForceOpt(true)); err != nil {
 				return err
 			}

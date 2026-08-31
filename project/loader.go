@@ -342,8 +342,8 @@ func (ld *loader) cloneManifestRepo(jirix *jiri.X, remote *Import, cacheDirPath 
 		}
 	}
 	opts := []gitutil.CloneOpt{gitutil.ReferenceOpt(cacheDirPath), gitutil.NoCheckoutOpt(true)}
-	if jirix.UsePartialClone(p.Remote) {
-		opts = append(opts, gitutil.OmitBlobsOpt(true))
+	if filter := jirix.PartialCloneFilter(p.Remote); filter != "" {
+		opts = append(opts, gitutil.PartialFilterOpt(filter))
 	}
 	if jirix.Dissociate {
 		opts = append(opts, gitutil.DissociateOpt(true))
@@ -352,12 +352,12 @@ func (ld *loader) cloneManifestRepo(jirix *jiri.X, remote *Import, cacheDirPath 
 		return err
 	}
 	scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
-	if jirix.UsePartialClone(p.Remote) && cacheDirPath != "" {
+	if filter := jirix.PartialCloneFilter(p.Remote); filter != "" && cacheDirPath != "" {
 		// Set Cache Remote
 		if err := scm.Config("extensions.partialClone", "origin"); err != nil {
 			return err
 		}
-		if err := scm.AddOrReplacePartialRemote("cache", cacheDirPath); err != nil {
+		if err := scm.AddOrReplacePartialRemote("cache", cacheDirPath, filter); err != nil {
 			return err
 		}
 	}

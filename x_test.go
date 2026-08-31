@@ -154,3 +154,97 @@ func TestPackageCacheDir(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigPartialFilter(t *testing.T) {
+	tests := []struct {
+		name              string
+		configContent     string
+		wantPartialFilter string
+		wantCloneFilter   string
+		expectErr         bool
+	}{
+		{
+			name:              "empty config",
+			configContent:     `<config></config>`,
+			wantPartialFilter: "",
+			wantCloneFilter:   "",
+		},
+		{
+			name:              "partial",
+			configContent:     `<config><partial>true</partial></config>`,
+			wantPartialFilter: "blob:none",
+			wantCloneFilter:   "blob:none",
+		},
+		{
+			name:              "partial with partialFilter blob:none",
+			configContent:     `<config><partial>true</partial><partialFilter>blob:none</partialFilter></config>`,
+			wantPartialFilter: "blob:none",
+			wantCloneFilter:   "blob:none",
+		},
+		{
+			name:              "partial with partialFilter tree:0",
+			configContent:     `<config><partial>true</partial><partialFilter>tree:0</partialFilter></config>`,
+			expectErr:         true,
+		},
+		{
+			name:              "partialFilter blob:none",
+			configContent:     `<config><partialFilter>blob:none</partialFilter></config>`,
+			wantPartialFilter: "blob:none",
+			wantCloneFilter:   "blob:none",
+		},
+		{
+			name:              "partialFilter tree:0",
+			configContent:     `<config><partialFilter>tree:0</partialFilter></config>`,
+			wantPartialFilter: "tree:0",
+			wantCloneFilter:   "tree:0",
+		},
+		{
+			name:              "partialFilter with matching partialSkip",
+			configContent:     `<config><partialFilter>blob:none</partialFilter><partialSkip>https://example.com/repo</partialSkip></config>`,
+			wantPartialFilter: "blob:none",
+			wantCloneFilter:   "",
+		},
+		{
+			name:              "partialFilter with non-matching partialSkip",
+			configContent:     `<config><partialFilter>blob:none</partialFilter><partialSkip>https://example.com/other</partialSkip></config>`,
+			wantPartialFilter: "blob:none",
+			wantCloneFilter:   "blob:none",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			jiriRootDir := filepath.Join(tmpDir, RootMetaDir)
+			if err := os.Mkdir(jiriRootDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			configPath := filepath.Join(jiriRootDir, ConfigFile)
+			if err := os.WriteFile(configPath, []byte(tc.configContent), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			env := cmdline.EnvFromOS()
+			env.Stdout = io.Discard
+			env.Stderr = io.Discard
+
+			flags := TopLevelFlags{Root: tmpDir, Jobs: DefaultJobs, Color: "never"}
+			x, err := NewX(env, flags)
+			if tc.expectErr {
+				if err == nil {
+					t.Error("expected error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NewX failed: %v", err)
+			}
+			if x.PartialFilter != tc.wantPartialFilter {
+				t.Errorf("PartialFilter: got %q, want %q", x.PartialFilter, tc.wantPartialFilter)
+			}
+			if got := x.PartialCloneFilter("https://example.com/repo"); got != tc.wantCloneFilter {
+				t.Errorf("PartialCloneFilter: got %q, want %q", got, tc.wantCloneFilter)
+			}
+		})
+	}
+}

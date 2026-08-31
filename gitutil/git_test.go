@@ -500,3 +500,51 @@ func TestConfig(t *testing.T) {
 		t.Errorf("expected %q, got %q", val2, got)
 	}
 }
+
+func TestAddOrReplacePartialRemote(t *testing.T) {
+	jirix := xtest.NewX(t)
+	repoDir := t.TempDir()
+
+	g := gitutil.New(jirix, gitutil.RootDirOpt(repoDir))
+	if err := g.Init(repoDir); err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+
+	// Test partial remote with explicit filter ("blob:none")
+	if err := g.AddOrReplacePartialRemote("origin", "https://example.com/repo.git", "blob:none"); err != nil {
+		t.Fatalf("AddOrReplacePartialRemote failed: %v", err)
+	}
+	if filter, err := g.ConfigGetKey("remote.origin.partialCloneFilter"); err != nil {
+		t.Fatalf("failed to get partialCloneFilter: %v", err)
+	} else if filter != "blob:none" {
+		t.Errorf("expected 'blob:none', got %q", filter)
+	}
+	if promisor, err := g.ConfigGetKey("remote.origin.promisor"); err != nil {
+		t.Fatalf("failed to get promisor: %v", err)
+	} else if promisor != "true" {
+		t.Errorf("expected 'true', got %q", promisor)
+	}
+
+	// Test custom filter ("tree:0" for treeless clone)
+	if err := g.AddOrReplacePartialRemote("origin", "https://example.com/repo.git", "tree:0"); err != nil {
+		t.Fatalf("AddOrReplacePartialRemote with tree:0 failed: %v", err)
+	}
+	if filter, err := g.ConfigGetKey("remote.origin.partialCloneFilter"); err != nil {
+		t.Fatalf("failed to get partialCloneFilter: %v", err)
+	} else if filter != "tree:0" {
+		t.Errorf("expected 'tree:0', got %q", filter)
+	}
+
+	// Test empty filter unsets partialCloneFilter while retaining promisor
+	if err := g.AddOrReplacePartialRemote("origin", "https://example.com/repo.git", ""); err != nil {
+		t.Fatalf("AddOrReplacePartialRemote with empty filter failed: %v", err)
+	}
+	if filter, err := g.ConfigGetKey("remote.origin.partialCloneFilter"); err == nil {
+		t.Errorf("expected error getting unset partialCloneFilter, got %q", filter)
+	}
+	if promisor, err := g.ConfigGetKey("remote.origin.promisor"); err != nil {
+		t.Fatalf("failed to get promisor: %v", err)
+	} else if promisor != "true" {
+		t.Errorf("expected 'true', got %q", promisor)
+	}
+}

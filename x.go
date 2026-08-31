@@ -61,7 +61,9 @@ type Config struct {
 	FetchingAttrs     string   `xml:"fetchingAttrs,omitempty"`
 	AnalyticsOptIn    string   `xml:"analytics>optin,omitempty"`
 	AnalyticsUserId   string   `xml:"analytics>userId,omitempty"`
+	// Deprecated: Partial is deprecated, use PartialFilter instead.
 	Partial           bool     `xml:"partial,omitempty"`
+	PartialFilter     string   `xml:"partialFilter,omitempty"`
 	PartialSkip       []string `xml:"partialSkip,omitempty"`
 	OffloadPackfiles  bool     `xml:"offloadPackfiles,omitempty"`
 	// version user has opted-in to
@@ -139,7 +141,7 @@ type X struct {
 	LockfileName            string
 	OffloadPackfiles        bool
 	SsoCookiePath           string
-	Partial                 bool
+	PartialFilter           string
 	PartialSkip             []string
 	PrebuiltJSON            string
 	FetchingAttrs           string
@@ -181,16 +183,16 @@ func (jirix *X) RunCleanup() {
 	}
 }
 
-func (jirix *X) UsePartialClone(remote string) bool {
-	if jirix.Partial {
+func (jirix *X) PartialCloneFilter(remote string) string {
+	if jirix.PartialFilter != "" {
 		for _, r := range jirix.PartialSkip {
 			if remote == r {
-				return false
+				return ""
 			}
 		}
-		return true
+		return jirix.PartialFilter
 	}
-	return false
+	return ""
 }
 
 type TopLevelFlags struct {
@@ -329,7 +331,15 @@ func NewX(env *cmdline.Env, flags TopLevelFlags) (*X, error) {
 			x.PrebuiltJSON = "prebuilt.json"
 		}
 		x.Shared = x.config.Shared
-		x.Partial = x.config.Partial
+		if x.config.Partial {
+			if x.config.PartialFilter == "" || x.config.PartialFilter == "blob:none" {
+				x.PartialFilter = "blob:none"
+			} else {
+				return nil, fmt.Errorf("'config>partial' flag has been deprecated, use 'config>partialFilter' instead")
+			}
+		} else {
+			x.PartialFilter = x.config.PartialFilter
+		}
 		x.PartialSkip = x.config.PartialSkip
 		x.OffloadPackfiles = x.config.OffloadPackfiles
 		x.Dissociate = x.config.Dissociate

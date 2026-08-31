@@ -129,9 +129,9 @@ type BareOpt bool
 
 func (BareOpt) cloneOpt() {}
 
-type OmitBlobsOpt bool
+type PartialFilterOpt string
 
-func (OmitBlobsOpt) cloneOpt() {}
+func (PartialFilterOpt) cloneOpt() {}
 
 type RebaseMerges bool
 

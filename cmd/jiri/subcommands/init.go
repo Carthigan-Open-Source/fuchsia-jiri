@@ -39,6 +39,7 @@ type initCmd struct {
 	prebuiltJSON      string
 	optionalAttrs     string
 	partial           bool
+	partialFilter     string
 	partialSkip       arrayFlag
 	offloadPackfiles  bool
 	cipdParanoid      string
@@ -78,7 +79,8 @@ func (c *initCmd) SetFlags(f *flag.FlagSet) {
 	// Empty string is not used as default value for optionalAttrs as we
 	// use empty string to clear existing saved attributes.
 	f.StringVar(&c.optionalAttrs, "fetch-optional", optionalAttrsNotSet, "Set up attributes of optional projects and packages that should be fetched by jiri.")
-	f.BoolVar(&c.partial, "partial", false, "Whether to use a partial checkout.")
+	f.BoolVar(&c.partial, "partial", false, "[DEPRECATED] Whether to use a partial checkout. Use -partial-filter instead.")
+	f.StringVar(&c.partialFilter, "partial-filter", "", "Filter spec passed directly to git clone --filter.")
 	f.Var(&c.partialSkip, "skip-partial", "Skip using partial checkouts for these remotes.")
 	f.BoolVar(&c.offloadPackfiles, "offload-packfiles", true, "Whether to use a CDN for packfiles if available.")
 	f.StringVar(&c.cipdParanoid, "cipd-paranoid-mode", "", "Whether to use paranoid mode in cipd.")
@@ -188,7 +190,15 @@ func (c *initCmd) run(_ context.Context, args []string) error {
 	}
 
 	if c.partial {
-		config.Partial = c.partial
+		if c.partialFilter != "" {
+			return fmt.Errorf("cannot set both -partial and -partial-filter")
+		}
+
+		c.partialFilter = "blob:none"
+	}
+
+	if c.partialFilter != "" {
+		config.PartialFilter = c.partialFilter
 	}
 
 	for _, r := range c.partialSkip {
