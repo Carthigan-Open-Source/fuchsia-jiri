@@ -147,10 +147,8 @@ func fileExists(t *testing.T, path string) bool {
 	return true
 }
 
-func setupGitRepo(t *testing.T, dir string, files map[string]any) {
+func writeRepoFiles(t *testing.T, dir string, files map[string]any) {
 	t.Helper()
-
-	runSubprocess(t, dir, "git", "init")
 
 	for path, contents := range files {
 		var s string
@@ -171,9 +169,23 @@ func setupGitRepo(t *testing.T, dir string, files map[string]any) {
 
 		writeFile(t, filepath.Join(dir, path), s)
 	}
+}
 
+func setupGitRepo(t *testing.T, dir string, files map[string]any) {
+	t.Helper()
+
+	runSubprocess(t, dir, "git", "init")
+	writeRepoFiles(t, dir, files)
 	runSubprocess(t, dir, "git", "add", ".")
 	runSubprocess(t, dir, "git", "commit", "-m", "Initial commit")
+}
+
+func updateGitRepo(t *testing.T, dir string, files map[string]any) {
+	t.Helper()
+
+	writeRepoFiles(t, dir, files)
+	runSubprocess(t, dir, "git", "add", ".")
+	runSubprocess(t, dir, "git", "commit", "-m", "Update commit")
 }
 
 func listDirRecursive(t *testing.T, dir string) []string {

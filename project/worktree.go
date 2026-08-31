@@ -331,6 +331,22 @@ func WorktreeSync(jirix *jiri.X, wtRoot string) error {
 		return fmt.Errorf("not in a worktree")
 	}
 
+	parentJirix := *jirix
+	parentJirix.Root = jirix.WorktreeParentRoot
+	parentJirix.Cwd = jirix.WorktreeParentRoot
+	parentJirix.WorktreeParentRoot = ""
+
+	parentLocalProjects, err := LocalProjects(&parentJirix, FullScan)
+	if err != nil {
+		return err
+	}
+
+	// If project paths changed in the parent repository (e.g. via manifest updates),
+	// repair broken gitlinks and rename directories in the worktree before scanning.
+	if err := relocateMovedWorktreeProjects(jirix, &parentJirix, parentLocalProjects); err != nil {
+		return err
+	}
+
 	worktreeProjects, err := LocalProjects(jirix, FullScan)
 	if err != nil {
 		return err
@@ -341,7 +357,7 @@ func WorktreeSync(jirix *jiri.X, wtRoot string) error {
 	if err != nil {
 		return err
 	}
-	parentProjects, hooks, pkgs, err := LoadManifestFile(jirix, parentManifestFile, worktreeProjects, localManifestProjects)
+	parentProjects, hooks, pkgs, err := LoadManifestFile(jirix, parentManifestFile, parentLocalProjects, localManifestProjects)
 	if err != nil {
 		return err
 	}
@@ -350,12 +366,6 @@ func WorktreeSync(jirix *jiri.X, wtRoot string) error {
 	}
 
 	MatchLocalWithRemote(worktreeProjects, parentProjects)
-
-	// Align worktree with parent's sync point (latest snapshot) by default.
-	parentJirix := *jirix
-	parentJirix.Root = jirix.WorktreeParentRoot
-	parentJirix.Cwd = jirix.WorktreeParentRoot
-	parentJirix.WorktreeParentRoot = ""
 
 	var targetRevisions map[ProjectKey]string
 
@@ -375,10 +385,6 @@ func WorktreeSync(jirix *jiri.X, wtRoot string) error {
 			targetRevisions[key] = p.Revision
 		}
 	} else {
-		parentLocalProjects, err := LocalProjects(&parentJirix, FullScan)
-		if err != nil {
-			return err
-		}
 		targetRevisions = make(map[ProjectKey]string)
 		for key, p := range parentLocalProjects {
 			targetRevisions[key] = p.Revision
@@ -1147,4 +1153,150 @@ func getDirtyFiles(jirix *jiri.X, wtProj Project, allProjects Projects, pkgPaths
 	}
 
 	return dirtyFiles, nil
+}
+
+// relocateMovedWorktreeProjects detects projects whose paths changed in the parent
+// workspace (for example, after a manifest update) and prepares them before local
+// project scanning.
+//
+// In a Jiri worktree, each project has a .git file pointing to the parent repository's
+// .git/worktrees/<wt_name> directory. If the parent repository moves a project directory,
+// that gitdir pointer becomes broken. As a result, git operations in the worktree fail
+// and LocalProjects() will skip or misidentify the project.
+//
+// This function compares the worktree's latest snapshot against the parent's current
+// local projects, repairs the bidirectional gitlinks, and renames the worktree directory
+// to match the parent's new layout.
+func relocateMovedWorktreeProjects(jirix *jiri.X, parentJirix *jiri.X, parentLocalProjects Projects) error {
+	wtLatestSnapshot := jirix.UpdateHistoryLatestLink()
+	ok, err := isFile(wtLatestSnapshot)
+	if err != nil {
+		return fmt.Errorf("checking worktree snapshot %s: %w", wtLatestSnapshot, err)
+	}
+	if !ok {
+		return nil
+	}
+
+	wtSnapshotProjects, _, _, err := LoadSnapshotFile(jirix, wtLatestSnapshot)
+	if err != nil {
+		return fmt.Errorf("loading worktree snapshot %s: %w", wtLatestSnapshot, err)
+	}
+
+	for key, prevProj := range wtSnapshotProjects {
+		parentProj, ok := parentLocalProjects[key]
+		if !ok {
+			// Project in snapshot is not in parent workspace (removed or filtered).
+			continue
+		}
+
+		relPrevPath, err := filepath.Rel(jirix.Root, prevProj.Path)
+		if err != nil {
+			return fmt.Errorf("calculating relative path for previous project %s (%s) relative to %s: %w", prevProj.Name, prevProj.Path, jirix.Root, err)
+		}
+		relParentPath, err := filepath.Rel(parentJirix.Root, parentProj.Path)
+		if err != nil {
+			return fmt.Errorf("calculating relative path for parent project %s (%s) relative to %s: %w", parentProj.Name, parentProj.Path, parentJirix.Root, err)
+		}
+		if relPrevPath == relParentPath {
+			continue
+		}
+
+		// Verify whether the project exists at the previous path in the worktree.
+		if _, err := os.Stat(prevProj.Path); err != nil {
+			if os.IsNotExist(err) {
+				// Project does not exist at previous path (may have already been moved or not checked out).
+				continue
+			}
+			return fmt.Errorf("checking worktree project path %s: %w", prevProj.Path, err)
+		}
+
+		newWtProjPath := filepath.Join(jirix.Root, relParentPath)
+		if _, err := os.Stat(newWtProjPath); !os.IsNotExist(err) {
+			if err == nil {
+				return fmt.Errorf("cannot move worktree project %s from %s to %s: destination already exists", prevProj.Name, prevProj.Path, newWtProjPath)
+			}
+			return fmt.Errorf("checking destination path %s for worktree project %s: %w", newWtProjPath, prevProj.Name, err)
+		}
+
+		// Ensure intermediate directories exist before moving.
+		if err := os.MkdirAll(filepath.Dir(newWtProjPath), 0755); err != nil {
+			return fmt.Errorf("creating directory %s for worktree project %s: %w", filepath.Dir(newWtProjPath), prevProj.Name, err)
+		}
+
+		// Repair bidirectional gitlinks between worktree and parent.
+		if err := repairWorktreeGitLink(prevProj.Path, newWtProjPath, parentProj.Path); err != nil {
+			return fmt.Errorf("repairing gitlink for project %s (%s -> %s): %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
+		}
+
+		// Rename directory in the worktree to the new path.
+		if err := os.Rename(prevProj.Path, newWtProjPath); err != nil {
+			return fmt.Errorf("renaming worktree project %s directory from %s to %s: %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
+		}
+
+		jirix.Logger.Debugf("Moved worktree project %s from %s to %s and repaired gitlink", prevProj.Name, prevProj.Path, newWtProjPath)
+	}
+	return nil
+}
+
+// repairWorktreeGitLink updates the bidirectional gitlink pointers between a worktree
+// project and its parent repository after a directory move.
+//
+// A git worktree contains a .git file with:
+//
+//	gitdir: <parent_proj_path>/.git/worktrees/<wt_name>
+//
+// And the parent contains a corresponding metadata file at:
+//
+//	<parent_proj_path>/.git/worktrees/<wt_name>/gitdir
+//
+// which contains:
+//
+//	<wt_proj_path>/.git
+//
+// Both files must be updated so Git commands in both the worktree and parent can
+// locate each other.
+func repairWorktreeGitLink(wtProjPath, wtProjNewPath, parentProjPath string) error {
+	dotGitPath := filepath.Join(wtProjPath, ".git")
+	contentBytes, err := os.ReadFile(dotGitPath)
+	if err != nil {
+		return fmt.Errorf("reading worktree .git file %s: %w", dotGitPath, err)
+	}
+
+	content := strings.TrimSpace(string(contentBytes))
+	if !strings.HasPrefix(content, "gitdir: ") {
+		return fmt.Errorf("invalid gitlink format in %s", dotGitPath)
+	}
+	gitdir := strings.TrimSpace(strings.TrimPrefix(content, "gitdir: "))
+	if !filepath.IsAbs(gitdir) {
+		gitdir = filepath.Clean(filepath.Join(wtProjPath, gitdir))
+	}
+
+	// Extract the worktree name from the existing gitdir path (.../.git/worktrees/<wt_name>).
+	parts := strings.Split(gitdir, string(filepath.Separator))
+	wtName := ""
+	for i := len(parts) - 1; i >= 0; i-- {
+		if parts[i] == "worktrees" && i < len(parts)-1 {
+			wtName = parts[i+1]
+			break
+		}
+	}
+	if wtName == "" {
+		return fmt.Errorf("could not find worktree name in gitdir %q", gitdir)
+	}
+
+	// Update the worktree's .git file to point to the parent's new gitdir location.
+	newGitDir := filepath.Join(parentProjPath, ".git", "worktrees", wtName)
+	newContent := fmt.Sprintf("gitdir: %s\n", newGitDir)
+	if err := os.WriteFile(dotGitPath, []byte(newContent), 0o644); err != nil {
+		return fmt.Errorf("writing worktree .git file %s: %w", dotGitPath, err)
+	}
+
+	// Update the parent's gitdir file to point to the worktree's new .git location.
+	parentGitDirFile := filepath.Join(newGitDir, "gitdir")
+	newWtGitDir := filepath.Join(wtProjNewPath, ".git")
+	if err := os.WriteFile(parentGitDirFile, []byte(newWtGitDir+"\n"), 0o644); err != nil {
+		return fmt.Errorf("writing parent gitdir file %s: %w", parentGitDirFile, err)
+	}
+
+	return nil
 }

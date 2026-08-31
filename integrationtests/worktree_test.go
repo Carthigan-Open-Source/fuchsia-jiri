@@ -267,3 +267,75 @@ func TestWorktreeSyncMirrorsSyncPoint(t *testing.T) {
 		t.Errorf("Worktree revision is %s. Expected it to be the sync point (rev1: %s)", wtRev, rev1)
 	}
 }
+
+func TestWorktreeSyncPathChange(t *testing.T) {
+	t.Parallel()
+
+	// Setup remote repos
+	subprojRemoteDir := t.TempDir()
+	setupGitRepo(t, subprojRemoteDir, map[string]any{
+		"foo.txt": "subproj content",
+	})
+
+	manifestRemoteDir := t.TempDir()
+	manifest := project.Manifest{
+		Projects: []project.Project{
+			{
+				Name:   "manifest",
+				Path:   "manifest_dir",
+				Remote: manifestRemoteDir,
+			},
+			{
+				Name:   "subproj",
+				Path:   "subproj_dir_old",
+				Remote: subprojRemoteDir,
+			},
+		},
+	}
+	setupGitRepo(t, manifestRemoteDir, map[string]any{
+		"manifest": manifest,
+	})
+
+	// Initialize parent Jiri root
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemoteDir)
+	jiri("update")
+
+	// Add worktree
+	wtDir := t.TempDir()
+	jiri("worktree", "add", wtDir)
+
+	// Verify initially it is at old path
+	if !fileExists(t, filepath.Join(wtDir, "subproj_dir_old")) {
+		t.Fatal("Expected subproj at old path in worktree")
+	}
+
+	// Update manifest to change path (using a nested subdirectory to test MkdirAll)
+	manifest.Projects[1].Path = "nested/subproj_dir_new"
+	updateGitRepo(t, manifestRemoteDir, map[string]any{
+		"manifest": manifest,
+	})
+
+	// Update parent Jiri root (this moves it in parent)
+	jiri("update")
+
+	// Verify parent has it at new path
+	if !fileExists(t, filepath.Join(root, "nested", "subproj_dir_new")) {
+		t.Fatal("Expected subproj at new path in parent")
+	}
+	if fileExists(t, filepath.Join(root, "subproj_dir_old")) {
+		t.Fatal("Expected subproj to be removed from old path in parent")
+	}
+
+	// Run jiri worktree sync. This should move it in the worktree.
+	jiri("worktree", "sync", wtDir)
+
+	// Verify worktree has it at new path
+	if !fileExists(t, filepath.Join(wtDir, "nested", "subproj_dir_new")) {
+		t.Error("Expected subproj at new path in worktree")
+	}
+	if fileExists(t, filepath.Join(wtDir, "subproj_dir_old")) {
+		t.Error("Expected subproj to be removed from old path in worktree")
+	}
+}
