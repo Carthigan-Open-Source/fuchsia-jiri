@@ -16,7 +16,7 @@ import (
 func setupWorktreeTest(t *testing.T) (string, func(args ...string) string) {
 	t.Helper()
 
-	// 1. Setup remote repos
+	// Setup remote repos
 	subprojRemoteDir := t.TempDir()
 	setupGitRepo(t, subprojRemoteDir, map[string]any{
 		"foo.txt": "subproj content",
@@ -40,7 +40,7 @@ func setupWorktreeTest(t *testing.T) (string, func(args ...string) string) {
 		},
 	})
 
-	// 2. Initialize parent Jiri root
+	// Initialize parent Jiri root
 	root := t.TempDir()
 	jiri := jiriInit(t, root)
 	jiri("import", "manifest", remoteDir)
@@ -337,5 +337,96 @@ func TestWorktreeSyncPathChange(t *testing.T) {
 	}
 	if fileExists(t, filepath.Join(wtDir, "subproj_dir_old")) {
 		t.Error("Expected subproj to be removed from old path in worktree")
+	}
+}
+
+func TestWorktreeRemoveParentProjectNotFound(t *testing.T) {
+	t.Parallel()
+
+	// Setup remote repos
+	parentRemoteDir := t.TempDir()
+	setupGitRepo(t, parentRemoteDir, map[string]any{
+		"parent.txt": "parent content",
+	})
+
+	childRemoteDir := t.TempDir()
+	setupGitRepo(t, childRemoteDir, map[string]any{
+		"child.txt": "child content",
+	})
+
+	manifestRemoteDir := t.TempDir()
+	manifest := project.Manifest{
+		Projects: []project.Project{
+			{
+				Name:   "manifest",
+				Path:   "manifest_dir",
+				Remote: manifestRemoteDir,
+			},
+			{
+				Name:   "parent",
+				Path:   "parent_dir",
+				Remote: parentRemoteDir,
+			},
+			{
+				Name:   "child",
+				Path:   "parent_dir/child_dir",
+				Remote: childRemoteDir,
+			},
+		},
+	}
+	setupGitRepo(t, manifestRemoteDir, map[string]any{
+		"manifest": manifest,
+	})
+
+	// Initialize parent Jiri root
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemoteDir)
+	jiri("update")
+
+	// Add worktree
+	wtDir := t.TempDir()
+	jiri("worktree", "add", wtDir)
+
+	// Convert child to full clone in worktree to simulate a project that is
+	// not using git worktree (e.g. due to previous sync failures/fallbacks).
+	childWtDir := filepath.Join(wtDir, "parent_dir/child_dir")
+	childParentGitDir := filepath.Join(root, "parent_dir/child_dir", ".git")
+	childMetaSrc := filepath.Join(childParentGitDir, "jiri")
+
+	tempMetaDir := t.TempDir()
+	runSubprocess(t, root, "cp", "-r", childMetaSrc, tempMetaDir)
+
+	if err := os.RemoveAll(childWtDir); err != nil {
+		t.Fatal(err)
+	}
+
+	runSubprocess(t, wtDir, "git", "clone", childRemoteDir, childWtDir)
+
+	childWtGitDir := filepath.Join(childWtDir, ".git")
+	runSubprocess(t, root, "cp", "-r", filepath.Join(tempMetaDir, "jiri"), childWtGitDir)
+
+	// Update manifest to remove "child" project
+	manifest.Projects = []project.Project{
+		manifest.Projects[0], // manifest
+		manifest.Projects[1], // parent
+	}
+	updateGitRepo(t, manifestRemoteDir, map[string]any{
+		"manifest": manifest,
+	})
+
+	// Update parent Jiri root (this deletes child from parent repo if we used -gc, but we do it manually to be sure)
+	jiri("update")
+	if err := os.RemoveAll(filepath.Join(root, "parent_dir/child_dir")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run jiri worktree remove. This should succeed now (with a warning) even though
+	// child is in worktree but not in parent.
+	jiri("worktree", "remove", wtDir)
+
+	// Verify worktree directory is gone
+	if fileExists(t, wtDir) {
+		t.Errorf("Expected worktree directory %s to be deleted", wtDir)
 	}
 }

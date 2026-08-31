@@ -641,10 +641,15 @@ func WorktreeRemove(jirix *jiri.X, wtRoot string, force bool) error {
 	return nil
 }
 
+// removeProjectWorktree deregisters a project's git worktree from its parent repository.
+// If the parent project no longer exists in the parent workspace (for example, if it was
+// removed in a recent manifest update), git worktree deregistration is skipped with a warning
+// since the parent repository no longer exists to perform cleanup.
 func removeProjectWorktree(jirix *jiri.X, wtProj Project, parentProjects Projects, force bool) error {
 	parentProj, ok := parentProjects[wtProj.Key()]
 	if !ok {
-		return fmt.Errorf("parent project for %s not found", wtProj.Name)
+		jirix.Logger.Warningf("Parent project for %s not found in parent workspace. Skipping git worktree cleanup.", wtProj.Name)
+		return nil
 	}
 
 	parentProjGit := gitutil.New(jirix, gitutil.RootDirOpt(parentProj.Path))
@@ -1050,7 +1055,7 @@ func writeRegistry(regPath string, wts []string) error {
 }
 
 func cleanupJiriMetadata(jirix *jiri.X, wtRoot string, pkgPaths []string) {
-	// 1. Remove package symlinks (old style worktrees) or hard-linked directories (new style).
+	// Remove package symlinks (old style worktrees) or hard-linked directories (new style).
 	for _, pkgPath := range pkgPaths {
 		if fi, err := os.Lstat(pkgPath); err == nil {
 			if fi.Mode()&os.ModeSymlink != 0 {
@@ -1071,13 +1076,13 @@ func cleanupJiriMetadata(jirix *jiri.X, wtRoot string, pkgPaths []string) {
 		}
 	}
 
-	// 2. Remove .jiri_manifest
+	// Remove .jiri_manifest
 	manifestPath := filepath.Join(wtRoot, jiri.JiriManifestFile)
 	if err := os.Remove(manifestPath); err != nil && !os.IsNotExist(err) {
 		jirix.Logger.Warningf("Failed to remove %s: %v", manifestPath, err)
 	}
 
-	// 3. Remove .jiri_root
+	// Remove .jiri_root
 	jiriRootPath := filepath.Join(wtRoot, jiri.RootMetaDir)
 	if err := os.RemoveAll(jiriRootPath); err != nil {
 		jirix.Logger.Warningf("Failed to remove %s: %v", jiriRootPath, err)
