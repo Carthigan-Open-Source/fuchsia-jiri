@@ -925,7 +925,7 @@ func PackageGC(jirix *jiri.X, threshold time.Duration) error {
 		}
 
 		if info.ModTime().Before(cutoff) {
-			jirix.Logger.Infof("Deleting unused package %s (mtime: %v)", pkgDir, info.ModTime())
+			jirix.Logger.Debugf("Deleting unused package directory %s (mtime: %v)", pkgDir, info.ModTime())
 			if err := os.RemoveAll(pkgDir); err != nil {
 				jirix.Logger.Warningf("Failed to delete %s: %v", pkgDir, err)
 			}
