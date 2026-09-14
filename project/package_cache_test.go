@@ -738,9 +738,9 @@ func TestPackageCacheState_CacheDisabled_RollAcrossVersions(t *testing.T) {
 }
 
 // Case S14: Opt-out of cache (package-cache=true -> false) on the SAME version.
-// Expected: destDir hardlinks must be detached into independent standalone files so
-// mutating destDir does not mutate cacheDir, and .jiri_cache_hash is removed.
-func TestPackageCacheState_CacheDisabled_OptOutDetachesHardLinks(t *testing.T) {
+// Expected: destDir hardlinks are preserved without copying, .jiri_cache_hash is removed,
+// and no network download occurs.
+func TestPackageCacheState_CacheDisabled_OptOutPreservesHardLinks(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping test in short mode.")
 	}
@@ -767,7 +767,7 @@ func TestPackageCacheState_CacheDisabled_OptOutDetachesHardLinks(t *testing.T) {
 		t.Fatalf("Precondition failed: destDir should be hardlinked to cacheDir")
 	}
 
-	// Add a canary file to cacheDir so we can detect whether destDir was copied from cache
+	// Add a canary file to cacheDir so we can verify destDir was preserved in-place without re-linking/copying
 	canaryFile := filepath.Join(cacheDir, "cache_canary")
 	if err := os.WriteFile(canaryFile, []byte("canary"), 0644); err != nil {
 		t.Fatal(err)
@@ -800,14 +800,14 @@ func TestPackageCacheState_CacheDisabled_OptOutDetachesHardLinks(t *testing.T) {
 		t.Errorf(".jiri_cache_hash still exists after opting out of package cache")
 	}
 
-	// Failure condition 2: inodes are still shared (not detached)
-	if getInode(t, filepath.Join(destDir, "gn")) == getInode(t, filepath.Join(cacheDir, "gn")) {
-		t.Errorf("destDir files are still hard-linked to cacheDir after opting out! Inodes are identical.")
+	// Failure condition 2: inodes should remain hard-linked to cacheDir (fast-path opt-out without copy)
+	if getInode(t, filepath.Join(destDir, "gn")) != getInode(t, filepath.Join(cacheDir, "gn")) {
+		t.Errorf("destDir files should remain hard-linked to cacheDir without copying")
 	}
 
-	// Failure condition 3: destDir was not copied from cacheDir (canary missing)
-	if _, err := os.Stat(filepath.Join(destDir, "cache_canary")); err != nil {
-		t.Errorf("destDir was not restored/copied from cacheDir; re-downloaded from network or not detached: %v", err)
+	// Failure condition 3: destDir was unnecessarily re-created/copied (canary found in destDir)
+	if _, err := os.Stat(filepath.Join(destDir, "cache_canary")); err == nil {
+		t.Errorf("destDir was unnecessarily recreated or copied; canary file from cacheDir should not be present in destDir")
 	}
 }
 
@@ -853,8 +853,8 @@ func TestPackageCacheState_CacheDisabled_OptOutAcrossRoll(t *testing.T) {
 // Case S15: Cache Valid, Dest Missing, Package Cache Disabled
 // The package cache already contains the requested package (e.g. from another worktree
 // or previous run), but package-cache=false is set and destDir does not exist.
-// Expected: Jiri should restore/copy the package from cacheDir into destDir to avoid
-// downloading it from CIPD over the network.
+// Expected: Jiri should restore the package from cacheDir into destDir via hard links
+// to avoid downloading it from CIPD over the network, without writing .jiri_cache_hash.
 func TestPackageCacheState_CacheDisabled_RestoreFromCacheWhenDestMissing(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping test in short mode.")
@@ -877,7 +877,7 @@ func TestPackageCacheState_CacheDisabled_RestoreFromCacheWhenDestMissing(t *test
 	hash := strings.TrimSpace(readFile(t, hashFile))
 	cacheDir := filepath.Join(fake.X.PackageCacheDir(), hash)
 
-	// Add a canary file to cacheDir so we can detect whether destDir was copied from cache
+	// Add a canary file to cacheDir so we can detect whether destDir was restored from cache
 	canaryFile := filepath.Join(cacheDir, "cache_canary")
 	if err := os.WriteFile(canaryFile, []byte("canary"), 0644); err != nil {
 		t.Fatal(err)
@@ -915,9 +915,9 @@ func TestPackageCacheState_CacheDisabled_RestoreFromCacheWhenDestMissing(t *test
 		t.Errorf("destDir was not restored from existing cacheDir; re-downloaded from network instead: %v", err)
 	}
 
-	// Must be a standalone copy, NOT hardlinked to cache
-	if getInode(t, filepath.Join(destDir, "gn")) == getInode(t, filepath.Join(cacheDir, "gn")) {
-		t.Errorf("Expected destDir to be a separate copy, not hardlinked to cache")
+	// Must be hardlinked to cache
+	if getInode(t, filepath.Join(destDir, "gn")) != getInode(t, filepath.Join(cacheDir, "gn")) {
+		t.Errorf("Expected destDir to be hardlinked to cache")
 	}
 	if _, err := os.Stat(filepath.Join(destDir, ".jiri_cache_hash")); err == nil {
 		t.Errorf("Expected NO .jiri_cache_hash in package-cache=false mode")

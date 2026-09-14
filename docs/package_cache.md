@@ -123,8 +123,8 @@ against a state machine determined by three dimensions:
 | **S11** | Disabled | N/A | Missing | Fresh checkout with cache disabled | CIPD downloads standalone package to destDir, no hash file | **Yes** |
 | **S12** | Disabled | N/A | Valid Standalone | Steady-state with cache disabled | CIPD confirms no changes, no-op | **No** (CIPD no-op) |
 | **S13** | Disabled | N/A | Stale Standalone | Version roll with cache disabled | CIPD updates destDir in-place | **Yes** (update download) |
-| **S14** | Disabled | Valid | Valid Hardlink | **Opt-out of cache (`true -> false`)** | Copy cache to destDir (`CopyPath`), remove hash file, detaching inodes | **No** (local copy) |
-| **S15** | Disabled | Valid | Missing | Fresh destDir but package cached | Copy cache to destDir (`CopyPath`), avoiding network download | **No** (local copy) |
+| **S14** | Disabled | Valid | Valid Hardlink | **Opt-out of cache (`true -> false`)** | Keep hardlinks in destDir, remove hash file | **No** (instant no-op) |
+| **S15** | Disabled | Valid | Missing | Fresh destDir but package cached | Link cache to destDir (`LinkPath`), avoiding network download | **No** (local hardlink) |
 | **S16** | Disabled | Missing | Stale Hardlink | Opt-out across a roll | Remove stale hardlinks and hash file; CIPD downloads new version | **Yes** (mandatory) |
 <!-- mdformat on -->
 
@@ -162,8 +162,8 @@ the following situations:
 
 3.  **Opt-out or Cache-Disabled with Cache Hit (`S14`, `S15`)**: The user has
     `package_cache=false`, but the target package is already in
-    `.jiri_root/packages/<target_hash>`. Jiri copies the cache directory into
-    `destDir` (`osutil.CopyPath`), detaching inodes and avoiding a re-download.
+    `.jiri_root/packages/<target_hash>`. Jiri links or retains the hardlinks in
+    `destDir` (`osutil.LinkPath`), avoiding a full disk copy or re-download.
 
 ---
 
@@ -207,15 +207,16 @@ the following situations:
     clean CIPD installations or verified package roots (possessing `.versions/`
     and `.cipd/`).
 
-### 4. Opt-Out Hardlink Leak
+### 4. Opt-Out Hardlink Preservation & Metadata Cleanup
 
 -   **Root Cause**: `restorePackageFromCache` previously checked `if
     !destIsSymlink { return nil }`. When opting out of package cache,
     hardlinked directories were ignored, leaving hardlinks attached to the
     cache and leaving `.jiri_cache_hash` in `destDir`.
 
--   **Invariant**: When `package-cache=false`, `destDir` must have its hardlinks
-    detached (`osutil.CopyPath`), and `.jiri_cache_hash` must be removed.
+-   **Invariant**: When `package-cache=false`, `destDir` retains hardlinks (or is
+    hardlinked from cache via `osutil.LinkPath` if missing) without copying, and
+    `.jiri_cache_hash` must be removed.
 
 ### 5. Worktree Cache Preservation During GC
 

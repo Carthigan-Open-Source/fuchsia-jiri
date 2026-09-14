@@ -428,14 +428,14 @@ func fixSymlinksAfterRestoration(jirix *jiri.X, destDir string, cacheDir string)
 }
 
 // restorePackageFromCache attempts to restore a package from the package cache.
-// If the destination path is currently a symlink, or contains hard links to a cache entry,
-// or is missing while the package is cached, it restores/copies the cached content into destDir
-// as a standalone directory (detaching hard links and removing .jiri_cache_hash).
+// If the destination path is currently a symlink, contains hard links to a cache entry,
+// or is missing while the package is cached, it restores the cached content into destDir
+// via hard links (or copies if cross-device), removing .jiri_cache_hash.
 //
 // If the destination is already a standalone directory without cache metadata, it returns (false, nil).
 // If restoration is not possible (e.g. cache missing for a hardlinked/symlinked destination),
 // it removes the destination so that CIPD can download a clean copy and returns (false, nil).
-// Returns (true, nil) if the package was successfully restored/copied from the cache.
+// Returns (true, nil) if the package was successfully restored from the cache.
 // Returns an error if any fatal OS operations fail.
 func restorePackageFromCache(jirix *jiri.X, pkg Package, groups map[string][]Package) (bool, error) {
 	destRelPath, err := pkg.ResolvePath()
@@ -462,6 +462,14 @@ func restorePackageFromCache(jirix *jiri.X, pkg Package, groups map[string][]Pac
 
 	if cacheValid {
 		jirix.Logger.Infof("Restoring package %q from cache %q", destRelPath, cacheDir)
+		if isHardLinkDestCorrect(destDir, cacheDir, hash) {
+			// destDir already contains hard links matching the expected cache version.
+			// Simply remove .jiri_cache_hash to detach it from cache management.
+			if err := os.Remove(hashFile); err != nil && !os.IsNotExist(err) {
+				return false, err
+			}
+			return true, nil
+		}
 		if destExists {
 			if err := os.RemoveAll(destDir); err != nil {
 				return false, err
@@ -470,7 +478,7 @@ func restorePackageFromCache(jirix *jiri.X, pkg Package, groups map[string][]Pac
 		if err := os.MkdirAll(filepath.Dir(destDir), 0755); err != nil {
 			return false, err
 		}
-		if err := osutil.CopyPath(cacheDir, destDir); err == nil {
+		if err := osutil.LinkPath(cacheDir, destDir); err == nil {
 			if err := fixSymlinksAfterRestoration(jirix, destDir, cacheDir); err == nil {
 				return true, nil
 			} else if err == errBrokenSymlink {
@@ -479,7 +487,15 @@ func restorePackageFromCache(jirix *jiri.X, pkg Package, groups map[string][]Pac
 				jirix.Logger.Warningf("Failed to fix symlinks for restored package %q: %v", destRelPath, err)
 			}
 		} else {
-			jirix.Logger.Warningf("CopyPath failed for restored package %q: %v", destRelPath, err)
+			jirix.Logger.Debugf("LinkPath failed for restored package %q (%v); falling back to CopyPath", destRelPath, err)
+			os.RemoveAll(destDir)
+			if err := os.MkdirAll(filepath.Dir(destDir), 0755); err == nil {
+				if err := osutil.CopyPath(cacheDir, destDir); err == nil {
+					if err := fixSymlinksAfterRestoration(jirix, destDir, cacheDir); err == nil {
+						return true, nil
+					}
+				}
+			}
 		}
 		os.RemoveAll(destDir)
 	}
