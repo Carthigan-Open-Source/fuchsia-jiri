@@ -803,7 +803,8 @@ func walkCachePath(jirix *jiri.X, path string, used map[string]bool, cachePrefix
 }
 
 // findUsedCachePaths scans the main workspace and all active worktrees to identify
-// all cache package directories currently pointed to by symlinks.
+// all cache package directories currently referenced by hard-linked packages
+// (via .jiri_cache_hash) or legacy symlinks.
 func findUsedCachePaths(jirix *jiri.X, mainRoot string, worktrees []string, cacheDir string) (map[string]bool, error) {
 	used := make(map[string]bool)
 	dirsToWalk := append([]string{mainRoot}, worktrees...)
@@ -833,6 +834,23 @@ func findUsedCachePaths(jirix *jiri.X, mainRoot string, worktrees []string, cach
 						return filepath.SkipDir
 					}
 				}
+				hashFile := filepath.Join(path, ".jiri_cache_hash")
+				data, err := os.ReadFile(hashFile)
+				if err == nil {
+					hash := strings.TrimSpace(string(data))
+					if hash == "" {
+						jirix.Logger.Warningf("Empty hash file found at %s", hashFile)
+						return nil
+					}
+					pkgDir := filepath.Join(cacheDir, hash)
+					if err := walkCachePath(jirix, pkgDir, used, cachePrefix, cacheDir); err != nil {
+						return err
+					}
+					used[pkgDir] = true
+					return filepath.SkipDir
+				} else if !os.IsNotExist(err) {
+					jirix.Logger.Warningf("Failed to read hash file %s: %v", hashFile, err)
+				}
 				return nil
 			}
 
@@ -853,6 +871,8 @@ func findUsedCachePaths(jirix *jiri.X, mainRoot string, worktrees []string, cach
 						if err := walkCachePath(jirix, absTarget, used, cachePrefix, cacheDir); err != nil {
 							return err
 						}
+					} else if err != nil && os.IsNotExist(err) {
+						os.Remove(path)
 					} else {
 						if pkgDir := getPkgDir(cacheDir, absTarget); pkgDir != "" {
 							used[pkgDir] = true
@@ -885,6 +905,11 @@ func PackageGC(jirix *jiri.X, threshold time.Duration) error {
 	worktrees, err := WorktreeList(jirix)
 	if err != nil {
 		return err
+	}
+
+	cleanObsoletePrebuiltsForWorkspace(jirix, mainRoot)
+	for _, wt := range worktrees {
+		cleanObsoletePrebuiltsForWorkspace(jirix, wt)
 	}
 
 	usedPaths, err := findUsedCachePaths(jirix, mainRoot, worktrees, cacheDir)
@@ -933,6 +958,48 @@ func PackageGC(jirix *jiri.X, threshold time.Duration) error {
 	}
 
 	return nil
+}
+
+// cleanObsoletePrebuiltsForWorkspace loads the manifest for a given workspace root
+// (the main checkout or an active worktree) and cleans up any obsolete prebuilt
+// directories or legacy symlinks by delegating to garbageCollectObsoletePrebuilt.
+//
+// This is separate from garbageCollectObsoletePrebuilt because garbageCollectObsoletePrebuilt
+// operates on an already-resolved package list (e.g. during FetchPackages in the active checkout),
+// whereas cleanObsoletePrebuiltsForWorkspace resolves the workspace context and loads the manifest
+// for an arbitrary workspace root before invoking garbage collection.
+func cleanObsoletePrebuiltsForWorkspace(jirix *jiri.X, wsRoot string) {
+	prebuiltDir := filepath.Join(wsRoot, "prebuilt")
+	if _, err := os.Stat(prebuiltDir); err != nil {
+		return
+	}
+	manifestFile := filepath.Join(wsRoot, jiri.JiriManifestFile)
+	if _, err := os.Stat(manifestFile); err != nil {
+		return
+	}
+	wsJirix, err := getWorkspaceContext(jirix, wsRoot)
+	if err != nil {
+		return
+	}
+	if wsJirix.Root == jirix.Root && jirix.WorktreeParentRoot == "" {
+		wsJirix.WorktreeParentRoot = ""
+	}
+	projects, err := LocalProjects(wsJirix, FastScan)
+	if err != nil {
+		return
+	}
+	localManifestProjects, _ := getDefaultLocalManifestProjects(wsJirix)
+	manifestProjects, _, pkgs, err := LoadManifestFile(wsJirix, manifestFile, projects, localManifestProjects)
+	if err != nil {
+		return
+	}
+	if len(pkgs) == 0 {
+		return
+	}
+	_ = FilterOptionalProjectsPackages(wsJirix, wsJirix.FetchingAttrs, manifestProjects, pkgs)
+	if err := garbageCollectObsoletePrebuilt(wsJirix, pkgs); err != nil {
+		wsJirix.Logger.Warningf("Failed to clean obsolete prebuilts in %s: %v", wsRoot, err)
+	}
 }
 
 func symlinkPackagesFromCache(jirix *jiri.X, parentRoot, wtRoot string, pkgs Packages) error {

@@ -963,6 +963,10 @@ func FetchPackages(jirix *jiri.X, pkgs Packages, fetchTimeout uint) error {
 		}
 	}
 
+	if err := garbageCollectObsoletePrebuilt(jirix, pkgsWAccess); err != nil {
+		return err
+	}
+
 	if hasInternalPkgs {
 		if err := writePackageJSON(jirix, len(pkgs) == len(pkgsWAccess)); err != nil {
 			return err
@@ -987,30 +991,49 @@ func FetchPackages(jirix *jiri.X, pkgs Packages, fetchTimeout uint) error {
 }
 
 func fetchPackagesWithoutPackageCache(jirix *jiri.X, pkgs Packages, allPkgs Packages, fetchTimeout uint) error {
-	ensureFilePath, err := generateEnsureFile(jirix, pkgs, !jirix.LockfileEnabled || jirix.UsingSnapshot, "")
+	groups, err := groupPackages(jirix, allPkgs)
+	if err != nil {
+		return err
+	}
+
+	// Check if we can copy packages from the package cache instead of downloading.
+	restoredGroups := make(map[string]bool)
+	pkgsToDownload := make(Packages)
+	for k, v := range pkgs {
+		destRelPath, err := v.ResolvePath()
+		if err != nil {
+			return err
+		}
+		if restoredGroups[destRelPath] {
+			continue
+		}
+		restored, err := restorePackageFromCache(jirix, v, groups)
+		if err != nil {
+			return err
+		}
+		if restored {
+			restoredGroups[destRelPath] = true
+		} else {
+			pkgsToDownload[k] = v
+		}
+	}
+
+	if len(pkgsToDownload) == 0 {
+		return nil
+	}
+
+	ensureFilePath, err := generateEnsureFile(jirix, pkgsToDownload, !jirix.LockfileEnabled || jirix.UsingSnapshot, "")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(ensureFilePath)
 
 	if jirix.LockfileEnabled && !jirix.UsingSnapshot {
-		versionFilePath, err := generateVersionFile(jirix, ensureFilePath, pkgs)
+		versionFilePath, err := generateVersionFile(jirix, ensureFilePath, pkgsToDownload)
 		if err != nil {
 			return err
 		}
 		defer os.Remove(versionFilePath)
-	}
-
-	groups, err := groupPackages(jirix, allPkgs)
-	if err != nil {
-		return err
-	}
-
-	// Check if we can copy the package from the package cache instead of downloading.
-	for _, v := range pkgs {
-		if err := restorePackageFromCache(jirix, v, groups); err != nil {
-			return err
-		}
 	}
 
 	return cipd.Ensure(jirix, ensureFilePath, jirix.Root, fetchTimeout)

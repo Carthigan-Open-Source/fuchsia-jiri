@@ -46,8 +46,12 @@ func TestRestorePackageFromCache(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := project.InternalRestorePackageFromCache(fake.X, pkg, groups); err != nil {
+		restored, err := project.InternalRestorePackageFromCache(fake.X, pkg, groups)
+		if err != nil {
 			t.Errorf("expected no error, got %v", err)
+		}
+		if restored {
+			t.Error("expected restored=false for standalone directory")
 		}
 
 		// Verify destDir is still a directory and file exists.
@@ -80,8 +84,12 @@ func TestRestorePackageFromCache(t *testing.T) {
 		}
 		defer os.RemoveAll(destDir)
 
-		if err := project.InternalRestorePackageFromCache(fake.X, pkg, groups); err != nil {
+		restored, err := project.InternalRestorePackageFromCache(fake.X, pkg, groups)
+		if err != nil {
 			t.Errorf("expected no error, got %v", err)
+		}
+		if !restored {
+			t.Error("expected restored=true when restoring from cache")
 		}
 
 		// Verify destDir is now a real directory (not a symlink) and has the cached file.
@@ -114,12 +122,16 @@ func TestRestorePackageFromCache(t *testing.T) {
 		}
 		defer os.RemoveAll(destDir)
 
-		if err := project.InternalRestorePackageFromCache(fake.X, pkg, groups); err != nil {
+		restored, err := project.InternalRestorePackageFromCache(fake.X, pkg, groups)
+		if err != nil {
 			t.Errorf("expected no error, got %v", err)
+		}
+		if restored {
+			t.Error("expected restored=false when cache does not exist")
 		}
 
 		// Verify destDir (the symlink) is removed so that CIPD can download it.
-		_, err := os.Lstat(destDir)
+		_, err = os.Lstat(destDir)
 		if !os.IsNotExist(err) {
 			t.Errorf("expected destDir to be removed, got err: %v", err)
 		}

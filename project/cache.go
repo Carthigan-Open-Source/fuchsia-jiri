@@ -61,6 +61,9 @@ func fetchAndCachePackageGroup(jirix *jiri.X, destRelPath string, groupPkgs []Pa
 	destFileInfo, destErr := os.Lstat(destDir)
 	destExists := destErr == nil
 	destIsSymlink := destExists && (destFileInfo.Mode()&os.ModeSymlink != 0)
+	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
+	_, hashErr := os.Lstat(hashFile)
+	destHasCacheHash := destExists && hashErr == nil
 
 	// delete the cache contents if it is incorrect
 	cacheFileInfo, cacheErr := os.Lstat(cacheDir)
@@ -83,7 +86,12 @@ func fetchAndCachePackageGroup(jirix *jiri.X, destRelPath string, groupPkgs []Pa
 
 	// if the cache is missing, populate it
 	if !cacheExists {
-		if destExists && !destIsSymlink {
+		shouldMigrate := false
+		if destExists && !destIsSymlink && !destHasCacheHash {
+			shouldMigrate = isStandaloneDestValid(jirix, groupPkgs, destDir)
+		}
+
+		if shouldMigrate {
 			// Migrate from destDir to cacheDir
 			jirix.Logger.Infof("Migrating package %q to cache %q", destRelPath, cacheDir)
 			if err := osutil.Rename(destDir, cacheDir); err != nil {
@@ -97,61 +105,7 @@ func fetchAndCachePackageGroup(jirix *jiri.X, destRelPath string, groupPkgs []Pa
 				return err
 			}
 		} else {
-			err := func() error {
-				jirix.TimerPush("download package: " + destRelPath)
-				defer jirix.TimerPop()
-				// Download from CIPD.
-				// Download to a temporary directory first and then rename to cacheDir.
-				// This ensures the cache population is atomic: if the download or mtime
-				// clamping is interrupted, we do not leave a corrupted cacheDir that
-				// subsequent runs would assume is correct. It also avoids rename conflicts
-				// if cacheDir were created beforehand.
-				tmpDir := filepath.Join(sharedPackagesDir, "tmp")
-				if err := os.MkdirAll(tmpDir, 0755); err != nil {
-					return err
-				}
-				tempDir, err := os.MkdirTemp(tmpDir, "merged-*")
-				if err != nil {
-					return err
-				}
-				defer os.RemoveAll(tempDir)
-
-				tempPkgs := make(Packages)
-				for _, v := range groupPkgs {
-					pkgCopy := v
-					pkgCopy.Path = "."
-					newKey := PackageKey{name: v.Name, path: "."}
-					tempPkgs[newKey] = pkgCopy
-				}
-
-				ensureFilePath, err := generateEnsureFile(jirix, tempPkgs, !jirix.LockfileEnabled || jirix.UsingSnapshot, "")
-				if err != nil {
-					return err
-				}
-				defer os.Remove(ensureFilePath)
-
-				if jirix.LockfileEnabled && !jirix.UsingSnapshot {
-					versionFilePath, err := generateVersionFile(jirix, ensureFilePath, tempPkgs)
-					if err != nil {
-						return err
-					}
-					defer os.Remove(versionFilePath)
-				}
-
-				if err := cipd.Ensure(jirix, ensureFilePath, tempDir, fetchTimeout); err != nil {
-					return err
-				}
-
-				if err := fixSymlinksInCache(jirix, tempDir, cacheDir, destDir); err != nil {
-					return err
-				}
-
-				if err := osutil.Rename(tempDir, cacheDir); err != nil {
-					return err
-				}
-				return nil
-			}()
-			if err != nil {
+			if err := downloadPackageGroupToCache(jirix, destRelPath, groupPkgs, sharedPackagesDir, cacheDir, destDir, fetchTimeout); err != nil {
 				return err
 			}
 		}
@@ -185,11 +139,94 @@ func fetchAndCachePackageGroup(jirix *jiri.X, destRelPath string, groupPkgs []Pa
 	// 5. Write the cache verification metadata.
 	// Store the hash in a .jiri_cache_hash file to allow fast-path validation
 	// on subsequent updates.
-	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
 	if err := os.WriteFile(hashFile, []byte(hash), 0644); err != nil {
 		return err
 	}
 	return nil
+}
+
+func isStandaloneDestValid(jirix *jiri.X, groupPkgs []Package, destDir string) bool {
+	versionsDir := filepath.Join(destDir, ".versions")
+	fi, err := os.Stat(versionsDir)
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+
+	tempPkgs := make(Packages)
+	for _, v := range groupPkgs {
+		tempPkgs[v.Key()] = v
+	}
+
+	jirixCheck := *jirix
+	jirixCheck.CipdParanoidMode = true
+
+	ensureFilePath, err := generateEnsureFile(&jirixCheck, tempPkgs, !jirixCheck.LockfileEnabled || jirixCheck.UsingSnapshot, "")
+	if err != nil {
+		return false
+	}
+	defer os.Remove(ensureFilePath)
+
+	if jirixCheck.LockfileEnabled && !jirixCheck.UsingSnapshot {
+		versionFilePath, err := generateVersionFile(&jirixCheck, ensureFilePath, tempPkgs)
+		if err != nil {
+			return false
+		}
+		defer os.Remove(versionFilePath)
+	}
+
+	return cipd.CheckInstalled(&jirixCheck, ensureFilePath, jirix.Root)
+}
+
+func downloadPackageGroupToCache(jirix *jiri.X, destRelPath string, groupPkgs []Package, sharedPackagesDir string, cacheDir string, destDir string, fetchTimeout uint) error {
+	jirix.TimerPush("download package: " + destRelPath)
+	defer jirix.TimerPop()
+	// Download from CIPD.
+	// Download to a temporary directory first and then rename to cacheDir.
+	// This ensures the cache population is atomic: if the download or mtime
+	// clamping is interrupted, we do not leave a corrupted cacheDir that
+	// subsequent runs would assume is correct. It also avoids rename conflicts
+	// if cacheDir were created beforehand.
+	tmpDir := filepath.Join(sharedPackagesDir, "tmp")
+	if err := os.MkdirAll(tmpDir, 0755); err != nil {
+		return err
+	}
+	tempDir, err := os.MkdirTemp(tmpDir, "merged-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tempDir)
+
+	tempPkgs := make(Packages)
+	for _, v := range groupPkgs {
+		pkgCopy := v
+		pkgCopy.Path = "."
+		newKey := PackageKey{name: v.Name, path: "."}
+		tempPkgs[newKey] = pkgCopy
+	}
+
+	ensureFilePath, err := generateEnsureFile(jirix, tempPkgs, !jirix.LockfileEnabled || jirix.UsingSnapshot, "")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(ensureFilePath)
+
+	if jirix.LockfileEnabled && !jirix.UsingSnapshot {
+		versionFilePath, err := generateVersionFile(jirix, ensureFilePath, tempPkgs)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(versionFilePath)
+	}
+
+	if err := cipd.Ensure(jirix, ensureFilePath, tempDir, fetchTimeout); err != nil {
+		return err
+	}
+
+	if err := fixSymlinksInCache(jirix, tempDir, cacheDir, destDir); err != nil {
+		return err
+	}
+
+	return osutil.Rename(tempDir, cacheDir)
 }
 
 // groupPackages groups packages by their resolved local path.
@@ -391,52 +428,71 @@ func fixSymlinksAfterRestoration(jirix *jiri.X, destDir string, cacheDir string)
 }
 
 // restorePackageFromCache attempts to restore a package from the package cache.
-// If the destination path is currently a symlink (representing a cache-enabled package),
-// it replaces it with a real directory containing a copy of the cached content to avoid download.
+// If the destination path is currently a symlink, or contains hard links to a cache entry,
+// or is missing while the package is cached, it restores/copies the cached content into destDir
+// as a standalone directory (detaching hard links and removing .jiri_cache_hash).
 //
-// If the destination is not a symlink, it returns nil immediately.
-// If the cache exists and restoration succeeds, the symlink is replaced with the restored content.
-// If restoration fails or the cache doesn't exist, the symlink is removed so that CIPD can download it.
+// If the destination is already a standalone directory without cache metadata, it returns (false, nil).
+// If restoration is not possible (e.g. cache missing for a hardlinked/symlinked destination),
+// it removes the destination so that CIPD can download a clean copy and returns (false, nil).
+// Returns (true, nil) if the package was successfully restored/copied from the cache.
 // Returns an error if any fatal OS operations fail.
-func restorePackageFromCache(jirix *jiri.X, pkg Package, groups map[string][]Package) error {
+func restorePackageFromCache(jirix *jiri.X, pkg Package, groups map[string][]Package) (bool, error) {
 	destRelPath, err := pkg.ResolvePath()
 	if err != nil {
-		return err
+		return false, err
 	}
 	destDir := filepath.Join(jirix.Root, destRelPath)
 	destFileInfo, destErr := os.Lstat(destDir)
 	destExists := destErr == nil
 	destIsSymlink := destExists && destFileInfo.Mode()&os.ModeSymlink != 0
-	if !destIsSymlink {
-		return nil
+	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
+	_, hashErr := os.Lstat(hashFile)
+	destHasCacheHash := destExists && hashErr == nil
+
+	if destExists && !destIsSymlink && !destHasCacheHash {
+		return false, nil
 	}
 
-	// The destination is currently a symlink. We want it to be a real directory.
-	// Try to restore/migrate it from the cache to avoid download.
 	group := groups[destRelPath]
 	hash := computeGroupHash(group)
 	cacheDir := filepath.Join(jirix.PackageCacheDir(), hash)
-	if _, err := os.Stat(cacheDir); err == nil {
+	cacheFileInfo, cacheErr := os.Lstat(cacheDir)
+	cacheValid := cacheErr == nil && cacheFileInfo.IsDir() && (cacheFileInfo.Mode()&os.ModeSymlink == 0)
+
+	if cacheValid {
 		jirix.Logger.Infof("Restoring package %q from cache %q", destRelPath, cacheDir)
-		if err := os.Remove(destDir); err != nil {
-			return err
+		if destExists {
+			if err := os.RemoveAll(destDir); err != nil {
+				return false, err
+			}
 		}
-		err := osutil.CopyPath(cacheDir, destDir)
-		if err == nil {
+		if err := os.MkdirAll(filepath.Dir(destDir), 0755); err != nil {
+			return false, err
+		}
+		if err := osutil.CopyPath(cacheDir, destDir); err == nil {
 			if err := fixSymlinksAfterRestoration(jirix, destDir, cacheDir); err == nil {
-				return nil
+				return true, nil
 			} else if err == errBrokenSymlink {
-				jirix.Logger.Warningf("Restored package %q has broken symlinks", destRelPath)
+				jirix.Logger.Warningf("Restored package %q has broken symlinks; falling back to clean download", destRelPath)
 			} else {
 				jirix.Logger.Warningf("Failed to fix symlinks for restored package %q: %v", destRelPath, err)
 			}
 		} else {
 			jirix.Logger.Warningf("CopyPath failed for restored package %q: %v", destRelPath, err)
 		}
+		os.RemoveAll(destDir)
 	}
-	// If restoration wasn't possible/failed, just delete the symlink and let cipd download.
-	jirix.Logger.Infof("Removing symlink %q for copy-only or cache-disabled package", destDir)
-	return os.RemoveAll(destDir)
+
+	// If restoration wasn't possible/failed, remove destDir if it was a symlink or had cache hash,
+	// so that CIPD can cleanly download or update it.
+	if destIsSymlink || destHasCacheHash {
+		jirix.Logger.Infof("Removing %q for copy-only or cache-disabled package", destDir)
+		if err := os.RemoveAll(destDir); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 // isPackageGroupCached checks if the given package group is already cached.
@@ -493,8 +549,103 @@ func isHardLinkDestCorrect(destDir, cacheDir, expectedHash string) bool {
 	}
 	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
 	data, err := os.ReadFile(hashFile)
-	if err != nil {
+	if err != nil || strings.TrimSpace(string(data)) != expectedHash {
 		return false
 	}
-	return strings.TrimSpace(string(data)) == expectedHash
+	return true
+}
+
+func garbageCollectObsoletePrebuilt(jirix *jiri.X, pkgs Packages) error {
+	if len(pkgs) == 0 {
+		return nil
+	}
+	neededRelPaths := make(map[string]bool)
+	for _, p := range pkgs {
+		relPath, err := p.ResolvePath()
+		if err != nil {
+			continue
+		}
+		neededRelPaths[filepath.Clean(relPath)] = true
+	}
+
+	prebuiltDir := filepath.Join(jirix.Root, "prebuilt")
+	if fi, err := os.Stat(prebuiltDir); err != nil || !fi.IsDir() {
+		return nil
+	}
+
+	cacheDir := jirix.PackageCacheDir()
+	cachePrefix := ""
+	if cacheDir != "" {
+		cachePrefix = filepath.Clean(cacheDir) + string(filepath.Separator)
+	}
+
+	return filepath.WalkDir(prebuiltDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+
+		if d.IsDir() {
+			if path == prebuiltDir {
+				return nil
+			}
+			hashFile := filepath.Join(path, ".jiri_cache_hash")
+			if _, err := os.Stat(hashFile); err != nil {
+				return nil
+			}
+			rel, err := filepath.Rel(jirix.Root, path)
+			if err != nil {
+				return filepath.SkipDir
+			}
+			cleanRel := filepath.Clean(rel)
+			if !neededRelPaths[cleanRel] {
+				jirix.Logger.Infof("Removing obsolete cached prebuilt directory %s", path)
+				if err := os.RemoveAll(path); err != nil {
+					jirix.Logger.Warningf("Failed to remove obsolete prebuilt %s: %v", path, err)
+				}
+			}
+			return filepath.SkipDir
+		}
+
+		if d.Type()&os.ModeSymlink != 0 {
+			return cleanObsoletePrebuiltSymlink(jirix, path, cachePrefix, neededRelPaths)
+		}
+
+		return nil
+	})
+}
+
+// cleanObsoletePrebuiltSymlink removes obsolete or broken symlinks in the prebuilt directory.
+// This handles legacy cache symlinks left behind from earlier Jiri versions or removed packages.
+func cleanObsoletePrebuiltSymlink(jirix *jiri.X, path, cachePrefix string, neededRelPaths map[string]bool) error {
+	target, err := os.Readlink(path)
+	if err != nil {
+		return nil
+	}
+	absTarget := target
+	if !filepath.IsAbs(target) {
+		absTarget = filepath.Clean(filepath.Join(filepath.Dir(path), target))
+	}
+	isCacheTarget := cachePrefix != "" && strings.HasPrefix(absTarget, cachePrefix)
+	_, statErr := os.Stat(path)
+	isBroken := statErr != nil
+
+	if !isCacheTarget && !isBroken {
+		return nil
+	}
+
+	rel, err := filepath.Rel(jirix.Root, path)
+	if err != nil {
+		return nil
+	}
+	cleanRel := filepath.Clean(rel)
+	if !neededRelPaths[cleanRel] {
+		jirix.Logger.Infof("Removing obsolete prebuilt symlink %s", path)
+		if err := os.Remove(path); err != nil {
+			jirix.Logger.Warningf("Failed to remove obsolete symlink %s: %v", path, err)
+		}
+	}
+	return nil
 }

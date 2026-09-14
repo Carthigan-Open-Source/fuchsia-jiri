@@ -495,6 +495,44 @@ func EnsureFileVerify(jirix *jiri.X, file string) error {
 	return nil
 }
 
+// CheckInstalled runs cipd puppet-check-updates with -disable-network to verify whether all packages
+// specified in the ensure file are already installed in projectRoot without changes.
+func CheckInstalled(jirix *jiri.X, file, projectRoot string) bool {
+	if err := Bootstrap(jirix); err != nil {
+		return false
+	}
+	args := []string{
+		"puppet-check-updates",
+		"-disable-network",
+		"-ensure-file", file,
+		"-root", projectRoot,
+		"-max-threads", strconv.Itoa(jirix.CipdMaxThreads),
+		"-log-level", "warning",
+	}
+	env := os.Environ()
+	env = append(env, "CIPD_HTTP_USER_AGENT_PREFIX="+getUserAgent())
+	env = append(env, "CIPD_SIMPLE_TERMINAL_UI=1")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Minute)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, jirix.CIPDPath(), args...)
+	cmd.Env = env
+	var stderrBuf bytes.Buffer
+	cmd.Stderr = &stderrBuf
+	err := cmd.Run()
+	// In cipd puppet-check-updates, exit code 5 indicates that all packages are already up to date.
+	if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 5 {
+		return true
+	}
+	if err == nil {
+		jirix.Logger.Debugf("CIPD packages are not up to date")
+		return false
+	}
+	jirix.Logger.Debugf("CIPD check installed failed: %v, stderr: %s", err, stderrBuf.String())
+	return false
+}
+
 // TODO: Using PackageLock in project package directly will cause an import
 // cycle. Remove this type once we solve the this issue.
 
