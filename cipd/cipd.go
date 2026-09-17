@@ -434,8 +434,7 @@ func Ensure(jirix *jiri.X, file, projectRoot string, timeout uint) error {
 		env = append(env, "CIPD_SIMPLE_TERMINAL_UI=1")
 	}
 
-	task := jirix.Logger.AddTaskMsg("Fetching CIPD packages")
-	defer task.Done()
+	jirix.Logger.Infof("Fetching CIPD packages")
 	jirix.Logger.Debugf("Invoke cipd with %v", args)
 
 	// Construct arguments and invoke cipd for ensure file
