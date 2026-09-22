@@ -1,0 +1,246 @@
+// Copyright 2026 The Fuchsia Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package project
+
+import (
+	"cmp"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/cipd"
+)
+
+// WorktreePackageIndex represents the aggregated package requirements across the
+// main checkout and all active worktrees.
+//
+// In multi-worktree checkouts, each worktree may be on a different branch or commit,
+// requiring different packages or versions. To prevent cross-worktree pruning races
+// and enable efficient shared caching, WorktreePackageIndex discovers all active
+// worktrees and computes:
+//   - The union of all PackageCacheInstance objects across all workspaces.
+//   - The list of WorkspaceDestination objects partitioned by workspace root.
+type WorktreePackageIndex struct {
+	// Instances contains the unique union of all package instances across all worktrees.
+	Instances []PackageCacheInstance
+	// DestinationsByWorkspace maps each workspace root directory to its list of WorkspaceDestinations.
+	DestinationsByWorkspace map[string][]WorkspaceDestination
+}
+
+// LoadWorktreePackageIndex inspects the main repository and all active worktrees,
+// resolving packages from local manifests and unpinned versions.
+func LoadWorktreePackageIndex(jirix *jiri.X, activePkgs Packages) (*WorktreePackageIndex, error) {
+	destinations := make(map[string][]WorkspaceDestination)
+
+	mainRoot := jirix.Root
+	if jirix.WorktreeParentRoot != "" {
+		mainRoot = jirix.WorktreeParentRoot
+	}
+
+	worktrees, err := WorktreeList(jirix)
+	if err != nil {
+		return nil, err
+	}
+
+	roots := []string{mainRoot}
+	roots = append(roots, worktrees...)
+	found := false
+	for _, r := range roots {
+		if r == jirix.Root {
+			found = true
+		}
+	}
+	if !found {
+		roots = append(roots, jirix.Root)
+	}
+
+	instanceMap := make(map[string]PackageCacheInstance)
+
+	for _, rt := range roots {
+		wsJirix, err := getWorkspaceContext(jirix, rt)
+		if err != nil {
+			jirix.Logger.Warningf("Failed to get workspace context for worktree %s: %v", rt, err)
+			continue
+		}
+
+		manifestFile := filepath.Join(rt, jiri.JiriManifestFile)
+		if _, err := os.Stat(manifestFile); err != nil {
+			jirix.Logger.Warningf("Failed to access manifest file %s for worktree %s: %v", manifestFile, rt, err)
+			continue
+		}
+
+		projects, err := LocalProjects(wsJirix, FastScan)
+		if err != nil {
+			jirix.Logger.Warningf("Failed to scan local projects for worktree %s: %v", rt, err)
+			continue
+		}
+		localManifestProjects, _ := getDefaultLocalManifestProjects(wsJirix)
+		manifestProjects, _, pkgs, err := LoadManifestFile(wsJirix, manifestFile, projects, localManifestProjects)
+		if err != nil {
+			jirix.Logger.Warningf("Failed to load manifest %s for worktree %s: %v", manifestFile, rt, err)
+			continue
+		}
+		if len(pkgs) == 0 {
+			continue
+		}
+
+		var pkgsToUse Packages
+		if rt == jirix.Root {
+			pkgsToUse = activePkgs
+		} else {
+			_ = FilterOptionalProjectsPackages(wsJirix, wsJirix.FetchingAttrs, manifestProjects, pkgs)
+			pkgsToUse = pkgs
+		}
+
+		wsDests, err := collectWorkspaceDestinations(wsJirix, pkgsToUse)
+		if err != nil {
+			return nil, err
+		}
+		destinations[rt] = wsDests
+
+		for _, wd := range wsDests {
+			for _, inst := range wd.Instances {
+				instanceMap[inst.InstanceID] = inst
+			}
+		}
+	}
+
+	instances := make([]PackageCacheInstance, 0, len(instanceMap))
+	for _, inst := range instanceMap {
+		instances = append(instances, inst)
+	}
+	slices.SortFunc(instances, func(a, b PackageCacheInstance) int {
+		if c := cmp.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.InstanceID, b.InstanceID)
+	})
+
+	return &WorktreePackageIndex{
+		Instances:               instances,
+		DestinationsByWorkspace: destinations,
+	}, nil
+}
+
+// EnsureFile constructs the master CIPDEnsureFile containing all instances across all worktrees.
+func (idx *WorktreePackageIndex) EnsureFile() *CIPDEnsureFile {
+	file := NewCIPDEnsureFile()
+	for _, inst := range idx.Instances {
+		file.AddInstance(inst)
+	}
+	return file
+}
+
+// DestinationsFor returns the slice of workspace destinations for the given workspace root.
+func (idx *WorktreePackageIndex) DestinationsFor(wsRoot string) []WorkspaceDestination {
+	return idx.DestinationsByWorkspace[wsRoot]
+}
+
+// collectWorkspaceDestinations groups a workspace's packages by their relative destination
+// path and converts them into WorkspaceDestination objects. If any package version is
+// unpinned (floating tag or ref without a resolved instance ID), it resolves the concrete
+// instance ID via CIPD before constructing the destination.
+func collectWorkspaceDestinations(jirix *jiri.X, pkgs Packages) ([]WorkspaceDestination, error) {
+	unpinnedPkgs := make(Packages)
+	for _, pkg := range pkgs {
+		if len(pkg.Instances) == 0 {
+			unpinnedPkgs[pkg.Key()] = pkg
+		}
+	}
+
+	resolvedUnpinned := make(map[string][]PackageCacheInstance)
+	if len(unpinnedPkgs) > 0 {
+		ensureFilePath, err := generateEnsureFile(jirix, unpinnedPkgs, false, "")
+		if err != nil {
+			return nil, err
+		}
+		resolved, err := cipd.ResolveEnsureFile(jirix, ensureFilePath)
+		os.Remove(ensureFilePath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve unpinned packages: %w", err)
+		}
+		for _, resInst := range resolved {
+			resolvedUnpinned[resInst.PackageName] = append(resolvedUnpinned[resInst.PackageName], PackageCacheInstance{
+				Name:       resInst.PackageName,
+				Version:    resInst.VersionTag,
+				InstanceID: resInst.InstanceID,
+			})
+		}
+	}
+
+	groups := make(map[string][]Package)
+	for _, pkg := range pkgs {
+		resolvedPath, err := pkg.ResolvePath()
+		if err != nil {
+			return nil, err
+		}
+		groups[resolvedPath] = append(groups[resolvedPath], pkg)
+	}
+
+	destinations := make([]WorkspaceDestination, 0, len(groups))
+	for relPath, groupPkgs := range groups {
+		var cacheInstances []PackageCacheInstance
+		for _, pkg := range groupPkgs {
+			if len(pkg.Instances) > 0 {
+				candPath, err := cipd.ResolvePlatforms(pkg.Name, []cipd.Platform{cipd.CurrentPlatform})
+				if err != nil {
+					return nil, err
+				}
+				if len(candPath) > 0 {
+					matched := false
+					for _, inst := range pkg.Instances {
+						if inst.Name == candPath[0] {
+							cacheInstances = append(cacheInstances, PackageCacheInstance{
+								Name:       inst.Name,
+								Version:    pkg.Version,
+								InstanceID: inst.ID,
+							})
+							matched = true
+							break
+						}
+					}
+					if !matched {
+						cacheInstances = append(cacheInstances, PackageCacheInstance{
+							Name:       pkg.Name,
+							Version:    pkg.Version,
+							InstanceID: pkg.Instances[0].ID,
+						})
+					}
+				} else {
+					cacheInstances = append(cacheInstances, PackageCacheInstance{
+						Name:       pkg.Name,
+						Version:    pkg.Version,
+						InstanceID: pkg.Instances[0].ID,
+					})
+				}
+			} else {
+				expandedNames, err := cipd.ResolvePlatforms(pkg.Name, []cipd.Platform{cipd.CurrentPlatform})
+				if err != nil {
+					return nil, err
+				}
+				found := false
+				for _, expName := range expandedNames {
+					if insts, ok := resolvedUnpinned[expName]; ok {
+						cacheInstances = append(cacheInstances, insts...)
+						found = true
+					}
+				}
+				if !found {
+					if insts, ok := resolvedUnpinned[pkg.Name]; ok {
+						cacheInstances = append(cacheInstances, insts...)
+					}
+				}
+			}
+		}
+
+		destinations = append(destinations, WorkspaceDestination{
+			RelPath:   relPath,
+			Instances: cacheInstances,
+		})
+	}
+	return destinations, nil
+}

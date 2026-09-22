@@ -2719,7 +2719,7 @@ func updateProjects(jirix *jiri.X, localProjects, remoteProjects Projects, hooks
 	}
 
 	if params.GC {
-		if err := PackageGC(jirix, 168*time.Hour); err != nil {
+		if err := PackageGC(jirix); err != nil {
 			jirix.Logger.Warningf("Package garbage collection failed: %v", err)
 		}
 	}

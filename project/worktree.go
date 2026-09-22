@@ -13,7 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
+
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
@@ -73,7 +73,7 @@ func WorktreeAdd(jirix *jiri.X, wtRoot string) error {
 			"  jiri fetch-packages -local-manifest")
 	}
 
-	rootProj, projectsThatNeedWorktrees, _, _, pkgs, err := getProjectsThatNeedWorktrees(jirix)
+	rootProj, projectsThatNeedWorktrees, _, _, _, err := getProjectsThatNeedWorktrees(jirix)
 	if err != nil {
 		return err
 	}
@@ -153,10 +153,6 @@ func WorktreeAdd(jirix *jiri.X, wtRoot string) error {
 				return err
 			}
 		}
-	}
-
-	if err := symlinkPackagesFromCache(jirix, jirix.Root, wtRoot, pkgs); err != nil {
-		return err
 	}
 
 	// Copy update_history/latest from parent.
@@ -515,7 +511,7 @@ func WorktreePrune(jirix *jiri.X) error {
 			}
 		}
 	}
-	if err := PackageGC(jirix, 168*time.Hour); err != nil {
+	if err := PackageGC(jirix); err != nil {
 		jirix.Logger.Warningf("Package garbage collection failed: %v", err)
 	}
 	return multiErr
@@ -737,226 +733,19 @@ func WorktreeListWithStatus(jirix *jiri.X) ([]WorktreeInfo, error) {
 	return list, nil
 }
 
-// getPkgDir returns the top-level package directory inside the cache for a given path.
-// The package cache directory structure is cacheDir/[package_group_hash]/...
-// For example, if path is /root/.jiri_root/packages/3b2c019a84/bin/go and cacheDir is
-// /root/.jiri_root/packages, then it returns /root/.jiri_root/packages/3b2c019a84.
-func getPkgDir(cacheDir, path string) string {
-	rel, err := filepath.Rel(cacheDir, path)
-	if err != nil {
-		return ""
-	}
-	components := strings.Split(filepath.ToSlash(rel), "/")
-	if len(components) == 0 || components[0] == "." || components[0] == ".." {
-		return ""
-	}
-	return filepath.Join(cacheDir, components[0])
-}
-
-// walkCachePath recursively walks a cache directory path and resolves any nested
-// symlinks pointing back into the cache, marking their target package directories
-// as used. This resolves transitive package-to-package references within the cache.
-// It uses the used map to prevent visiting the same path twice (circular loops).
-func walkCachePath(jirix *jiri.X, path string, used map[string]bool, cachePrefix string, cacheDir string) error {
-	if used[path] {
-		return nil
-	}
-	used[path] = true
-
-	if pkgDir := getPkgDir(cacheDir, path); pkgDir != "" {
-		used[pkgDir] = true
-	}
-
-	return filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			if os.IsNotExist(err) {
-				jirix.Logger.Debugf("Cache path %s does not exist: %v", p, err)
-				return nil
-			}
-			jirix.Logger.Warningf("Error walking cache path %s: %v", p, err)
-			return nil
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			target, err := os.Readlink(p)
-			if err != nil {
-				jirix.Logger.Warningf("Failed to read link %s: %v", p, err)
-				return nil
-			}
-			absTarget := target
-			if !filepath.IsAbs(target) {
-				absTarget = filepath.Clean(filepath.Join(filepath.Dir(p), target))
-			}
-			if strings.HasPrefix(absTarget, cachePrefix) {
-				if fi, err := os.Stat(absTarget); err == nil && fi.IsDir() {
-					if err := walkCachePath(jirix, absTarget, used, cachePrefix, cacheDir); err != nil {
-						return err
-					}
-				} else {
-					if pkgDir := getPkgDir(cacheDir, absTarget); pkgDir != "" {
-						used[pkgDir] = true
-					}
-				}
-			}
-		}
-		return nil
-	})
-}
-
-// findUsedCachePaths scans the main workspace and all active worktrees to identify
-// all cache package directories currently referenced by hard-linked packages
-// (via .jiri_cache_hash) or legacy symlinks.
-func findUsedCachePaths(jirix *jiri.X, mainRoot string, worktrees []string, cacheDir string) (map[string]bool, error) {
-	used := make(map[string]bool)
-	dirsToWalk := append([]string{mainRoot}, worktrees...)
-	cachePrefix := cacheDir + string(filepath.Separator)
-
-	for _, dir := range dirsToWalk {
-		var excludePaths []string
-		for _, p := range jirix.ExcludeDirs {
-			if p == "prebuilt" {
-				continue
-			}
-			excludePaths = append(excludePaths, filepath.Join(dir, p))
-		}
-
-		err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				jirix.Logger.Warningf("Error walking path %s: %v", path, err)
-				return nil
-			}
-			if d.IsDir() {
-				name := d.Name()
-				if name == ".git" || name == ".jiri_root" {
-					return filepath.SkipDir
-				}
-				for _, ep := range excludePaths {
-					if path == ep {
-						return filepath.SkipDir
-					}
-				}
-				hashFile := filepath.Join(path, ".jiri_cache_hash")
-				data, err := os.ReadFile(hashFile)
-				if err == nil {
-					hash := strings.TrimSpace(string(data))
-					if hash == "" {
-						jirix.Logger.Warningf("Empty hash file found at %s", hashFile)
-						return nil
-					}
-					pkgDir := filepath.Join(cacheDir, hash)
-					if err := walkCachePath(jirix, pkgDir, used, cachePrefix, cacheDir); err != nil {
-						return err
-					}
-					used[pkgDir] = true
-					return filepath.SkipDir
-				} else if !os.IsNotExist(err) {
-					jirix.Logger.Warningf("Failed to read hash file %s: %v", hashFile, err)
-				}
-				return nil
-			}
-
-			if d.Type()&os.ModeSymlink != 0 {
-				target, err := os.Readlink(path)
-				if err != nil {
-					jirix.Logger.Warningf("Failed to read link %s: %v", path, err)
-					return nil
-				}
-
-				absTarget := target
-				if !filepath.IsAbs(target) {
-					absTarget = filepath.Clean(filepath.Join(filepath.Dir(path), target))
-				}
-
-				if strings.HasPrefix(absTarget, cachePrefix) {
-					if fi, err := os.Stat(absTarget); err == nil && fi.IsDir() {
-						if err := walkCachePath(jirix, absTarget, used, cachePrefix, cacheDir); err != nil {
-							return err
-						}
-					} else if err != nil && os.IsNotExist(err) {
-						os.Remove(path)
-					} else {
-						if pkgDir := getPkgDir(cacheDir, absTarget); pkgDir != "" {
-							used[pkgDir] = true
-						}
-					}
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-	return used, nil
-}
-
-func PackageGC(jirix *jiri.X, threshold time.Duration) error {
-	cacheDir := jirix.PackageCacheDir()
-	if cacheDir == "" {
-		return nil
-	}
-
-	jirix.Logger.Infof("Running package garbage collection in cache %s with threshold %v", cacheDir, threshold)
-
+func PackageGC(jirix *jiri.X) error {
 	mainRoot := jirix.Root
 	if jirix.WorktreeParentRoot != "" {
 		mainRoot = jirix.WorktreeParentRoot
 	}
-
 	worktrees, err := WorktreeList(jirix)
 	if err != nil {
 		return err
 	}
-
 	cleanObsoletePrebuiltsForWorkspace(jirix, mainRoot)
 	for _, wt := range worktrees {
 		cleanObsoletePrebuiltsForWorkspace(jirix, wt)
 	}
-
-	usedPaths, err := findUsedCachePaths(jirix, mainRoot, worktrees, cacheDir)
-	if err != nil {
-		return err
-	}
-
-	hashDirs, err := os.ReadDir(cacheDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-
-	now := time.Now()
-	cutoff := now.Add(-threshold)
-
-	for _, hd := range hashDirs {
-		if !hd.IsDir() {
-			continue
-		}
-		if hd.Name() == "tmp" {
-			// Ignore the tmp directory, which is used by CIPD for in-progress
-			// package downloads and extractions, to avoid corrupting concurrent updates.
-			continue
-		}
-		pkgDir := filepath.Join(cacheDir, hd.Name())
-
-		if usedPaths[pkgDir] {
-			continue
-		}
-
-		info, err := os.Stat(pkgDir)
-		if err != nil {
-			jirix.Logger.Warningf("Failed to stat cached package %s: %v", pkgDir, err)
-			continue
-		}
-
-		if info.ModTime().Before(cutoff) {
-			jirix.Logger.Debugf("Deleting unused package directory %s (mtime: %v)", pkgDir, info.ModTime())
-			if err := os.RemoveAll(pkgDir); err != nil {
-				jirix.Logger.Warningf("Failed to delete %s: %v", pkgDir, err)
-			}
-		}
-	}
-
 	return nil
 }
 
@@ -993,38 +782,10 @@ func cleanObsoletePrebuiltsForWorkspace(jirix *jiri.X, wsRoot string) {
 	if err != nil {
 		return
 	}
-	if len(pkgs) == 0 {
-		return
-	}
 	_ = FilterOptionalProjectsPackages(wsJirix, wsJirix.FetchingAttrs, manifestProjects, pkgs)
 	if err := garbageCollectObsoletePrebuilt(wsJirix, pkgs); err != nil {
 		wsJirix.Logger.Warningf("Failed to clean obsolete prebuilts in %s: %v", wsRoot, err)
 	}
-}
-
-func symlinkPackagesFromCache(jirix *jiri.X, parentRoot, wtRoot string, pkgs Packages) error {
-	groups, err := groupPackages(jirix, pkgs)
-	if err != nil {
-		return err
-	}
-
-	for destRelPath, groupPkgs := range groups {
-		hash := computeGroupHash(groupPkgs)
-		cacheDir := filepath.Join(jirix.PackageCacheDir(), hash)
-		wtDestDir := filepath.Join(wtRoot, destRelPath)
-
-		if _, err := os.Stat(cacheDir); err == nil {
-			if err := os.MkdirAll(filepath.Dir(wtDestDir), 0755); err != nil {
-				return err
-			}
-			if err := os.Symlink(cacheDir, wtDestDir); err != nil {
-				if !os.IsExist(err) {
-					return err
-				}
-			}
-		}
-	}
-	return nil
 }
 
 func getDefaultLocalManifestProjects(jirix *jiri.X) ([]string, error) {

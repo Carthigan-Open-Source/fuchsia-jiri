@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"go.fuchsia.dev/jiri/jiritest"
 )
@@ -19,23 +18,19 @@ func TestUpdateGC(t *testing.T) {
 
 	// Enable cache
 	fake.X.PackageCacheEnabled = true
-	cacheDir := fake.X.PackageCacheDir()
 
-	// Create a fake package in cache
-	pkgDir := filepath.Join(cacheDir, "hashbar")
-	if err := os.MkdirAll(pkgDir, 0755); err != nil {
+	// Create an obsolete cached prebuilt directory
+	obsoleteDir := filepath.Join(fake.X.Root, "prebuilt", "obsolete_tool")
+	if err := os.MkdirAll(obsoleteDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-
-	// Set its mtime to 8 days ago (more than 7 days default threshold)
-	oldTime := time.Now().Add(-8 * 24 * time.Hour)
-	if err := os.Chtimes(pkgDir, oldTime, oldTime); err != nil {
+	if err := os.WriteFile(filepath.Join(obsoleteDir, ".jiri_cache_hash"), []byte("hash"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
 	// Verify it exists before update
-	if _, err := os.Stat(pkgDir); os.IsNotExist(err) {
-		t.Fatalf("Fake package dir does not exist before update")
+	if _, err := os.Stat(obsoleteDir); os.IsNotExist(err) {
+		t.Fatalf("Obsolete prebuilt dir does not exist before update")
 	}
 
 	// Run update command with gc enabled
@@ -51,9 +46,9 @@ func TestUpdateGC(t *testing.T) {
 		t.Fatalf("update command failed: %v", err)
 	}
 
-	// Verify the package is deleted
-	if _, err := os.Stat(pkgDir); !os.IsNotExist(err) {
-		t.Errorf("Expected fake package dir to be deleted, but it still exists")
+	// Verify the obsolete prebuilt is deleted
+	if _, err := os.Stat(obsoleteDir); !os.IsNotExist(err) {
+		t.Errorf("Expected obsolete prebuilt dir to be deleted, but it still exists")
 	}
 }
 

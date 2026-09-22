@@ -47,11 +47,9 @@ func TestPackageCacheToggle(t *testing.T) {
 		t.Fatalf("Expected directory, got symlink at %s", destDir)
 	}
 
-	// Create a marker file
-	markerFile := filepath.Join(destDir, "test_marker")
-	markerContent := "preserved_content_integration"
-	if err := os.WriteFile(markerFile, []byte(markerContent), 0644); err != nil {
-		t.Fatal(err)
+	gnBinary := filepath.Join(destDir, "gn")
+	if _, err := os.Stat(gnBinary); err != nil {
+		t.Fatalf("Expected gn binary at %s: %v", gnBinary, err)
 	}
 
 	// 2. Opt-in: Enable cache (preserve lockfile=false)
@@ -74,14 +72,9 @@ func TestPackageCacheToggle(t *testing.T) {
 		t.Errorf("Expected .jiri_cache_hash to exist, got error: %v", err)
 	}
 
-	// Verify marker file is still there
-	markerInDest := filepath.Join(destDir, "test_marker")
-	gotContent, err := os.ReadFile(markerInDest)
-	if err != nil {
-		t.Fatalf("Marker file lost during opt-in: %v", err)
-	}
-	if string(gotContent) != markerContent {
-		t.Errorf("Marker content mismatch: got %q, want %q", string(gotContent), markerContent)
+	// Verify gn binary exists in hardlink forest
+	if _, err := os.Stat(gnBinary); err != nil {
+		t.Fatalf("Expected gn binary in destDir after opt-in: %v", err)
 	}
 
 	// 3. Opt-out: Disable cache (preserve lockfile=false)
@@ -98,12 +91,13 @@ func TestPackageCacheToggle(t *testing.T) {
 		t.Fatalf("Expected directory, got symlink at %s after opt-out", destDir)
 	}
 
-	// Verify marker file is still there
-	gotContent, err = os.ReadFile(markerFile)
-	if err != nil {
-		t.Fatalf("Marker file lost during opt-out: %v", err)
+	// Verify .jiri_cache_hash was detached
+	if _, err := os.Stat(hashFile); !os.IsNotExist(err) {
+		t.Errorf("Expected .jiri_cache_hash to be removed after opt-out, err: %v", err)
 	}
-	if string(gotContent) != markerContent {
-		t.Errorf("Marker content mismatch after opt-out: got %q, want %q", string(gotContent), markerContent)
+
+	// Verify gn binary remains intact after opt-out
+	if _, err := os.Stat(gnBinary); err != nil {
+		t.Fatalf("Expected gn binary to remain after opt-out: %v", err)
 	}
 }

@@ -935,32 +935,16 @@ func FetchPackages(jirix *jiri.X, pkgs Packages, fetchTimeout uint) error {
 		}
 	}
 
-	pkgsToKeep, pkgsToCheckACL, err := partitionPackages(jirix, pkgs)
-	if err != nil {
-		return err
-	}
-
-	if len(pkgsToCheckACL) > 0 {
+	if len(pkgs) > 0 {
 		var err error
-		pkgsWAccess, _, err = pkgsToCheckACL.FilterACL(jirix)
+		pkgsWAccess, _, err = pkgs.FilterACL(jirix)
 		if err != nil {
 			return err
 		}
 	}
 
-	// Merge cached packages back
-	for k, v := range pkgsToKeep {
-		pkgsWAccess[k] = v
-	}
-
-	if jirix.PackageCacheEnabled || jirix.IsWorktree() {
-		if err := fetchPackagesWithPackageCache(jirix, pkgsWAccess, fetchTimeout); err != nil {
-			return err
-		}
-	} else {
-		if err := fetchPackagesWithoutPackageCache(jirix, pkgsWAccess, pkgsWAccess, fetchTimeout); err != nil {
-			return err
-		}
+	if err := RunUnifiedPackageCachePipeline(jirix, pkgsWAccess, fetchTimeout); err != nil {
+		return err
 	}
 
 	if err := garbageCollectObsoletePrebuilt(jirix, pkgsWAccess); err != nil {
@@ -988,55 +972,6 @@ func FetchPackages(jirix *jiri.X, pkgs Packages, fetchTimeout uint) error {
 		}
 	}
 	return writeAttributesJSON(jirix)
-}
-
-func fetchPackagesWithoutPackageCache(jirix *jiri.X, pkgs Packages, allPkgs Packages, fetchTimeout uint) error {
-	groups, err := groupPackages(jirix, allPkgs)
-	if err != nil {
-		return err
-	}
-
-	// Check if we can copy packages from the package cache instead of downloading.
-	restoredGroups := make(map[string]bool)
-	pkgsToDownload := make(Packages)
-	for k, v := range pkgs {
-		destRelPath, err := v.ResolvePath()
-		if err != nil {
-			return err
-		}
-		if restoredGroups[destRelPath] {
-			continue
-		}
-		restored, err := restorePackageFromCache(jirix, v, groups)
-		if err != nil {
-			return err
-		}
-		if restored {
-			restoredGroups[destRelPath] = true
-		} else {
-			pkgsToDownload[k] = v
-		}
-	}
-
-	if len(pkgsToDownload) == 0 {
-		return nil
-	}
-
-	ensureFilePath, err := generateEnsureFile(jirix, pkgsToDownload, !jirix.LockfileEnabled || jirix.UsingSnapshot, "")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(ensureFilePath)
-
-	if jirix.LockfileEnabled && !jirix.UsingSnapshot {
-		versionFilePath, err := generateVersionFile(jirix, ensureFilePath, pkgsToDownload)
-		if err != nil {
-			return err
-		}
-		defer os.Remove(versionFilePath)
-	}
-
-	return cipd.Ensure(jirix, ensureFilePath, jirix.Root, fetchTimeout)
 }
 
 // WritePackageFlags write flag files into project directory using in "flag"

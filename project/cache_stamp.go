@@ -1,0 +1,136 @@
+// Copyright 2026 The Fuchsia Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package project
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// CacheStampFileName is the standard filename for the workspace cache verification stamp.
+const CacheStampFileName = ".jiri_cache_hash"
+
+// CacheStampData represents the structured JSON metadata saved in `.jiri_cache_hash`.
+//
+// When packages are linked into a workspace directory, Jiri writes this metadata
+// to record the destination path and the exact list of package instances that
+// comprise the hardlink forest.
+type CacheStampData struct {
+	// FormatVersion identifies the schema version of the cache stamp.
+	FormatVersion int `json:"format_version,omitempty"`
+	// TargetPath records the workspace-relative path of the destination directory.
+	TargetPath string `json:"target_path,omitempty"`
+	// Instances lists the package instances linked into this destination.
+	Instances []PackageCacheInstance `json:"instances,omitempty"`
+}
+
+// CacheStamp encapsulates reading, writing, matching, and detaching the workspace cache stamp.
+//
+// Every package destination directory in a workspace contains a `.jiri_cache_hash`
+// stamp file when managed by the package cache. This stamp allows Jiri to determine
+// whether the workspace directory is already up-to-date in sub-millisecond time
+// without touching every file in the tree. Detaching a workspace (e.g. when opting out
+// of the package cache) is performed by removing this stamp.
+type CacheStamp struct {
+	dir string
+}
+
+// NewCacheStamp returns a new CacheStamp for the given workspace directory.
+func NewCacheStamp(dir string) CacheStamp {
+	return CacheStamp{dir: dir}
+}
+
+// Path returns the absolute path to the stamp file.
+func (s CacheStamp) Path() string {
+	return filepath.Join(s.dir, CacheStampFileName)
+}
+
+// Exists checks if the stamp file exists on disk.
+func (s CacheStamp) Exists() bool {
+	_, err := os.Stat(s.Path())
+	return err == nil
+}
+
+// Remove deletes the stamp file (detachment). Returns true if it existed and was removed.
+func (s CacheStamp) Remove() bool {
+	return os.Remove(s.Path()) == nil
+}
+
+// ReadData reads and parses the stamp file, supporting both the structured JSON format
+// and the legacy plain-text format (raw hash or single instance ID).
+func (s CacheStamp) ReadData() (*CacheStampData, string, error) {
+	bytes, err := os.ReadFile(s.Path())
+	if err != nil {
+		return nil, "", err
+	}
+	raw := strings.TrimSpace(string(bytes))
+	if raw == "" {
+		return nil, "", fmt.Errorf("empty cache stamp at %s", s.Path())
+	}
+
+	if strings.HasPrefix(raw, "{") {
+		var data CacheStampData
+		if err := json.Unmarshal([]byte(raw), &data); err != nil {
+			return nil, "", fmt.Errorf("failed to unmarshal cache stamp %s: %w", s.Path(), err)
+		}
+		return &data, raw, nil
+	}
+
+	return nil, raw, nil
+}
+
+// MatchesDestination checks if the stamp file on disk matches the expected WorkspaceDestination.
+// It verifies against the structured JSON data if present, or falls back to matching
+// the legacy plain-text hash or instance ID.
+func (s CacheStamp) MatchesDestination(dest WorkspaceDestination) bool {
+	data, raw, err := s.ReadData()
+	if err != nil {
+		return false
+	}
+	if data != nil {
+		if len(data.Instances) != len(dest.Instances) {
+			return false
+		}
+		if data.TargetPath != "" && filepath.Clean(data.TargetPath) != filepath.Clean(dest.RelPath) {
+			return false
+		}
+		for i, inst := range dest.Instances {
+			if data.Instances[i].InstanceID != inst.InstanceID {
+				return false
+			}
+		}
+		return true
+	}
+
+	// Legacy fallback: match raw string against target hash or single instance ID
+	return raw == dest.TargetHash() || (len(dest.Instances) == 1 && raw == dest.Instances[0].InstanceID)
+}
+
+// Write writes the destination metadata atomically to disk using the structured JSON format.
+func (s CacheStamp) Write(dest WorkspaceDestination) error {
+	data := CacheStampData{
+		FormatVersion: 1,
+		TargetPath:    dest.RelPath,
+		Instances:     dest.Instances,
+	}
+	bytes, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	tmpFile := s.Path() + ".tmp"
+	if err := os.WriteFile(tmpFile, append(bytes, '\n'), 0644); err != nil {
+		os.Remove(tmpFile)
+		return err
+	}
+	if err := os.Rename(tmpFile, s.Path()); err != nil {
+		os.Remove(tmpFile)
+		return err
+	}
+	return nil
+}
