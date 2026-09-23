@@ -87,7 +87,14 @@ func (s CacheStamp) ReadData() (*CacheStampData, string, error) {
 // MatchesDestination checks if the stamp file on disk matches the expected WorkspaceDestination.
 // It verifies against the structured JSON data if present, or falls back to matching
 // the legacy plain-text hash or instance ID.
+//
+// Destinations or stamps with zero instances never match. A stamp or destination with
+// zero instances indicates a corrupted stamp or an unpopulated destination, so it is
+// never treated as up-to-date or safely matching.
 func (s CacheStamp) MatchesDestination(dest WorkspaceDestination) bool {
+	if len(dest.Instances) == 0 {
+		return false
+	}
 	data, raw, err := s.ReadData()
 	if err != nil {
 		return false

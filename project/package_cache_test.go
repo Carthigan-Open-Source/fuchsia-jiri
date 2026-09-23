@@ -1362,3 +1362,145 @@ func TestWorktreePackageIndex_MultiPlatformResolution(t *testing.T) {
 		t.Errorf("expected instance ID %q, got %q", "target_instance_id", selected.InstanceID)
 	}
 }
+
+// TestWorktreePackageIndex_RawInstanceIDVersion verifies that packages pinned directly
+// to a raw CIPD instance ID in their manifest Version attribute (which therefore have
+// len(pkg.Instances) == 0 because they are not in jiri.lock) are populated directly
+// in WorktreePackageIndex without invoking cipd ensure-file-resolve, and are properly
+// linked into the workspace when PackageCacheEnabled is true.
+func TestWorktreePackageIndex_RawInstanceIDVersion(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+
+	fake := jiritest.NewFakeJiriRoot(t)
+	fake.X.PackageCacheEnabled = true
+
+	rawIID := "GvbSt6gklhdVYRp9r7bot-rllr0smxfv9rAElX3K798C"
+	pkg := project.Package{
+		Name:    gnPkgName,
+		Path:    gnPkgPath,
+		Version: rawIID,
+	}
+	if err := fake.AddPackage(pkg); err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.UpdateUniverse(false); err != nil {
+		t.Fatal(err)
+	}
+	pkgs := project.Packages{
+		pkg.Key(): pkg,
+	}
+
+	index, err := project.LoadWorktreePackageIndex(fake.X, pkgs)
+	if err != nil {
+		t.Fatalf("LoadWorktreePackageIndex failed: %v", err)
+	}
+
+	if len(index.Instances) != 1 {
+		t.Fatalf("expected 1 instance in index, got %d", len(index.Instances))
+	}
+	if index.Instances[0].InstanceID != rawIID {
+		t.Errorf("expected instance ID %q, got %q", rawIID, index.Instances[0].InstanceID)
+	}
+
+	dests := index.DestinationsFor(fake.X.Root)
+	if len(dests) != 1 {
+		t.Fatalf("expected 1 destination, got %d", len(dests))
+	}
+	if len(dests[0].Instances) != 1 {
+		t.Fatalf("expected 1 instance in destination, got %d", len(dests[0].Instances))
+	}
+	if dests[0].Instances[0].InstanceID != rawIID {
+		t.Errorf("expected destination instance ID %q, got %q", rawIID, dests[0].Instances[0].InstanceID)
+	}
+
+	// Verify the stamp on disk matches dests[0] and contains the instance
+	stamp := project.NewCacheStamp(filepath.Join(fake.X.Root, gnPkgPath))
+	if !stamp.MatchesDestination(dests[0]) {
+		t.Errorf("expected cache stamp at %s to match destination", stamp.Path())
+	}
+}
+
+// TestCacheStamp_EmptyInstancesDoesNotMatch verifies that a cache stamp with zero
+// instances never matches a destination (even if the destination also has zero instances).
+func TestCacheStamp_EmptyInstancesDoesNotMatch(t *testing.T) {
+	dir := t.TempDir()
+	stamp := project.NewCacheStamp(dir)
+
+	emptyDest := project.WorkspaceDestination{
+		RelPath:   "prebuilt/empty",
+		Instances: nil,
+	}
+	if err := stamp.Write(emptyDest); err != nil {
+		t.Fatal(err)
+	}
+
+	if stamp.MatchesDestination(emptyDest) {
+		t.Fatal("MatchesDestination should return false when instances list is empty")
+	}
+
+	nonEmptyDest := project.WorkspaceDestination{
+		RelPath: "prebuilt/empty",
+		Instances: []project.PackageCacheInstance{
+			{Name: "pkg", Version: "v1", InstanceID: "iid1"},
+		},
+	}
+	if stamp.MatchesDestination(nonEmptyDest) {
+		t.Fatal("MatchesDestination should return false when disk stamp has 0 instances and dest has 1 instance")
+	}
+}
+
+// TestMigratePackageCacheToStandalone_EmptyStampQueuesFetch verifies that migrating from
+// package-cache=true to standalone mode does not treat an empty/corrupted .jiri_cache_hash
+// stamp (with 0 instances) as up-to-date, and instead removes the stamp and queues the
+// package for standalone CIPD extraction on the first pass.
+func TestMigratePackageCacheToStandalone_EmptyStampQueuesFetch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+
+	fake := jiritest.NewFakeJiriRoot(t)
+	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+
+	rawIID := "GvbSt6gklhdVYRp9r7bot-rllr0smxfv9rAElX3K798C"
+	pkg := project.Package{
+		Name:    gnPkgName,
+		Path:    gnPkgPath,
+		Version: rawIID,
+	}
+	if err := fake.AddPackage(pkg); err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.UpdateUniverse(false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a directory containing only an empty .jiri_cache_hash stamp (0 instances)
+	wsDir := filepath.Join(fake.X.Root, gnPkgPath)
+	if err := os.RemoveAll(wsDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(wsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	stamp := project.NewCacheStamp(wsDir)
+	if err := stamp.Write(project.WorkspaceDestination{RelPath: gnPkgPath}); err != nil {
+		t.Fatal(err)
+	}
+
+	pkgs := project.Packages{
+		pkg.Key(): pkg,
+	}
+	fetchPkgs, err := project.MigratePackageCacheToStandalone(fake.X, pkgs, cache)
+	if err != nil {
+		t.Fatalf("MigratePackageCacheToStandalone failed: %v", err)
+	}
+
+	if _, ok := fetchPkgs[pkg.Key()]; !ok {
+		t.Errorf("expected package %v to be queued in fetchPkgs for standalone download", pkg.Key())
+	}
+	if stamp.Exists() {
+		t.Errorf("expected corrupted .jiri_cache_hash stamp at %s to be removed", stamp.Path())
+	}
+}

@@ -655,6 +655,24 @@ func parseVersions(file string) ([]PackageInstance, error) {
 	return output, nil
 }
 
+// IsInstanceID reports whether version is a raw CIPD instance ID
+// (either a legacy 40-character hex SHA1 ID, a 28-character base64url SHA1 ID,
+// or a 44-character base64url SHA256 ID).
+func IsInstanceID(version string) bool {
+	if strings.Contains(version, ":") {
+		return false
+	}
+	if len(version) == 40 && hexMatcher.MatchString(version) {
+		return true
+	}
+	if len(version) == 28 || len(version) == 44 {
+		if _, err := base64.RawURLEncoding.Strict().DecodeString(version); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckFloatingRefs determines if pkgs contains a floating ref which shouldn't
 // be used normally.
 //

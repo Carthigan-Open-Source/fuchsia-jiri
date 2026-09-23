@@ -479,3 +479,26 @@ func TestFloatingRefs(t *testing.T) {
 		}
 	}
 }
+
+func TestIsInstanceID(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		version string
+		want    bool
+	}{
+		{"b8abd799a0e246f4692a390a55c2d6a9c84312fc", true},
+		{"uKvXmaDiRvRpKjkKVcLWqchDEvwUZKynE0A0IyejVVkC", true},
+		{"KIKtPwflY5f8Y7lutnfHehi45eQiyjsCJxTo6Gxt8bkC", true},
+		{"uKvXmaDiRvRpKjkKVcLWqchDEvwU", true},
+		{"git_revision:bdb0fd02324b120cacde634a9235405061c8ea06", false},
+		{"latest", false},
+		{"very/long/ref", false},
+		{"b8abd799a0e246f4692a390a55c2d6a9c84312fcfff", false},
+		{"b8abd799a0e246f4692a390a55c2d6a9c84312", false},
+	}
+	for _, tc := range tests {
+		if got := IsInstanceID(tc.version); got != tc.want {
+			t.Errorf("IsInstanceID(%q) = %v, want %v", tc.version, got, tc.want)
+		}
+	}
+}

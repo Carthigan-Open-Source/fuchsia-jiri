@@ -60,7 +60,11 @@ func (d WorkspaceDestination) Stamp(wsRoot string) CacheStamp {
 
 // IsUpToDate checks whether the workspace directory exists on disk, all required
 // instances exist in cache, and the verification stamp matches the expected instances.
+// Destinations with zero instances are never considered up-to-date.
 func (d WorkspaceDestination) IsUpToDate(wsRoot string, cache *PackageCache) bool {
+	if len(d.Instances) == 0 {
+		return false
+	}
 	destDir := d.AbsDir(wsRoot)
 	fi, err := os.Lstat(destDir)
 	if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
@@ -87,6 +91,10 @@ func (d WorkspaceDestination) Link(wsRoot string, cache *PackageCache) error {
 	// Leave standalone installations untouched if cache is disabled for this checkout
 	if !cache.jirix.PackageCacheEnabled && !cache.jirix.IsWorktree() {
 		stamp.Remove()
+		return nil
+	}
+
+	if len(d.Instances) == 0 {
 		return nil
 	}
 

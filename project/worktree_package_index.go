@@ -147,7 +147,7 @@ func (idx *WorktreePackageIndex) DestinationsFor(wsRoot string) []WorkspaceDesti
 func collectWorkspaceDestinations(jirix *jiri.X, pkgs Packages) ([]WorkspaceDestination, error) {
 	unpinnedPkgs := make(Packages)
 	for _, pkg := range pkgs {
-		if len(pkg.Instances) == 0 {
+		if len(pkg.Instances) == 0 && !cipd.IsInstanceID(pkg.Version) {
 			unpinnedPkgs[pkg.Key()] = pkg
 		}
 	}
@@ -186,6 +186,8 @@ func collectWorkspaceDestinations(jirix *jiri.X, pkgs Packages) ([]WorkspaceDest
 		var cacheInstances []PackageCacheInstance
 		for _, pkg := range groupPkgs {
 			if len(pkg.Instances) > 0 {
+				// Case 1: Package has resolved instances recorded in jiri.lock (e.g. pinned by
+				// jiri edit / lockfile). Find the instance that matches the host platform.
 				candPath, err := cipd.ResolvePlatforms(pkg.Name, []cipd.Platform{cipd.CurrentPlatform})
 				if err != nil {
 					return nil, err
@@ -217,7 +219,25 @@ func collectWorkspaceDestinations(jirix *jiri.X, pkgs Packages) ([]WorkspaceDest
 						InstanceID: pkg.Instances[0].ID,
 					})
 				}
+			} else if cipd.IsInstanceID(pkg.Version) {
+				// Case 2: Package manifest specifies a raw CIPD instance ID directly in its Version
+				// attribute (len(pkg.Instances) == 0 because it was not tracked in jiri.lock).
+				// We bypass 'cipd ensure-file-resolve' (which would omit already-resolved instance IDs)
+				// and populate the cache instance directly with Version as InstanceID.
+				expandedNames, err := cipd.ResolvePlatforms(pkg.Name, []cipd.Platform{cipd.CurrentPlatform})
+				if err != nil {
+					return nil, err
+				}
+				for _, expName := range expandedNames {
+					cacheInstances = append(cacheInstances, PackageCacheInstance{
+						Name:       expName,
+						Version:    pkg.Version,
+						InstanceID: pkg.Version,
+					})
+				}
 			} else {
+				// Case 3: Package version is a floating tag or ref that was not in jiri.lock.
+				// Look up the instance ID resolved earlier via 'cipd ensure-file-resolve'.
 				expandedNames, err := cipd.ResolvePlatforms(pkg.Name, []cipd.Platform{cipd.CurrentPlatform})
 				if err != nil {
 					return nil, err
@@ -235,6 +255,10 @@ func collectWorkspaceDestinations(jirix *jiri.X, pkgs Packages) ([]WorkspaceDest
 					}
 				}
 			}
+		}
+
+		if len(cacheInstances) == 0 {
+			continue
 		}
 
 		destinations = append(destinations, WorkspaceDestination{
