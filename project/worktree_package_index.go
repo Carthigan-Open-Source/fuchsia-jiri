@@ -182,7 +182,18 @@ func collectWorkspaceDestinations(jirix *jiri.X, pkgs Packages) ([]WorkspaceDest
 	}
 
 	destinations := make([]WorkspaceDestination, 0, len(groups))
-	for relPath, groupPkgs := range groups {
+	// Sort destination paths deterministically. Map iteration in Go is non-deterministic;
+	// lexicographical sorting guarantees that parent destination directories are always
+	// evaluated and linked before any nested child destinations (e.g. "foo" before "foo/bar"),
+	// preventing operations on parent directories from invalidating or clobbering children.
+	paths := make([]string, 0, len(groups))
+	for relPath := range groups {
+		paths = append(paths, relPath)
+	}
+	slices.Sort(paths)
+
+	for _, relPath := range paths {
+		groupPkgs := groups[relPath]
 		var cacheInstances []PackageCacheInstance
 		for _, pkg := range groupPkgs {
 			if len(pkg.Instances) > 0 {

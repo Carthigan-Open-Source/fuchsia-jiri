@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/jiritest/xtest"
 )
 
 func TestGroupProjectsByDepth(t *testing.T) {
@@ -189,5 +190,65 @@ func TestRunProjectsParallelWithDepth(t *testing.T) {
 	}
 	if p2Index > p1Index || p2Index > p3Index {
 		t.Errorf("Expected p2 to be processed before p1/p3 (reverse). Order: %v", processed)
+	}
+}
+
+// TestCollectWorkspaceDestinations_SortedPaths verifies that collectWorkspaceDestinations
+// returns workspace destinations in deterministic lexicographically sorted order so parent
+// directories always precede nested child directories.
+func TestCollectWorkspaceDestinations_SortedPaths(t *testing.T) {
+	t.Parallel()
+	jirix := xtest.NewX(t)
+
+	pkg1 := Package{
+		Name:      "pkg1",
+		Path:      "prebuilt/foo/subtools",
+		Version:   "v1",
+		Instances: []PackageInstance{{Name: "pkg1", ID: "id1"}},
+	}
+	pkg2 := Package{
+		Name:      "pkg2",
+		Path:      "prebuilt/foo",
+		Version:   "v1",
+		Instances: []PackageInstance{{Name: "pkg2", ID: "id2"}},
+	}
+	pkg3 := Package{
+		Name:      "pkg3",
+		Path:      "prebuilt/bar",
+		Version:   "v1",
+		Instances: []PackageInstance{{Name: "pkg3", ID: "id3"}},
+	}
+	pkg4 := Package{
+		Name:      "pkg4",
+		Path:      "prebuilt/aaa",
+		Version:   "v1",
+		Instances: []PackageInstance{{Name: "pkg4", ID: "id4"}},
+	}
+	pkgs := Packages{
+		pkg1.Key(): pkg1,
+		pkg2.Key(): pkg2,
+		pkg3.Key(): pkg3,
+		pkg4.Key(): pkg4,
+	}
+
+	dests, err := collectWorkspaceDestinations(jirix, pkgs)
+	if err != nil {
+		t.Fatalf("collectWorkspaceDestinations failed: %v", err)
+	}
+
+	var paths []string
+	for _, d := range dests {
+		paths = append(paths, d.RelPath)
+	}
+
+	expected := []string{
+		"prebuilt/aaa",
+		"prebuilt/bar",
+		"prebuilt/foo",
+		"prebuilt/foo/subtools",
+	}
+
+	if !reflect.DeepEqual(paths, expected) {
+		t.Errorf("expected sorted destinations %v, got %v", expected, paths)
 	}
 }
