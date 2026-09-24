@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cipd"
@@ -2439,12 +2440,35 @@ func TestWritePackageFlags(t *testing.T) {
 	}
 
 	for k, v := range expected {
-		data, err := os.ReadFile(filepath.Join(jirix.Root, k))
+		flagFile := filepath.Join(jirix.Root, k)
+		data, err := os.ReadFile(flagFile)
 		if err != nil {
 			t.Errorf("read flag file %q failed due error: %v", k, err)
 		}
 		if string(data) != v {
 			t.Errorf("expecting flag %q from file %q, got %q", v, k, string(data))
+		}
+	}
+
+	// Second write with identical packages should preserve file mtimes.
+	mtimes := make(map[string]time.Time)
+	for k := range expected {
+		fi, err := os.Stat(filepath.Join(jirix.Root, k))
+		if err != nil {
+			t.Fatalf("failed to stat %s: %v", k, err)
+		}
+		mtimes[k] = fi.ModTime()
+	}
+	if err := project.WritePackageFlags(jirix, testPkgs, testPkgsWA); err != nil {
+		t.Errorf("WritePackageFlags second call failed: %v", err)
+	}
+	for k, origMtime := range mtimes {
+		fi, err := os.Stat(filepath.Join(jirix.Root, k))
+		if err != nil {
+			t.Fatalf("failed to stat %s after second call: %v", k, err)
+		}
+		if !fi.ModTime().Equal(origMtime) {
+			t.Errorf("file %s mtime changed on identical write: %v vs %v", k, origMtime, fi.ModTime())
 		}
 	}
 }
@@ -2478,6 +2502,28 @@ func TestWriteProjectFlags(t *testing.T) {
 		}
 		if string(data) != v {
 			t.Errorf("expecting flag %q from file %q, got %q", v, k, string(data))
+		}
+	}
+
+	// Second write with identical projects should preserve file mtimes.
+	mtimes := make(map[string]time.Time)
+	for k := range expected {
+		fi, err := os.Stat(filepath.Join(jirix.Root, k))
+		if err != nil {
+			t.Fatalf("failed to stat %s: %v", k, err)
+		}
+		mtimes[k] = fi.ModTime()
+	}
+	if err := project.WriteProjectFlags(jirix, testProjs); err != nil {
+		t.Errorf("WriteProjectFlags second call failed: %v", err)
+	}
+	for k, origMtime := range mtimes {
+		fi, err := os.Stat(filepath.Join(jirix.Root, k))
+		if err != nil {
+			t.Fatalf("failed to stat %s after second call: %v", k, err)
+		}
+		if !fi.ModTime().Equal(origMtime) {
+			t.Errorf("file %s mtime changed on identical write: %v vs %v", k, origMtime, fi.ModTime())
 		}
 	}
 }
@@ -3003,5 +3049,100 @@ func TestImportRemoteBranch(t *testing.T) {
 
 	if manifestProj.RemoteBranch != "feature-branch" {
 		t.Fatalf("Expected RemoteBranch to be %q, got %q", "feature-branch", manifestProj.RemoteBranch)
+	}
+}
+
+func TestSafeWriteFile_Idempotent(t *testing.T) {
+	t.Parallel()
+	jirix := xtest.NewX(t)
+	target := filepath.Join(jirix.Root, "test_file.txt")
+	content := []byte("hello world")
+
+	if err := project.SafeWriteFile(jirix, target, content); err != nil {
+		t.Fatalf("SafeWriteFile failed: %v", err)
+	}
+	fi1, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("os.Stat failed: %v", err)
+	}
+
+	// Rewriting identical bytes must not modify mtime or change inode.
+	if err := project.SafeWriteFile(jirix, target, content); err != nil {
+		t.Fatalf("SafeWriteFile second write failed: %v", err)
+	}
+	fi2, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("os.Stat second failed: %v", err)
+	}
+	if !fi1.ModTime().Equal(fi2.ModTime()) {
+		t.Errorf("expected mtime to remain unchanged, got %v vs %v", fi1.ModTime(), fi2.ModTime())
+	}
+	if !os.SameFile(fi1, fi2) {
+		t.Errorf("expected file inode to remain unchanged")
+	}
+
+	// Writing modified bytes must update file content.
+	newContent := []byte("hello world modified")
+	if err := project.SafeWriteFile(jirix, target, newContent); err != nil {
+		t.Fatalf("SafeWriteFile third write failed: %v", err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != string(newContent) {
+		t.Fatalf("expected file to have new content, got %q, err %v", string(data), err)
+	}
+}
+
+func TestWriteUpdateHistorySnapshot_Idempotent(t *testing.T) {
+	t.Parallel()
+	fake := jiritest.NewFakeJiriRoot(t)
+
+	// First write creates the initial snapshot and points latest to it.
+	if err := project.WriteUpdateHistorySnapshot(fake.X, nil, nil, nil); err != nil {
+		t.Fatalf("WriteUpdateHistorySnapshot failed: %v", err)
+	}
+
+	latestLink := fake.X.UpdateHistoryLatestLink()
+	fi1, err := os.Stat(latestLink)
+	if err != nil {
+		t.Fatalf("failed to stat latestLink: %v", err)
+	}
+
+	// Count snapshot files in UpdateHistoryDir.
+	snapshotsBefore, err := os.ReadDir(fake.X.UpdateHistoryDir())
+	if err != nil {
+		t.Fatalf("failed to read UpdateHistoryDir: %v", err)
+	}
+
+	// Second write with identical content should be a no-op:
+	// latest link timestamp must remain unchanged, no orphaned snapshot leaked,
+	// and second-latest must not be rotated.
+	if err := project.WriteUpdateHistorySnapshot(fake.X, nil, nil, nil); err != nil {
+		t.Fatalf("WriteUpdateHistorySnapshot second call failed: %v", err)
+	}
+
+	fi2, err := os.Stat(latestLink)
+	if err != nil {
+		t.Fatalf("failed to stat latestLink after second call: %v", err)
+	}
+	if !fi1.ModTime().Equal(fi2.ModTime()) {
+		t.Errorf("expected latestLink mtime to remain unchanged, got %v vs %v", fi1.ModTime(), fi2.ModTime())
+	}
+	if !os.SameFile(fi1, fi2) {
+		t.Errorf("expected latestLink inode to remain unchanged")
+	}
+
+	// Verify no orphaned snapshots were leaked.
+	snapshotsAfter, err := os.ReadDir(fake.X.UpdateHistoryDir())
+	if err != nil {
+		t.Fatalf("failed to read UpdateHistoryDir after second call: %v", err)
+	}
+	if len(snapshotsAfter) != len(snapshotsBefore) {
+		t.Errorf("expected snapshot file count to be %d, got %d (orphan leaked)", len(snapshotsBefore), len(snapshotsAfter))
+	}
+
+	// Verify second-latest was not rotated.
+	secondLatestLink := fake.X.UpdateHistorySecondLatestLink()
+	if _, err := os.Lstat(secondLatestLink); err == nil {
+		t.Errorf("secondLatestLink should not exist after second identical write")
 	}
 }

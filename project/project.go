@@ -344,8 +344,9 @@ func WriteProjectFlags(jirix *jiri.X, projects Projects) error {
 
 	var writeErrorBuf bytes.Buffer
 	for k, v := range flagMap {
-		if err := os.WriteFile(filepath.Join(jirix.Root, k), []byte(v), 0644); err != nil {
-			writeErrorBuf.WriteString(fmt.Sprintf("write package flag %q to file %q failed: %v\n", v, k, err))
+		flagPath := filepath.Join(jirix.Root, k)
+		if err := SafeWriteFile(jirix, flagPath, []byte(v)); err != nil {
+			writeErrorBuf.WriteString(fmt.Sprintf("write project flag %q to file %q failed: %v\n", v, k, err))
 		}
 	}
 	if writeErrorBuf.Len() > 0 {
@@ -1636,12 +1637,26 @@ func WriteUpdateHistorySnapshot(jirix *jiri.X, hooks Hooks, pkgs Packages, local
 
 	latestLink, secondLatestLink := jirix.UpdateHistoryLatestLink(), jirix.UpdateHistorySecondLatestLink()
 
-	// If the "latest" hardlink exists, point the "second-latest" hardlink to its value.
 	latestLinkExists, err := isFile(latestLink)
 	if err != nil {
 		return err
 	}
 	if latestLinkExists {
+		// If the existing "latest" file already has identical content, skip updating
+		// history links to avoid modifying timestamps and invalidating downstream
+		// build systems. Clean up the unneeded snapshot file before returning if it
+		// is distinct from the latest link.
+		if newBytes, err := os.ReadFile(snapshotFile); err == nil {
+			if existingBytes, err := os.ReadFile(latestLink); err == nil && bytes.Equal(newBytes, existingBytes) {
+				if newFi, err := os.Stat(snapshotFile); err == nil {
+					if existingFi, err := os.Stat(latestLink); err == nil && !os.SameFile(newFi, existingFi) {
+						_ = os.Remove(snapshotFile)
+					}
+				}
+				return nil
+			}
+		}
+
 		if err := os.RemoveAll(secondLatestLink); err != nil {
 			return fmtError(err)
 		}

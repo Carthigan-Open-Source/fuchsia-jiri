@@ -1019,7 +1019,8 @@ func WritePackageFlags(jirix *jiri.X, pkgs, pkgsWA Packages) error {
 
 	var writeErrorBuf bytes.Buffer
 	for k, v := range flagMap {
-		if err := os.WriteFile(filepath.Join(jirix.Root, k), []byte(v), 0644); err != nil {
+		flagPath := filepath.Join(jirix.Root, k)
+		if err := SafeWriteFile(jirix, flagPath, []byte(v)); err != nil {
 			writeErrorBuf.WriteString(fmt.Sprintf("write package flag %q to file %q failed due to error: %v\n", v, k, err))
 		}
 	}
@@ -1044,7 +1045,8 @@ func writePackageJSON(jirix *jiri.X, access bool) error {
 		// Skip json file creation if PrebuiltJSON is not set.
 		return nil
 	}
-	return os.WriteFile(filepath.Join(jirix.RootMetaDir(), jirix.PrebuiltJSON), jsonData, 0644)
+	targetPath := filepath.Join(jirix.RootMetaDir(), jirix.PrebuiltJSON)
+	return SafeWriteFile(jirix, targetPath, jsonData)
 }
 
 func generateEnsureFile(jirix *jiri.X, pkgs Packages, ignoreCryptoCheck bool, versionFilePath string) (string, error) {

@@ -5,6 +5,7 @@
 package project
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -48,6 +49,13 @@ func errFromChannel(c <-chan error) error {
 }
 
 func SafeWriteFile(jirix *jiri.X, filename string, data []byte) error {
+	// If the file already exists with identical contents, skip rewriting it.
+	// This preserves existing inode and modification timestamps (mtime),
+	// preventing downstream build systems (e.g. Ninja or Bazel) from treating
+	// the file as dirty.
+	if existing, err := os.ReadFile(filename); err == nil && bytes.Equal(existing, data) {
+		return nil
+	}
 	tmp := filename + ".tmp"
 	if err := os.MkdirAll(filepath.Dir(filename), 0755); err != nil {
 		return fmtError(err)
