@@ -1495,6 +1495,61 @@ func TestCacheStamp_PreservesDirectoryMtime(t *testing.T) {
 	}
 }
 
+// TestCacheStamp_MatchesDestination_OrderIndependent verifies that MatchesDestination
+// returns true for multi-package destinations even if the instance slice order differs
+// between the on-disk stamp and the memory destination.
+func TestCacheStamp_MatchesDestination_OrderIndependent(t *testing.T) {
+	dir := t.TempDir()
+	stamp := project.NewCacheStamp(dir)
+
+	dest1 := project.WorkspaceDestination{
+		RelPath: "prebuilt/multi",
+		Instances: []project.PackageCacheInstance{
+			{Name: "pkgA", Version: "v1", InstanceID: "iidA"},
+			{Name: "pkgB", Version: "v2", InstanceID: "iidB"},
+		},
+	}
+	if err := stamp.Write(dest1); err != nil {
+		t.Fatal(err)
+	}
+
+	// dest2 has reversed instances order: [pkgB, pkgA]
+	dest2 := project.WorkspaceDestination{
+		RelPath: "prebuilt/multi",
+		Instances: []project.PackageCacheInstance{
+			{Name: "pkgB", Version: "v2", InstanceID: "iidB"},
+			{Name: "pkgA", Version: "v1", InstanceID: "iidA"},
+		},
+	}
+	if !stamp.MatchesDestination(dest2) {
+		t.Errorf("MatchesDestination failed for reversed instance ordering")
+	}
+
+	// destDisjoint has same length but different instance: [pkgA, pkgC]
+	destDisjoint := project.WorkspaceDestination{
+		RelPath: "prebuilt/multi",
+		Instances: []project.PackageCacheInstance{
+			{Name: "pkgA", Version: "v1", InstanceID: "iidA"},
+			{Name: "pkgC", Version: "v3", InstanceID: "iidC"},
+		},
+	}
+	if stamp.MatchesDestination(destDisjoint) {
+		t.Errorf("MatchesDestination should return false for disjoint instance ID")
+	}
+
+	// destDuplicate has same length but duplicate instances: [pkgA, pkgA]
+	destDuplicate := project.WorkspaceDestination{
+		RelPath: "prebuilt/multi",
+		Instances: []project.PackageCacheInstance{
+			{Name: "pkgA", Version: "v1", InstanceID: "iidA"},
+			{Name: "pkgA", Version: "v1", InstanceID: "iidA"},
+		},
+	}
+	if stamp.MatchesDestination(destDuplicate) {
+		t.Errorf("MatchesDestination should return false for duplicate instance IDs")
+	}
+}
+
 // TestMigratePackageCacheToStandalone_EmptyStampQueuesFetch verifies that migrating from
 // package-cache=true to standalone mode does not treat an empty/corrupted .jiri_cache_hash
 // stamp (with 0 instances) as up-to-date, and instead removes the stamp and queues the

@@ -114,10 +114,20 @@ func (s CacheStamp) MatchesDestination(dest WorkspaceDestination) bool {
 		if data.TargetPath != "" && filepath.Clean(data.TargetPath) != filepath.Clean(dest.RelPath) {
 			return false
 		}
-		for i, inst := range dest.Instances {
-			if data.Instances[i].InstanceID != inst.InstanceID {
+		// Multi-package destinations may collect instances in varying order depending on
+		// manifest parsing or inclusion order. Use multiset counting instead of strict
+		// positional index matching to prevent false-negative mismatches when the exact
+		// same instances are present in different order, while correctly rejecting duplicate
+		// instance ID mismatches.
+		instCounts := make(map[string]int, len(data.Instances))
+		for _, inst := range data.Instances {
+			instCounts[inst.InstanceID]++
+		}
+		for _, inst := range dest.Instances {
+			if instCounts[inst.InstanceID] <= 0 {
 				return false
 			}
+			instCounts[inst.InstanceID]--
 		}
 		return true
 	}
