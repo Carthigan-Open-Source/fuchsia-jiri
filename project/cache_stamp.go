@@ -58,7 +58,15 @@ func (s CacheStamp) Exists() bool {
 
 // Remove deletes the stamp file (detachment). Returns true if it existed and was removed.
 func (s CacheStamp) Remove() bool {
-	return os.Remove(s.Path()) == nil
+	// Capturing and restoring the directory's modification time (mtime) prevents
+	// build systems (such as GN and Ninja) from invalidating actions that take
+	// the prebuilt directory itself as an input (e.g. prebuilt_python_dir).
+	dirFi, err := os.Stat(s.dir)
+	removed := os.Remove(s.Path()) == nil
+	if removed && err == nil {
+		_ = os.Chtimes(s.dir, dirFi.ModTime(), dirFi.ModTime())
+	}
+	return removed
 }
 
 // ReadData reads and parses the stamp file, supporting both the structured JSON format
@@ -120,6 +128,9 @@ func (s CacheStamp) MatchesDestination(dest WorkspaceDestination) bool {
 
 // Write writes the destination metadata atomically to disk using the structured JSON format.
 func (s CacheStamp) Write(dest WorkspaceDestination) error {
+	// Capturing and restoring the directory's modification time (mtime) prevents
+	// build systems from detecting directory timestamp changes when stamps are written.
+	dirFi, statErr := os.Stat(s.dir)
 	data := CacheStampData{
 		FormatVersion: 1,
 		TargetPath:    dest.RelPath,
@@ -138,6 +149,9 @@ func (s CacheStamp) Write(dest WorkspaceDestination) error {
 	if err := os.Rename(tmpFile, s.Path()); err != nil {
 		os.Remove(tmpFile)
 		return err
+	}
+	if statErr == nil {
+		_ = os.Chtimes(s.dir, dirFi.ModTime(), dirFi.ModTime())
 	}
 	return nil
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cipd"
@@ -1448,6 +1449,49 @@ func TestCacheStamp_EmptyInstancesDoesNotMatch(t *testing.T) {
 	}
 	if stamp.MatchesDestination(nonEmptyDest) {
 		t.Fatal("MatchesDestination should return false when disk stamp has 0 instances and dest has 1 instance")
+	}
+}
+
+// TestCacheStamp_PreservesDirectoryMtime verifies that writing and removing a cache
+// stamp preserves the destination directory's modification time (mtime), preventing
+// downstream build systems from detecting false-positive directory invalidations.
+func TestCacheStamp_PreservesDirectoryMtime(t *testing.T) {
+	dir := t.TempDir()
+	origTime := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(dir, origTime, origTime); err != nil {
+		t.Fatal(err)
+	}
+
+	stamp := project.NewCacheStamp(dir)
+	dest := project.WorkspaceDestination{
+		RelPath: "prebuilt/foo",
+		Instances: []project.PackageCacheInstance{
+			{Name: "pkg", Version: "v1", InstanceID: "iid1"},
+		},
+	}
+
+	// Verify Write preserves directory mtime
+	if err := stamp.Write(dest); err != nil {
+		t.Fatalf("stamp.Write failed: %v", err)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.ModTime().Equal(origTime) {
+		t.Errorf("stamp.Write modified directory mtime: expected %v, got %v", origTime, fi.ModTime())
+	}
+
+	// Verify Remove preserves directory mtime
+	if !stamp.Remove() {
+		t.Fatalf("stamp.Remove returned false")
+	}
+	fi, err = os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.ModTime().Equal(origTime) {
+		t.Errorf("stamp.Remove modified directory mtime: expected %v, got %v", origTime, fi.ModTime())
 	}
 }
 
