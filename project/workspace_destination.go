@@ -7,6 +7,7 @@ package project
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -80,10 +81,12 @@ func (d WorkspaceDestination) IsUpToDate(wsRoot string, cache *PackageCache) boo
 
 // Link projects the cached package instances into the workspace destination directory.
 //
-// It first checks whether the directory is already up-to-date. If not, it replaces
-// the destination directory with a hardlink forest created from each package instance.
-// Overwriting files in manifest order preserves CIPD package overlay semantics.
-// Finally, an atomic JSON verification stamp (.jiri_cache_hash) is recorded.
+// It first checks whether the directory is already up-to-date or matches in-place.
+// If the destination directory is already an exact match for target instances, it attaches
+// in-place by writing the verification stamp without modifying the directory.
+// Otherwise, it replaces the destination directory with a hardlink forest created from
+// each package instance. Overwriting files in manifest order preserves CIPD package overlay
+// semantics. Finally, an atomic JSON verification stamp (.jiri_cache_hash) is recorded.
 func (d WorkspaceDestination) Link(wsRoot string, cache *PackageCache) error {
 	destDir := d.AbsDir(wsRoot)
 	stamp := d.Stamp(wsRoot)
@@ -103,10 +106,9 @@ func (d WorkspaceDestination) Link(wsRoot string, cache *PackageCache) error {
 		return nil
 	}
 
-	// Validate destination relative path before wiping the directory.
-	// Because destDir is removed unconditionally when not up-to-date, ensure that
-	// d.RelPath does not attempt path traversal or resolve to the workspace root itself,
-	// preventing accidental deletion of the entire repository or escaping wsRoot.
+	// Validate destination relative path before inspecting or modifying the directory.
+	// Ensure that d.RelPath does not attempt path traversal or resolve to the workspace
+	// root itself, preventing accidental deletion of the entire repository or escaping wsRoot.
 	relClean := filepath.Clean(d.RelPath)
 	if relClean == "" || relClean == "." || filepath.IsAbs(d.RelPath) || strings.HasPrefix(relClean, ".."+string(filepath.Separator)) || relClean == ".." {
 		return fmt.Errorf("invalid destination relative path: %q", d.RelPath)
@@ -116,6 +118,14 @@ func (d WorkspaceDestination) Link(wsRoot string, cache *PackageCache) error {
 	relToWs, err := filepath.Rel(cleanWsRoot, cleanDestDir)
 	if err != nil || relToWs == "." || relToWs == ".." || strings.HasPrefix(relToWs, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("destination directory %q is outside workspace root %q", destDir, wsRoot)
+	}
+
+	// If the existing destination directory is already an exact match for the target
+	// instances, attach it in-place by writing the verification stamp without removing
+	// the directory. This preserves filesystem timestamps and inodes, preventing build
+	// tools (like Ninja or Bazel) from triggering redundant rebuilds.
+	if d.canAttachInPlace(wsRoot, cache) {
+		return stamp.Write(d)
 	}
 
 	if err := os.RemoveAll(destDir); err != nil {
@@ -154,4 +164,109 @@ func (d WorkspaceDestination) Link(wsRoot string, cache *PackageCache) error {
 
 	// Record atomic completion stamp
 	return stamp.Write(d)
+}
+
+var errMismatch = errors.New("destination does not match instance")
+
+// canAttachInPlace checks whether the existing destination directory already contains
+// an exact match of all target instances without any missing or extraneous files.
+// Multi-instance destinations with overlapping or overwritten files are conservatively
+// treated as non-matching and fall back to full directory reconstruction.
+func (d WorkspaceDestination) canAttachInPlace(wsRoot string, cache *PackageCache) bool {
+	destDir := d.AbsDir(wsRoot)
+	fi, err := os.Lstat(destDir)
+	if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	for _, inst := range d.Instances {
+		if !cache.InstanceExists(inst) {
+			return false
+		}
+	}
+
+	// Count expected regular files and symlinks across all target instances.
+	expectedCount := 0
+	for _, inst := range d.Instances {
+		instDir := cache.InstanceDir(inst)
+		err := filepath.WalkDir(instDir, func(path string, dEntry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if dEntry.IsDir() {
+				return nil
+			}
+			if dEntry.Name() != CacheStampFileName {
+				expectedCount++
+			}
+			return nil
+		})
+		if err != nil {
+			return false
+		}
+	}
+
+	// Count actual regular files and symlinks in destDir (excluding the cache stamp file).
+	actualCount := 0
+	err = filepath.WalkDir(destDir, func(path string, dEntry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if dEntry.IsDir() {
+			return nil
+		}
+		if dEntry.Name() != CacheStampFileName {
+			actualCount++
+		}
+		return nil
+	})
+	if err != nil || actualCount != expectedCount {
+		return false
+	}
+
+	// Verify that every entry in each instance matches the corresponding entry in destDir.
+	// Regular files must share the same hardlink inode, and symlinks must match targets.
+	for _, inst := range d.Instances {
+		instDir := cache.InstanceDir(inst)
+		err := filepath.WalkDir(instDir, func(path string, dEntry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if dEntry.IsDir() {
+				return nil
+			}
+			if dEntry.Name() == CacheStampFileName {
+				return nil
+			}
+			rel, err := filepath.Rel(instDir, path)
+			if err != nil {
+				return errMismatch
+			}
+			destFile := filepath.Join(destDir, rel)
+			fiDest, err := os.Lstat(destFile)
+			if err != nil {
+				return errMismatch
+			}
+			if dEntry.Type()&os.ModeSymlink != 0 {
+				if fiDest.Mode()&os.ModeSymlink == 0 {
+					return errMismatch
+				}
+				targetDest, err1 := os.Readlink(destFile)
+				targetInst, err2 := os.Readlink(path)
+				if err1 != nil || err2 != nil || targetDest != targetInst {
+					return errMismatch
+				}
+				return nil
+			}
+			fiInst, err := dEntry.Info()
+			if err != nil || !os.SameFile(fiDest, fiInst) {
+				return errMismatch
+			}
+			return nil
+		})
+		if err != nil {
+			return false
+		}
+	}
+
+	return true
 }

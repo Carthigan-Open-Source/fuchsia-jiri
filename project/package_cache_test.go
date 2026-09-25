@@ -1550,6 +1550,364 @@ func TestCacheStamp_MatchesDestination_OrderIndependent(t *testing.T) {
 	}
 }
 
+// TestWorkspaceDestination_AttachInPlace verifies that when a destination directory
+// already contains the exact files matching target cache instances but lacks an
+// up-to-date stamp, WorkspaceDestination.Link attaches the directory in-place by writing
+// the verification stamp without wiping the directory, preserving existing inodes and timestamps.
+func TestWorkspaceDestination_AttachInPlace(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+	fake := jiritest.NewFakeJiriRoot(t)
+	fake.X.PackageCacheEnabled = true
+	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+
+	inst := project.PackageCacheInstance{
+		Name:       "test/pkg",
+		Version:    "v1",
+		InstanceID: "iid1234567890123456789012345678901234567890",
+	}
+	instDir := cache.InstanceDir(inst)
+	if err := os.MkdirAll(instDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(instDir, "binary"), []byte("bin-content"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := project.WorkspaceDestination{
+		RelPath:   "prebuilt/test/pkg",
+		Instances: []project.PackageCacheInstance{inst},
+	}
+
+	// First link creates the directory and hardlinks
+	if err := dest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("first dest.Link failed: %v", err)
+	}
+
+	destDir := dest.AbsDir(fake.X.Root)
+	dirFi1, err := os.Stat(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileFi1, err := os.Stat(filepath.Join(destDir, "binary"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Remove the cache stamp so IsUpToDate returns false
+	stamp := project.NewCacheStamp(destDir)
+	if !stamp.Remove() {
+		t.Fatal("failed to remove stamp")
+	}
+	if dest.IsUpToDate(fake.X.Root, cache) {
+		t.Fatal("expected IsUpToDate to be false after removing stamp")
+	}
+
+	// Second link should attach in-place without removing the directory
+	if err := dest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("second dest.Link failed: %v", err)
+	}
+
+	dirFi2, err := os.Stat(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileFi2, err := os.Stat(filepath.Join(destDir, "binary"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !os.SameFile(dirFi1, dirFi2) {
+		t.Errorf("destination directory inode changed: expected in-place attachment")
+	}
+	if !dirFi1.ModTime().Equal(dirFi2.ModTime()) {
+		t.Errorf("destination directory mtime changed on in-place attachment: %v vs %v", dirFi1.ModTime(), dirFi2.ModTime())
+	}
+	if !os.SameFile(fileFi1, fileFi2) {
+		t.Errorf("binary file inode changed: expected hardlink to be preserved")
+	}
+	if !stamp.Exists() {
+		t.Errorf("expected stamp to exist after in-place attachment")
+	}
+}
+
+// TestWorkspaceDestination_AttachInPlace_MismatchWipesAndRelinks verifies that when a destination
+// directory contains an extraneous or modified file, canAttachInPlace rejects in-place attachment
+// and Link wipes the directory to restore a pristine hardlink tree.
+func TestWorkspaceDestination_AttachInPlace_MismatchWipesAndRelinks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+	fake := jiritest.NewFakeJiriRoot(t)
+	fake.X.PackageCacheEnabled = true
+	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+
+	inst := project.PackageCacheInstance{
+		Name:       "test/pkg",
+		Version:    "v1",
+		InstanceID: "iid1234567890123456789012345678901234567890",
+	}
+	instDir := cache.InstanceDir(inst)
+	if err := os.MkdirAll(instDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(instDir, "binary"), []byte("bin-content"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := project.WorkspaceDestination{
+		RelPath:   "prebuilt/test/pkg",
+		Instances: []project.PackageCacheInstance{inst},
+	}
+
+	if err := dest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("first dest.Link failed: %v", err)
+	}
+
+	destDir := dest.AbsDir(fake.X.Root)
+	extraneousFile := filepath.Join(destDir, "extraneous.txt")
+	if err := os.WriteFile(extraneousFile, []byte("extra"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Remove cache stamp so Link evaluates canAttachInPlace
+	stamp := project.NewCacheStamp(destDir)
+	if !stamp.Remove() {
+		t.Fatal("failed to remove stamp")
+	}
+
+	// Because of extraneousFile, canAttachInPlace must fail, wiping destDir and removing extraneousFile
+	if err := dest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("second dest.Link failed: %v", err)
+	}
+
+	if _, err := os.Stat(extraneousFile); !os.IsNotExist(err) {
+		t.Errorf("expected extraneous file to be wiped on mismatch, but it still exists")
+	}
+	if !stamp.Exists() {
+		t.Errorf("expected stamp to be recreated after wipe and relink")
+	}
+}
+
+// TestWorkspaceDestination_AttachInPlace_Symlinks verifies in-place attachment and fallback behavior
+// with symlinks. Internal relative symlinks preserve matching targets and attach in-place,
+// whereas symlinks pointing outside the package are rewritten by fixSymlinksAfterRestoration and
+// fall back to full reconstruction on subsequent link passes without a valid stamp.
+func TestWorkspaceDestination_AttachInPlace_Symlinks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+
+	t.Run("InternalRelativeSymlinkAttachesInPlace", func(t *testing.T) {
+		fake := jiritest.NewFakeJiriRoot(t)
+		fake.X.PackageCacheEnabled = true
+		cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+
+		inst := project.PackageCacheInstance{
+			Name:       "test/symlinks-internal",
+			Version:    "v1",
+			InstanceID: "iid-symlink-internal-0123456789abcdef012345",
+		}
+		instDir := cache.InstanceDir(inst)
+		if err := os.MkdirAll(filepath.Join(instDir, "bin"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(instDir, "bin", "tool"), []byte("tool-bin"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		// Internal relative symlink: bin/tool-alias -> tool
+		if err := os.Symlink("tool", filepath.Join(instDir, "bin", "tool-alias")); err != nil {
+			t.Fatal(err)
+		}
+
+		dest := project.WorkspaceDestination{
+			RelPath:   "prebuilt/test/symlinks-internal",
+			Instances: []project.PackageCacheInstance{inst},
+		}
+
+		if err := dest.Link(fake.X.Root, cache); err != nil {
+			t.Fatalf("first dest.Link failed: %v", err)
+		}
+
+		destDir := dest.AbsDir(fake.X.Root)
+		dirFi1, err := os.Stat(destDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		stamp := project.NewCacheStamp(destDir)
+		if !stamp.Remove() {
+			t.Fatal("failed to remove stamp")
+		}
+
+		if err := dest.Link(fake.X.Root, cache); err != nil {
+			t.Fatalf("second dest.Link failed: %v", err)
+		}
+
+		dirFi2, err := os.Stat(destDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(dirFi1, dirFi2) {
+			t.Errorf("destination directory inode changed: expected in-place attachment for internal relative symlink")
+		}
+		if !dirFi1.ModTime().Equal(dirFi2.ModTime()) {
+			t.Errorf("destination directory mtime changed on in-place attachment: %v vs %v", dirFi1.ModTime(), dirFi2.ModTime())
+		}
+		if !stamp.Exists() {
+			t.Errorf("expected stamp to exist after in-place attachment")
+		}
+	})
+
+	t.Run("ExternalRelativeSymlinkFallsBack", func(t *testing.T) {
+		fake := jiritest.NewFakeJiriRoot(t)
+		fake.X.PackageCacheEnabled = true
+		cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+
+		inst := project.PackageCacheInstance{
+			Name:       "test/symlinks-external",
+			Version:    "v1",
+			InstanceID: "iid-symlink-external-0123456789abcdef012345",
+		}
+		instDir := cache.InstanceDir(inst)
+		if err := os.MkdirAll(filepath.Join(instDir, "sub"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		// Relative symlink pointing outside package: sub/outside -> ../../other-dir
+		if err := os.Symlink(filepath.Join("..", "..", "other-dir"), filepath.Join(instDir, "sub", "outside")); err != nil {
+			t.Fatal(err)
+		}
+
+		dest := project.WorkspaceDestination{
+			RelPath:   "prebuilt/test/symlinks-external",
+			Instances: []project.PackageCacheInstance{inst},
+		}
+
+		if err := dest.Link(fake.X.Root, cache); err != nil {
+			t.Fatalf("first dest.Link failed: %v", err)
+		}
+
+		destDir := dest.AbsDir(fake.X.Root)
+		dirF, err := os.Open(destDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dirF.Close()
+		dirFi1, err := dirF.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		stamp := project.NewCacheStamp(destDir)
+		if !stamp.Remove() {
+			t.Fatal("failed to remove stamp")
+		}
+
+		// Because fixSymlinksAfterRestoration rewrote the symlink in destDir to resolve relative to destDir,
+		// targetDest differs from targetInst in instDir. canAttachInPlace must return false,
+		// falling back to wiping and reconstructing destDir.
+		if err := dest.Link(fake.X.Root, cache); err != nil {
+			t.Fatalf("second dest.Link failed: %v", err)
+		}
+
+		dirFi2, err := os.Stat(destDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if os.SameFile(dirFi1, dirFi2) {
+			t.Errorf("expected destination directory to be wiped and relinked (different inode), but got same file")
+		}
+		if !stamp.Exists() {
+			t.Errorf("expected stamp to be recreated after fallback relink")
+		}
+	})
+}
+
+// TestWorkspaceDestination_AttachInPlace_MultiInstanceOverlap verifies that when multiple instances
+// share a destination and contain overlapping files, canAttachInPlace conservatively rejects in-place
+// attachment (due to file count mismatches or overwritten instances) and safely falls back to
+// full directory reconstruction.
+func TestWorkspaceDestination_AttachInPlace_MultiInstanceOverlap(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+
+	fake := jiritest.NewFakeJiriRoot(t)
+	fake.X.PackageCacheEnabled = true
+	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+
+	inst1 := project.PackageCacheInstance{
+		Name:       "test/multi-base",
+		Version:    "v1",
+		InstanceID: "iid-multi-base-0123456789abcdef012345678901",
+	}
+	instDir1 := cache.InstanceDir(inst1)
+	if err := os.MkdirAll(instDir1, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(instDir1, "shared.txt"), []byte("base-content"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	inst2 := project.PackageCacheInstance{
+		Name:       "test/multi-overlay",
+		Version:    "v1",
+		InstanceID: "iid-multi-overlay-0123456789abcdef012345678",
+	}
+	instDir2 := cache.InstanceDir(inst2)
+	if err := os.MkdirAll(instDir2, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Overwrites shared.txt from inst1
+	if err := os.WriteFile(filepath.Join(instDir2, "shared.txt"), []byte("overlay-content"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := project.WorkspaceDestination{
+		RelPath:   "prebuilt/test/multi-overlap",
+		Instances: []project.PackageCacheInstance{inst1, inst2},
+	}
+
+	// First link creates the directory, layering inst2 over inst1
+	if err := dest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("first dest.Link failed: %v", err)
+	}
+
+	destDir := dest.AbsDir(fake.X.Root)
+	dirF, err := os.Open(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dirF.Close()
+	dirFi1, err := dirF.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stamp := project.NewCacheStamp(destDir)
+	if !stamp.Remove() {
+		t.Fatal("failed to remove stamp")
+	}
+
+	// Because inst1 and inst2 both contain shared.txt, expectedCount (2) exceeds actualCount (1).
+	// canAttachInPlace must return false and fall back to reconstructing destDir.
+	if err := dest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("second dest.Link failed: %v", err)
+	}
+
+	dirFi2, err := os.Stat(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(dirFi1, dirFi2) {
+		t.Errorf("expected destination directory to be wiped and relinked (different inode), but got same file")
+	}
+	if !stamp.Exists() {
+		t.Errorf("expected stamp to be recreated after fallback relink")
+	}
+}
+
 // TestMigratePackageCacheToStandalone_EmptyStampQueuesFetch verifies that migrating from
 // package-cache=true to standalone mode does not treat an empty/corrupted .jiri_cache_hash
 // stamp (with 0 instances) as up-to-date, and instead removes the stamp and queues the
