@@ -170,8 +170,8 @@ var errMismatch = errors.New("destination does not match instance")
 
 // canAttachInPlace checks whether the existing destination directory already contains
 // an exact match of all target instances without any missing or extraneous files.
-// Multi-instance destinations with overlapping or overwritten files are conservatively
-// treated as non-matching and fall back to full directory reconstruction.
+// For multi-instance destinations where later instances overwrite files from earlier
+// instances, instances are evaluated in reverse order to match the final layered tree.
 func (d WorkspaceDestination) canAttachInPlace(wsRoot string, cache *PackageCache) bool {
 	destDir := d.AbsDir(wsRoot)
 	fi, err := os.Lstat(destDir)
@@ -184,63 +184,40 @@ func (d WorkspaceDestination) canAttachInPlace(wsRoot string, cache *PackageCach
 		}
 	}
 
-	// Count expected regular files and symlinks across all target instances.
+	// Maps of relative file paths and directories present in target instances.
+	instFiles := make(map[string]bool)
+	instDirs := make(map[string]bool)
 	expectedCount := 0
-	for _, inst := range d.Instances {
+
+	// Verify all entries in target instances and index them.
+	// Since later instances overwrite earlier instances during Link, we iterate in
+	// reverse order. If a relative path is present in multiple instances, destDir
+	// will match the last instance that wrote it.
+	for i := len(d.Instances) - 1; i >= 0; i-- {
+		inst := d.Instances[i]
 		instDir := cache.InstanceDir(inst)
 		err := filepath.WalkDir(instDir, func(path string, dEntry os.DirEntry, err error) error {
 			if err != nil {
 				return err
-			}
-			if dEntry.IsDir() {
-				return nil
-			}
-			if dEntry.Name() != CacheStampFileName {
-				expectedCount++
-			}
-			return nil
-		})
-		if err != nil {
-			return false
-		}
-	}
-
-	// Count actual regular files and symlinks in destDir (excluding the cache stamp file).
-	actualCount := 0
-	err = filepath.WalkDir(destDir, func(path string, dEntry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if dEntry.IsDir() {
-			return nil
-		}
-		if dEntry.Name() != CacheStampFileName {
-			actualCount++
-		}
-		return nil
-	})
-	if err != nil || actualCount != expectedCount {
-		return false
-	}
-
-	// Verify that every entry in each instance matches the corresponding entry in destDir.
-	// Regular files must share the same hardlink inode, and symlinks must match targets.
-	for _, inst := range d.Instances {
-		instDir := cache.InstanceDir(inst)
-		err := filepath.WalkDir(instDir, func(path string, dEntry os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if dEntry.IsDir() {
-				return nil
-			}
-			if dEntry.Name() == CacheStampFileName {
-				return nil
 			}
 			rel, err := filepath.Rel(instDir, path)
 			if err != nil {
 				return errMismatch
 			}
+			if dEntry.IsDir() {
+				instDirs[rel] = true
+				return nil
+			}
+			if dEntry.Name() == CacheStampFileName {
+				return nil
+			}
+			if instFiles[rel] {
+				// Already verified against a later instance that overwrote this path.
+				return nil
+			}
+			instFiles[rel] = true
+			expectedCount++
+
 			destFile := filepath.Join(destDir, rel)
 			fiDest, err := os.Lstat(destFile)
 			if err != nil {
@@ -258,7 +235,16 @@ func (d WorkspaceDestination) canAttachInPlace(wsRoot string, cache *PackageCach
 				return nil
 			}
 			fiInst, err := dEntry.Info()
-			if err != nil || !os.SameFile(fiDest, fiInst) {
+			if err != nil {
+				return errMismatch
+			}
+			if !os.SameFile(fiDest, fiInst) {
+				// Python runtimes frequently recompile or overwrite bytecode (.pyc) files
+				// in-place during build tool execution. Tolerate .pyc inode changes if
+				// the file remains a regular file.
+				if strings.HasSuffix(dEntry.Name(), ".pyc") && fiDest.Mode().IsRegular() {
+					return nil
+				}
 				return errMismatch
 			}
 			return nil
@@ -266,6 +252,47 @@ func (d WorkspaceDestination) canAttachInPlace(wsRoot string, cache *PackageCach
 		if err != nil {
 			return false
 		}
+	}
+
+	// Count actual entries in destDir. Tolerate runtime artifacts (__pycache__, unbundled .pyc, install_base.lock).
+	actualCount := 0
+	err = filepath.WalkDir(destDir, func(path string, dEntry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if dEntry.IsDir() {
+			if path != destDir && NewCacheStamp(path).Exists() {
+				return filepath.SkipDir
+			}
+			// Skip __pycache__ unless the instance package itself tracks files inside it.
+			if dEntry.Name() == "__pycache__" {
+				rel, _ := filepath.Rel(destDir, path)
+				if !instDirs[rel] {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		}
+		if dEntry.Name() == CacheStampFileName {
+			return nil
+		}
+		rel, err := filepath.Rel(destDir, path)
+		if err != nil {
+			return err
+		}
+		// If this is an extraneous file in destDir not present in instDir:
+		if !instFiles[rel] {
+			// Tolerate runtime bytecode and known build lockfiles.
+			if strings.HasSuffix(dEntry.Name(), ".pyc") || dEntry.Name() == "install_base.lock" {
+				return nil
+			}
+			return errMismatch
+		}
+		actualCount++
+		return nil
+	})
+	if err != nil || actualCount != expectedCount {
+		return false
 	}
 
 	return true

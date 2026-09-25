@@ -1666,7 +1666,11 @@ func TestWorkspaceDestination_AttachInPlace_MismatchWipesAndRelinks(t *testing.T
 	}
 
 	destDir := dest.AbsDir(fake.X.Root)
-	extraneousFile := filepath.Join(destDir, "extraneous.txt")
+	extraSubdir := filepath.Join(destDir, "extra_subdir")
+	if err := os.MkdirAll(extraSubdir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	extraneousFile := filepath.Join(extraSubdir, "extraneous.txt")
 	if err := os.WriteFile(extraneousFile, []byte("extra"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -1682,14 +1686,16 @@ func TestWorkspaceDestination_AttachInPlace_MismatchWipesAndRelinks(t *testing.T
 		t.Fatalf("second dest.Link failed: %v", err)
 	}
 
-	if _, err := os.Stat(extraneousFile); !os.IsNotExist(err) {
-		t.Errorf("expected extraneous file to be wiped on mismatch, but it still exists")
+	if _, err := os.Stat(extraSubdir); !os.IsNotExist(err) {
+		t.Errorf("expected extraneous subdirectory to be wiped on mismatch, but it still exists")
 	}
 	if !stamp.Exists() {
 		t.Errorf("expected stamp to be recreated after wipe and relink")
 	}
 }
 
+// TestWorkspaceDestination_AttachInPlace_IgnoresRuntimeArtifacts verifies that runtime-generated
+// artifacts (__pycache__, *.pyc, *.lock) in the workspace directory do not prevent in-place attachment.
 // TestWorkspaceDestination_AttachInPlace_Symlinks verifies in-place attachment and fallback behavior
 // with symlinks. Internal relative symlinks preserve matching targets and attach in-place,
 // whereas symlinks pointing outside the package are rewritten by fixSymlinksAfterRestoration and
@@ -1890,8 +1896,9 @@ func TestWorkspaceDestination_AttachInPlace_MultiInstanceOverlap(t *testing.T) {
 		t.Fatal("failed to remove stamp")
 	}
 
-	// Because inst1 and inst2 both contain shared.txt, expectedCount (2) exceeds actualCount (1).
-	// canAttachInPlace must return false and fall back to reconstructing destDir.
+	// Because inst2 overlays inst1 with identical relative paths, evaluating instances
+	// in reverse order allows canAttachInPlace to recognize the existing tree in-place
+	// without wiping the directory.
 	if err := dest.Link(fake.X.Root, cache); err != nil {
 		t.Fatalf("second dest.Link failed: %v", err)
 	}
@@ -1900,11 +1907,179 @@ func TestWorkspaceDestination_AttachInPlace_MultiInstanceOverlap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if os.SameFile(dirFi1, dirFi2) {
-		t.Errorf("expected destination directory to be wiped and relinked (different inode), but got same file")
+	if !os.SameFile(dirFi1, dirFi2) {
+		t.Errorf("expected destination directory to be attached in-place (same inode), but got different file")
 	}
 	if !stamp.Exists() {
-		t.Errorf("expected stamp to be recreated after fallback relink")
+		t.Errorf("expected stamp to be recreated after in-place attach")
+	}
+}
+
+func TestWorkspaceDestination_AttachInPlace_IgnoresRuntimeArtifacts(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+	fake := jiritest.NewFakeJiriRoot(t)
+	fake.X.PackageCacheEnabled = true
+	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+
+	inst := project.PackageCacheInstance{
+		Name:       "test/pkg",
+		Version:    "v1",
+		InstanceID: "iid1234567890123456789012345678901234567890",
+	}
+	instDir := cache.InstanceDir(inst)
+	if err := os.MkdirAll(instDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(instDir, "script.py"), []byte("print('hello')"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := project.WorkspaceDestination{
+		RelPath:   "prebuilt/test/pkg",
+		Instances: []project.PackageCacheInstance{inst},
+	}
+
+	if err := dest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("first dest.Link failed: %v", err)
+	}
+
+	destDir := dest.AbsDir(fake.X.Root)
+
+	// Add runtime-generated artifacts
+	pycacheDir := filepath.Join(destDir, "__pycache__")
+	if err := os.MkdirAll(pycacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pycacheDir, "script.cpython-311.pyc"), []byte("pyc"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(destDir, "script.pyc"), []byte("loose-pyc"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(destDir, "install_base.lock"), []byte("lock"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Remove cache stamp
+	stamp := project.NewCacheStamp(destDir)
+	if !stamp.Remove() {
+		t.Fatal("failed to remove stamp")
+	}
+
+	// Stat destDir now that artifacts exist and stamp is removed
+	dirFi1, err := os.Stat(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-linking should attach in-place and preserve the directory
+	if err := dest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("second dest.Link failed: %v", err)
+	}
+
+	dirFi2, err := os.Stat(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(dirFi1, dirFi2) {
+		t.Errorf("expected directory inode to be preserved despite runtime artifacts")
+	}
+	if !dirFi1.ModTime().Equal(dirFi2.ModTime()) {
+		t.Errorf("expected directory mtime to remain unchanged: %v vs %v", dirFi1.ModTime(), dirFi2.ModTime())
+	}
+
+	// Verify that runtime artifacts still exist on disk after in-place attachment
+	if _, err := os.Stat(filepath.Join(destDir, "script.pyc")); err != nil {
+		t.Errorf("expected script.pyc to remain on disk: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(pycacheDir, "script.cpython-311.pyc")); err != nil {
+		t.Errorf("expected script.cpython-311.pyc to remain on disk: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(destDir, "install_base.lock")); err != nil {
+		t.Errorf("expected install_base.lock to remain on disk: %v", err)
+	}
+}
+
+// TestWorkspaceDestination_AttachInPlace_NestedDestination verifies that nested package destinations
+// (subdirectories containing their own .jiri_cache_hash stamp) are skipped when evaluating the parent.
+func TestWorkspaceDestination_AttachInPlace_NestedDestination(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+	fake := jiritest.NewFakeJiriRoot(t)
+	fake.X.PackageCacheEnabled = true
+	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+
+	parentInst := project.PackageCacheInstance{
+		Name:       "parent/pkg",
+		Version:    "v1",
+		InstanceID: "iid-parent",
+	}
+	childInst := project.PackageCacheInstance{
+		Name:       "child/pkg",
+		Version:    "v1",
+		InstanceID: "iid-child",
+	}
+	if err := os.MkdirAll(cache.InstanceDir(parentInst), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache.InstanceDir(parentInst), "tool"), []byte("parent"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cache.InstanceDir(childInst), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache.InstanceDir(childInst), "subtool"), []byte("child"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	parentDest := project.WorkspaceDestination{
+		RelPath:   "prebuilt/tools",
+		Instances: []project.PackageCacheInstance{parentInst},
+	}
+	childDest := project.WorkspaceDestination{
+		RelPath:   "prebuilt/tools/sub",
+		Instances: []project.PackageCacheInstance{childInst},
+	}
+
+	// Link parent first, then child
+	if err := parentDest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("parentDest.Link failed: %v", err)
+	}
+	if err := childDest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("childDest.Link failed: %v", err)
+	}
+
+	parentDir := parentDest.AbsDir(fake.X.Root)
+	parentFi1, err := os.Stat(parentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Remove parent stamp
+	parentStamp := project.NewCacheStamp(parentDir)
+	if !parentStamp.Remove() {
+		t.Fatal("failed to remove parent stamp")
+	}
+
+	// Re-link parent: should attach in-place and ignore child directory
+	if err := parentDest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("second parentDest.Link failed: %v", err)
+	}
+
+	parentFi2, err := os.Stat(parentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(parentFi1, parentFi2) {
+		t.Errorf("expected parent directory inode to be preserved despite nested child destination")
+	}
+	// Verify child package files still exist
+	childFile := filepath.Join(childDest.AbsDir(fake.X.Root), "subtool")
+	if _, err := os.Stat(childFile); err != nil {
+		t.Errorf("nested child file missing after parent in-place attachment: %v", err)
 	}
 }
 
