@@ -2083,6 +2083,118 @@ func TestWorkspaceDestination_AttachInPlace_NestedDestination(t *testing.T) {
 	}
 }
 
+// TestWorkspaceDestination_AttachInPlace_SymlinkCanonicalization verifies that relative symlinks
+// with syntactically different but semantically identical targets (e.g. "./target" vs "target")
+// are properly canonicalized and matched in canAttachInPlace.
+func TestWorkspaceDestination_AttachInPlace_SymlinkCanonicalization(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+	fake := jiritest.NewFakeJiriRoot(t)
+	fake.X.PackageCacheEnabled = true
+	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+
+	inst := project.PackageCacheInstance{
+		Name:       "toolchain/pkg",
+		Version:    "v1",
+		InstanceID: "iid-symlink-test",
+	}
+	instDir := cache.InstanceDir(inst)
+	binDir := filepath.Join(instDir, "bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	clangPath := filepath.Join(binDir, "clang")
+	if err := os.WriteFile(clangPath, []byte("clang-binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// In the cache instance, symlink target is "clang"
+	if err := os.Symlink("clang", filepath.Join(binDir, "clang++")); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := project.WorkspaceDestination{
+		RelPath:   "prebuilt/toolchain",
+		Instances: []project.PackageCacheInstance{inst},
+	}
+
+	if err := dest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("first dest.Link failed: %v", err)
+	}
+
+	destDir := dest.AbsDir(fake.X.Root)
+	destBinDir := filepath.Join(destDir, "bin")
+	destSymlink := filepath.Join(destBinDir, "clang++")
+
+	// Replace dest symlink with syntactically different relative target "./clang"
+	if err := os.Remove(destSymlink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("./clang", destSymlink); err != nil {
+		t.Fatal(err)
+	}
+
+	// Remove cache stamp
+	stamp := project.NewCacheStamp(destDir)
+	if !stamp.Remove() {
+		t.Fatal("failed to remove stamp")
+	}
+
+	destFi1, err := os.Stat(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-linking should canonicalize ./clang to match clang and attach in-place
+	if err := dest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("second dest.Link failed: %v", err)
+	}
+
+	destFi2, err := os.Stat(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(destFi1, destFi2) {
+		t.Errorf("expected destination directory to be preserved via symlink canonicalization")
+	}
+
+	// Verify that a truly broken/different symlink triggers a wipe and relink
+	if err := os.Remove(destSymlink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("different_target", destSymlink); err != nil {
+		t.Fatal(err)
+	}
+	if !stamp.Remove() {
+		t.Fatal("failed to remove stamp")
+	}
+	if err := dest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("third dest.Link failed: %v", err)
+	}
+	target, err := os.Readlink(destSymlink)
+	if err != nil || target != "clang" {
+		t.Errorf("expected mismatched symlink to be restored to clang, got %q, err %v", target, err)
+	}
+
+	// Verify that an absolute symlink is not erroneously matched with a relative symlink.
+	if err := os.Remove(destSymlink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/clang", destSymlink); err != nil {
+		t.Fatal(err)
+	}
+	if !stamp.Remove() {
+		t.Fatal("failed to remove stamp")
+	}
+	if err := dest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("fourth dest.Link failed: %v", err)
+	}
+	target, err = os.Readlink(destSymlink)
+	if err != nil || target != "clang" {
+		t.Errorf("expected absolute symlink to be replaced with relative symlink clang, got %q, err %v", target, err)
+	}
+}
+
 // TestMigratePackageCacheToStandalone_EmptyStampQueuesFetch verifies that migrating from
 // package-cache=true to standalone mode does not treat an empty/corrupted .jiri_cache_hash
 // stamp (with 0 instances) as up-to-date, and instead removes the stamp and queues the

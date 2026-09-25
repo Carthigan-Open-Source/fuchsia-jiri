@@ -229,8 +229,30 @@ func (d WorkspaceDestination) canAttachInPlace(wsRoot string, cache *PackageCach
 				}
 				targetDest, err1 := os.Readlink(destFile)
 				targetInst, err2 := os.Readlink(path)
-				if err1 != nil || err2 != nil || targetDest != targetInst {
+				if err1 != nil || err2 != nil {
 					return errMismatch
+				}
+				if targetDest != targetInst {
+					// If either target is absolute or root-rooted, relative resolution relative
+					// to tree roots is invalid because filepath.Join strips leading slashes.
+					isAbsDest := filepath.IsAbs(targetDest) || strings.HasPrefix(targetDest, "/") || strings.HasPrefix(targetDest, "\\")
+					isAbsInst := filepath.IsAbs(targetInst) || strings.HasPrefix(targetInst, "/") || strings.HasPrefix(targetInst, "\\")
+					if isAbsDest || isAbsInst {
+						if isAbsDest != isAbsInst || filepath.Clean(targetDest) != filepath.Clean(targetInst) {
+							return errMismatch
+						}
+						return nil
+					}
+
+					// CIPD packages often contain relative symlinks (e.g. clang++ -> clang or
+					// ../lib/foo.so). If raw link text differs syntactically (e.g. "./clang" vs "clang"),
+					// evaluate both targets relative to their respective tree roots (destDir and instDir)
+					// to verify whether they resolve to the equivalent relative location within the package.
+					relTargetDest, errDest := filepath.Rel(destDir, filepath.Join(filepath.Dir(destFile), targetDest))
+					relTargetInst, errInst := filepath.Rel(instDir, filepath.Join(filepath.Dir(path), targetInst))
+					if errDest != nil || errInst != nil || relTargetDest != relTargetInst {
+						return errMismatch
+					}
 				}
 				return nil
 			}
