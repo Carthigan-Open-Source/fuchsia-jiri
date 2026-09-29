@@ -100,11 +100,21 @@ func linkDirectoryTreeWithOverwrite(src, dst string) error {
 // fixSymlinksAfterRestoration inspects symlinks in a restored or hard-linked workspace
 // directory and rewrites any relative symlinks whose targets resolved within the source
 // package instance to point to the corresponding paths in the destination directory.
-func fixSymlinksAfterRestoration(jirix *jiri.X, destDir string, cacheDir string) error {
+func fixSymlinksAfterRestoration(jirix *jiri.X, destDir string, cache *PackageCache) error {
 	destDirClean := filepath.Clean(destDir)
-	cacheDirClean := filepath.Clean(cacheDir)
+	// All cached instances reside at <cache.Root()>/instances/<instance_id> at the same
+	// directory depth. Since cacheDirClean is only used to check whether a relative symlink
+	// stays within the package root (isTargetInPkg) or escapes into the shared .cipd
+	// directory—both of which depend only on directory depth—any placeholder instance
+	// directory under instances/ yields the same relative resolution for all symlinks in destDir.
+	cacheDirClean := filepath.Clean(cache.InstanceDir(PackageCacheInstance{InstanceID: "_"}))
+	// Track broken symlinks and defer returning errBrokenSymlink until the walk completes.
+	// Callers like WorkspaceDestination.Link ignore errBrokenSymlink to tolerate packages
+	// that intentionally contain dangling symlinks, so we must finish adjusting all remaining
+	// symlinks in destDir rather than aborting on the first broken one.
+	hasBrokenSymlink := false
 
-	return filepath.WalkDir(destDir, func(path string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(destDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -165,8 +175,15 @@ func fixSymlinksAfterRestoration(jirix *jiri.X, destDir string, cacheDir string)
 		}
 
 		if _, err := os.Stat(finalAbsoluteTarget); os.IsNotExist(err) {
-			return errBrokenSymlink
+			hasBrokenSymlink = true
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if hasBrokenSymlink {
+		return errBrokenSymlink
+	}
+	return nil
 }

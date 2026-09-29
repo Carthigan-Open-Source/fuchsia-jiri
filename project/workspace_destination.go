@@ -155,11 +155,8 @@ func (d WorkspaceDestination) Link(wsRoot string, cache *PackageCache) error {
 		}
 	}
 
-	for _, inst := range d.Instances {
-		instDir := cache.InstanceDir(inst)
-		if err := fixSymlinksAfterRestoration(cache.jirix, destDir, instDir); err != nil && err != errBrokenSymlink {
-			return err
-		}
+	if err := fixSymlinksAfterRestoration(cache.jirix, destDir, cache); err != nil && err != errBrokenSymlink {
+		return err
 	}
 
 	// Record atomic completion stamp

@@ -2248,3 +2248,124 @@ func TestMigratePackageCacheToStandalone_EmptyStampQueuesFetch(t *testing.T) {
 		t.Errorf("expected corrupted .jiri_cache_hash stamp at %s to be removed", stamp.Path())
 	}
 }
+
+// TestWorkspaceDestination_MultiInstanceCIPDSymlinks verifies that when a multi-package
+// destination (such as prebuilt/.build-id) contains CIPD-style relative symlinks pointing
+// into .jiri_root/packages/.cipd/pkgs/..., linking multiple instances does not repeatedly
+// prepend .jiri_root/packages/ and corrupt symlinks into dangling links.
+func TestWorkspaceDestination_MultiInstanceCIPDSymlinks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+
+	fake := jiritest.NewFakeJiriRoot(t)
+	fake.X.PackageCacheEnabled = true
+	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+
+	// Create underlying files in .jiri_root/packages/.cipd/pkgs/0/_current/
+	cipdCurrentDir := filepath.Join(fake.X.PackageCacheDir(), ".cipd", "pkgs", "0", "_current")
+	for rel, content := range map[string]string{
+		filepath.Join("04", "first.debug"):  "first-debug-elf",
+		filepath.Join("24", "second.debug"): "second-debug-elf",
+	} {
+		fullPath := filepath.Join(cipdCurrentDir, rel)
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(fullPath, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Instance 1: deployed by CIPD in symlink mode (../../../.cipd/pkgs/0/_current/<xx>/<file>.debug)
+	inst1 := project.PackageCacheInstance{
+		Name:       "test/debug-symbols-symlink",
+		Version:    "v1",
+		InstanceID: "iid-debug-symbols-symlink-0123456789abcdef",
+	}
+	instDir1 := cache.InstanceDir(inst1)
+	// Include an alphabetically-first broken symlink (01/broken.debug) to verify that
+	// fixSymlinksAfterRestoration does not abort WalkDir early before adjusting subsequent symlinks.
+	for _, rel := range []string{
+		filepath.Join("01", "broken.debug"),
+		filepath.Join("04", "first.debug"),
+		filepath.Join("24", "second.debug"),
+	} {
+		linkPath := filepath.Join(instDir1, rel)
+		if err := os.MkdirAll(filepath.Dir(linkPath), 0755); err != nil {
+			t.Fatal(err)
+		}
+		relTarget := filepath.Join("..", "..", "..", ".cipd", "pkgs", "0", "_current", rel)
+		if err := os.Symlink(relTarget, linkPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Instances 2 and 3: additional packages sharing prebuilt/.build-id
+	inst2 := project.PackageCacheInstance{
+		Name:       "test/debug-symbols-copy-1",
+		Version:    "v1",
+		InstanceID: "iid-debug-symbols-copy-1-0123456789abcdef0",
+	}
+	instDir2 := cache.InstanceDir(inst2)
+	if err := os.MkdirAll(filepath.Join(instDir2, "79"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(instDir2, "79", "third.debug"), []byte("third-debug-elf"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	inst3 := project.PackageCacheInstance{
+		Name:       "test/debug-symbols-copy-2",
+		Version:    "v1",
+		InstanceID: "iid-debug-symbols-copy-2-0123456789abcdef0",
+	}
+	instDir3 := cache.InstanceDir(inst3)
+	if err := os.MkdirAll(filepath.Join(instDir3, "15"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(instDir3, "15", "fourth.debug"), []byte("fourth-debug-elf"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := project.WorkspaceDestination{
+		RelPath:   filepath.Join("prebuilt", ".build-id"),
+		Instances: []project.PackageCacheInstance{inst1, inst2, inst3},
+	}
+
+	if err := dest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("dest.Link failed: %v", err)
+	}
+
+	destDir := dest.AbsDir(fake.X.Root)
+	for rel, wantContent := range map[string]string{
+		filepath.Join("04", "first.debug"):  "first-debug-elf",
+		filepath.Join("24", "second.debug"): "second-debug-elf",
+		filepath.Join("79", "third.debug"):  "third-debug-elf",
+		filepath.Join("15", "fourth.debug"): "fourth-debug-elf",
+	} {
+		p := filepath.Join(destDir, rel)
+		got, err := os.ReadFile(p)
+		if err != nil {
+			target, _ := os.Readlink(p)
+			t.Errorf("failed to read %s (symlink target=%q): %v", rel, target, err)
+			continue
+		}
+		if string(got) != wantContent {
+			t.Errorf("content mismatch for %s: got %q, want %q", rel, string(got), wantContent)
+		}
+	}
+
+	// Re-linking after the stamp is removed must also succeed.
+	stamp := project.NewCacheStamp(destDir)
+	if !stamp.Remove() {
+		t.Fatal("failed to remove stamp")
+	}
+	if err := dest.Link(fake.X.Root, cache); err != nil {
+		t.Fatalf("second dest.Link failed: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(destDir, "04", "first.debug")); err != nil || string(got) != "first-debug-elf" {
+		target, _ := os.Readlink(filepath.Join(destDir, "04", "first.debug"))
+		t.Errorf("after relink, 04/first.debug failed (target=%q): %v", target, err)
+	}
+}

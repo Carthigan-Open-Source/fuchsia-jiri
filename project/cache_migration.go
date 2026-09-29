@@ -158,9 +158,9 @@ func MigratePackageCacheToStandalone(jirix *jiri.X, activePkgs Packages, cache *
 						if err := linkDirectoryTreeWithOverwrite(instDir, wsDir); err != nil {
 							return err
 						}
-						if err := fixSymlinksAfterRestoration(jirix, wsDir, instDir); err != nil && err != errBrokenSymlink {
-							return err
-						}
+					}
+					if err := fixSymlinksAfterRestoration(jirix, wsDir, cache); err != nil && err != errBrokenSymlink {
+						return err
 					}
 					return nil
 				}()
