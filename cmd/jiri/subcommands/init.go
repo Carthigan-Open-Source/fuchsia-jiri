@@ -45,6 +45,7 @@ type initCmd struct {
 	cipdParanoid      string
 	cipdMaxThreads    int
 	packageCache      string
+	packageCachePath  string
 	excludeDirs       arrayFlag
 }
 
@@ -87,6 +88,7 @@ func (c *initCmd) SetFlags(f *flag.FlagSet) {
 	// Default (0) causes CIPD to use as many threads as there are CPUs.
 	f.IntVar(&c.cipdMaxThreads, "cipd-max-threads", 0, "Number of threads to use for unpacking CIPD packages. If zero, uses all CPUs.")
 	f.StringVar(&c.packageCache, "package-cache", "", "Enable package cache. Takes true/false.")
+	f.StringVar(&c.packageCachePath, "package-cache-path", "", "Jiri package cache directory.")
 	f.Var(&c.excludeDirs, "exclude-dirs", "Directories to skip when searching for local projects (Default: out).")
 }
 
@@ -276,6 +278,21 @@ func (c *initCmd) run(_ context.Context, args []string) error {
 			return fmt.Errorf("'package-cache' should be true or false")
 		}
 		config.PackageCacheEnabled = val
+	}
+
+	if c.packageCachePath != "" {
+		packageCachePath, err := filepath.Abs(c.packageCachePath)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(packageCachePath); os.IsNotExist(err) {
+			if err := os.MkdirAll(packageCachePath, 0755); err != nil {
+				return err
+			}
+		}
+		config.PackageCachePath = packageCachePath
+	} else {
+		config.PackageCachePath = ""
 	}
 
 	if err := config.Write(configPath); err != nil {

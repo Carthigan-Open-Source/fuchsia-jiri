@@ -48,24 +48,24 @@ const (
 
 // Config represents jiri global config
 type Config struct {
-	CachePath         string   `xml:"cache>path,omitempty"`
-	CipdParanoidMode  string   `xml:"cipd_paranoid_mode,omitempty"`
-	CipdMaxThreads    int      `xml:"cipd_max_threads,omitempty"`
-	Dissociate        bool     `xml:"cache>dissociate,omitempty"`
-	Shared            bool     `xml:"cache>shared,omitempty"`
-	RewriteSsoToHttps bool     `xml:"rewriteSsoToHttps,omitempty"`
-	SsoCookiePath     string   `xml:"SsoCookiePath,omitempty"`
-	LockfileEnabled   string   `xml:"lockfile>enabled,omitempty"`
-	LockfileName      string   `xml:"lockfile>name,omitempty"`
-	PrebuiltJSON      string   `xml:"prebuilt>JSON,omitempty"`
-	FetchingAttrs     string   `xml:"fetchingAttrs,omitempty"`
-	AnalyticsOptIn    string   `xml:"analytics>optin,omitempty"`
-	AnalyticsUserId   string   `xml:"analytics>userId,omitempty"`
+	CachePath         string `xml:"cache>path,omitempty"`
+	CipdParanoidMode  string `xml:"cipd_paranoid_mode,omitempty"`
+	CipdMaxThreads    int    `xml:"cipd_max_threads,omitempty"`
+	Dissociate        bool   `xml:"cache>dissociate,omitempty"`
+	Shared            bool   `xml:"cache>shared,omitempty"`
+	RewriteSsoToHttps bool   `xml:"rewriteSsoToHttps,omitempty"`
+	SsoCookiePath     string `xml:"SsoCookiePath,omitempty"`
+	LockfileEnabled   string `xml:"lockfile>enabled,omitempty"`
+	LockfileName      string `xml:"lockfile>name,omitempty"`
+	PrebuiltJSON      string `xml:"prebuilt>JSON,omitempty"`
+	FetchingAttrs     string `xml:"fetchingAttrs,omitempty"`
+	AnalyticsOptIn    string `xml:"analytics>optin,omitempty"`
+	AnalyticsUserId   string `xml:"analytics>userId,omitempty"`
 	// Deprecated: Partial is deprecated, use PartialFilter instead.
-	Partial           bool     `xml:"partial,omitempty"`
-	PartialFilter     string   `xml:"partialFilter,omitempty"`
-	PartialSkip       []string `xml:"partialSkip,omitempty"`
-	OffloadPackfiles  bool     `xml:"offloadPackfiles,omitempty"`
+	Partial          bool     `xml:"partial,omitempty"`
+	PartialFilter    string   `xml:"partialFilter,omitempty"`
+	PartialSkip      []string `xml:"partialSkip,omitempty"`
+	OffloadPackfiles bool     `xml:"offloadPackfiles,omitempty"`
 	// version user has opted-in to
 	AnalyticsVersion string   `xml:"analytics>version,omitempty"`
 	KeepGitHooks     bool     `xml:"keepGitHooks,omitempty"`
@@ -77,6 +77,7 @@ type Config struct {
 	// at the time this worktree was last synchronized.
 	WorktreeCurrentUpdateID string `xml:"worktree>parent_update_id,omitempty"`
 	PackageCacheEnabled     bool   `xml:"package_cache>enabled,omitempty"`
+	PackageCachePath        string `xml:"package_cache>path,omitempty"`
 
 	XMLName struct{} `xml:"config"`
 }
@@ -85,6 +86,13 @@ func (c *Config) Write(filename string) error {
 	if c.CachePath != "" {
 		var err error
 		c.CachePath, err = cleanPath(c.CachePath)
+		if err != nil {
+			return err
+		}
+	}
+	if c.PackageCachePath != "" {
+		var err error
+		c.PackageCachePath, err = cleanPath(c.PackageCachePath)
 		if err != nil {
 			return err
 		}
@@ -578,6 +586,9 @@ func setupAnalytics(x *X, env *cmdline.Env) {
 
 // PackageCacheDir returns the path to the unified package cache directory.
 func (x *X) PackageCacheDir() string {
+	if x.config != nil && x.config.PackageCachePath != "" {
+		return x.config.PackageCachePath
+	}
 	if x.IsWorktree() {
 		return filepath.Join(x.WorktreeParentRoot, RootMetaDir, "packages")
 	}
