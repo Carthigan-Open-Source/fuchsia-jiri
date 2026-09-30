@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package jiri
+package selfupdate
 
 import (
 	"archive/zip"
@@ -20,6 +20,7 @@ import (
 	"strings"
 	"syscall"
 
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/osutil"
 	"go.fuchsia.dev/jiri/version"
 )
@@ -86,7 +87,7 @@ func unarchiveJiri(b []byte) ([]byte, error) {
 	return nil, fmt.Errorf("Cannot find jiri in update archive")
 }
 
-func UpdateAndExecute(jirix *X, force bool) error {
+func UpdateAndExecute(jirix *jiri.X, force bool) error {
 	// Capture executable path before it is replaced in Update func
 	path, err := osutil.Executable()
 	if err != nil {

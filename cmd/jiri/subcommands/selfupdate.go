@@ -10,7 +10,7 @@ import (
 	"fmt"
 
 	"github.com/google/subcommands"
-	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/selfupdate"
 )
 
 type selfUpdateCmd struct {
@@ -38,7 +38,7 @@ func (c *selfUpdateCmd) run(_ context.Context, args []string) error {
 		return fmt.Errorf("unexpected number of arguments")
 	}
 
-	if err := jiri.Update(true); err != nil {
+	if err := selfupdate.Update(true); err != nil {
 		return fmt.Errorf("Update failed: %s", err)
 	}
 	fmt.Println("Tool updated.")

@@ -15,6 +15,7 @@ import (
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/project"
 	"go.fuchsia.dev/jiri/retry"
+	"go.fuchsia.dev/jiri/selfupdate"
 )
 
 const (
@@ -112,7 +113,7 @@ func (c *updateCmd) run(jirix *jiri.X, args []string) error {
 	if c.autoupdate {
 		// Try to update Jiri itself.
 		if err := retry.Function(jirix, func() error {
-			return jiri.UpdateAndExecute(jirix, c.forceAutoupdate)
+			return selfupdate.UpdateAndExecute(jirix, c.forceAutoupdate)
 		}, "download jiri binary", retry.AttemptsOpt(jirix.Attempts)); err != nil {
 			fmt.Fprintf(jirix.Stdout(), "warning: automatic update failed: %v\n", err)
 		}
