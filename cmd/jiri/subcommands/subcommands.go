@@ -60,6 +60,7 @@ func NewCommander(args []string) (*subcommands.Commander, error) {
 	cdr.Register(&bootstrapCmd{cmdBase: b}, lowLevelGroup)
 	cdr.Register(&checkCleanCmd{cmdBase: b}, lowLevelGroup)
 	cdr.Register(&editCmd{cmdBase: b}, lowLevelGroup)
+	cdr.Register(&fetchPkgCmd{cmdBase: b}, lowLevelGroup)
 	cdr.Register(&fetchPkgsCmd{cmdBase: b}, lowLevelGroup)
 	cdr.Register(&genGitModuleCmd{cmdBase: b}, lowLevelGroup)
 	cdr.Register(&importCmd{cmdBase: b}, lowLevelGroup)
