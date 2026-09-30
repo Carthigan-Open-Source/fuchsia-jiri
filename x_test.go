@@ -5,6 +5,7 @@
 package jiri
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -246,5 +247,25 @@ func TestConfigPartialFilter(t *testing.T) {
 				t.Errorf("PartialCloneFilter: got %q, want %q", got, tc.wantCloneFilter)
 			}
 		})
+	}
+}
+
+func TestNewXFromContextWithoutRoot(t *testing.T) {
+	t.Parallel()
+	env := cmdline.EnvFromOS()
+	env.Stdout = io.Discard
+	env.Stderr = io.Discard
+	ctx := cmdline.AddEnvToContext(context.Background(), env)
+
+	flags := TopLevelFlags{Jobs: DefaultJobs, Color: "never"}
+	x, err := NewXFromContextWithoutRoot(ctx, flags)
+	if err != nil {
+		t.Fatalf("NewXFromContextWithoutRoot failed: %v", err)
+	}
+	if x.Root != "" {
+		t.Errorf("expected empty Root, got %q", x.Root)
+	}
+	if x.Cwd == "" {
+		t.Errorf("expected non-empty Cwd")
 	}
 }

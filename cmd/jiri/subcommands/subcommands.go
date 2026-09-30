@@ -105,6 +105,23 @@ func executeWrapper(ctx context.Context, f func(jirix *jiri.X, args []string) er
 	return errToExitStatus(ctx, err)
 }
 
+// executeWithoutRootWrapper converts a Jiri subcommand that does not require a
+// Jiri checkout root into a subcommands.Command.Execute() function.
+//
+// CAUTION: This should ONLY be used for commands (such as "selfupdate") that are
+// intended to run anywhere, including outside a Jiri checkout.
+func executeWithoutRootWrapper(ctx context.Context, f func(jirix *jiri.X, args []string) error, topLevelFlags jiri.TopLevelFlags, args []string) subcommands.ExitStatus {
+	err := func() error {
+		jirix, err := jiri.NewXFromContextWithoutRoot(ctx, topLevelFlags)
+		if err != nil {
+			return err
+		}
+		defer jirix.RunCleanup()
+		return f(jirix, args)
+	}()
+	return errToExitStatus(ctx, err)
+}
+
 func errToExitStatus(ctx context.Context, err error) subcommands.ExitStatus {
 	if err != nil {
 		env := cmdline.EnvFromContext(ctx)

@@ -245,9 +245,22 @@ func NewXFromContext(ctx context.Context, topLevelFlags TopLevelFlags) (*X, erro
 	return NewX(cmdline.EnvFromContext(ctx), topLevelFlags)
 }
 
+// NewXFromContextWithoutRoot is like NewXFromContext, but returns a minimal execution
+// environment that does not search for or require a .jiri_root checkout root.
+//
+// CAUTION: This should ONLY be used in limited contexts (such as self-update) where
+// a .jiri_root checkout root is intentionally not required.
+func NewXFromContextWithoutRoot(ctx context.Context, topLevelFlags TopLevelFlags) (*X, error) {
+	return newX(cmdline.EnvFromContext(ctx), topLevelFlags, false /* requiresRoot */)
+}
+
 // NewX returns a new execution environment, given a cmdline env.
 // It also prepends .jiri_root/bin to the PATH.
 func NewX(env *cmdline.Env, flags TopLevelFlags) (*X, error) {
+	return newX(env, flags, true /* requiresRoot */)
+}
+
+func newX(env *cmdline.Env, flags TopLevelFlags, requiresRoot bool) (*X, error) {
 	cf := color.EnableColor(flags.Color)
 	if cf != color.ColorAuto && cf != color.ColorAlways && cf != color.ColorNever {
 		return nil, env.UsageErrorf("invalid value of -color flag")
@@ -270,13 +283,17 @@ func NewX(env *cmdline.Env, flags TopLevelFlags) (*X, error) {
 	logger := log.NewLogger(loggerLevel, color, flags.ShowProgress, flags.ProgressWindowSize, flags.TimeLogThreshold, env.Stdout, env.Stderr)
 
 	ctx := tool.NewContextFromEnv(env)
-	root, err := FindRoot(flags, ctx.Timer())
-	if err != nil {
-		return nil, err
-	}
-
 	if flags.Jobs == 0 {
 		return nil, fmt.Errorf("No of concurrent jobs should be more than zero")
+	}
+
+	var root string
+	if requiresRoot {
+		var err error
+		root, err = FindRoot(flags, ctx.Timer())
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	cwd, err := os.Getwd()
@@ -293,93 +310,97 @@ func NewX(env *cmdline.Env, flags TopLevelFlags) (*X, error) {
 		Color:    color,
 		Logger:   logger,
 		Attempts: 1,
+		config:   &Config{},
 	}
-	configPath := filepath.Join(x.RootMetaDir(), ConfigFile)
-	if _, err := os.Stat(configPath); err == nil {
-		x.config, err = ConfigFromFile(configPath)
+
+	if root != "" {
+		configPath := filepath.Join(x.RootMetaDir(), ConfigFile)
+		if _, err := os.Stat(configPath); err == nil {
+			x.config, err = ConfigFromFile(configPath)
+			if err != nil {
+				return nil, err
+			}
+		} else if os.IsNotExist(err) {
+			x.config = &Config{}
+		} else {
+			return nil, err
+		}
+		if x.config != nil {
+			x.KeepGitHooks = x.config.KeepGitHooks
+			x.RewriteSsoToHttps = x.config.RewriteSsoToHttps
+			x.SsoCookiePath = x.config.SsoCookiePath
+
+			if x.config.LockfileEnabled == "" {
+				x.LockfileEnabled = true
+			} else {
+				if val, err := strconv.ParseBool(x.config.LockfileEnabled); err != nil {
+					return nil, fmt.Errorf("'config>lockfile>enable' flag should be true or false")
+				} else {
+					x.LockfileEnabled = val
+				}
+			}
+			if x.config.CipdParanoidMode == "" {
+				x.CipdParanoidMode = true
+			} else {
+				if val, err := strconv.ParseBool(x.config.CipdParanoidMode); err != nil {
+					return nil, fmt.Errorf("'config>cipd_paranoid_mode' flag should be true or false")
+				} else {
+					x.CipdParanoidMode = val
+				}
+			}
+			x.CipdMaxThreads = x.config.CipdMaxThreads
+			x.LockfileName = x.config.LockfileName
+			x.PrebuiltJSON = x.config.PrebuiltJSON
+			x.FetchingAttrs = x.config.FetchingAttrs
+			if x.LockfileName == "" {
+				x.LockfileName = "jiri.lock"
+			}
+			if x.PrebuiltJSON == "" {
+				x.PrebuiltJSON = "prebuilt.json"
+			}
+			x.Shared = x.config.Shared
+			if x.config.Partial {
+				if x.config.PartialFilter == "" || x.config.PartialFilter == "blob:none" {
+					x.PartialFilter = "blob:none"
+				} else {
+					return nil, fmt.Errorf("'config>partial' flag has been deprecated, use 'config>partialFilter' instead")
+				}
+			} else {
+				x.PartialFilter = x.config.PartialFilter
+			}
+			x.PartialSkip = x.config.PartialSkip
+			x.OffloadPackfiles = x.config.OffloadPackfiles
+			x.Dissociate = x.config.Dissociate
+			x.ExcludeDirs = x.config.ExcludeDirs
+			if len(x.ExcludeDirs) == 0 && x.ExcludeDirs == nil {
+				x.ExcludeDirs = append(x.ExcludeDirs, "out")
+				x.ExcludeDirs = append(x.ExcludeDirs, "prebuilt")
+			}
+			x.WorktreeParentRoot = x.config.WorktreeParentRoot
+			x.WorktreeCurrentUpdateID = x.config.WorktreeCurrentUpdateID
+			x.PackageCacheEnabled = x.config.PackageCacheEnabled
+		}
+		x.Cache, err = findCache(x.config)
 		if err != nil {
 			return nil, err
 		}
-	} else if os.IsNotExist(err) {
-		x.config = &Config{}
-	} else {
-		return nil, err
-	}
-	if x.config != nil {
-		x.KeepGitHooks = x.config.KeepGitHooks
-		x.RewriteSsoToHttps = x.config.RewriteSsoToHttps
-		x.SsoCookiePath = x.config.SsoCookiePath
-
-		if x.config.LockfileEnabled == "" {
-			x.LockfileEnabled = true
-		} else {
-			if val, err := strconv.ParseBool(x.config.LockfileEnabled); err != nil {
-				return nil, fmt.Errorf("'config>lockfile>enable' flag should be true or false")
-			} else {
-				x.LockfileEnabled = val
+		if x.Context.Env()[PreservePathEnv] == "" {
+			// Prepend .jiri_root/bin to the PATH, so execing a binary will
+			// invoke the one in that directory, if it exists.  This is crucial for jiri
+			// subcommands, where we want to invoke the binary that jiri installed, not
+			// whatever is in the user's PATH.
+			//
+			// Note that we must modify the actual os env variable with os.SetEnv and
+			// also the ctx.env, so that execing a binary through the os/exec package
+			// and with ctx.Run both have the correct behavior.
+			newPath := envvar.PrependUniqueToken(x.Context.Env()["PATH"], string(os.PathListSeparator), x.BinDir())
+			x.Context.Env()["PATH"] = newPath
+			if err := os.Setenv("PATH", newPath); err != nil {
+				return nil, err
 			}
 		}
-		if x.config.CipdParanoidMode == "" {
-			x.CipdParanoidMode = true
-		} else {
-			if val, err := strconv.ParseBool(x.config.CipdParanoidMode); err != nil {
-				return nil, fmt.Errorf("'config>cipd_paranoid_mode' flag should be true or false")
-			} else {
-				x.CipdParanoidMode = val
-			}
-		}
-		x.CipdMaxThreads = x.config.CipdMaxThreads
-		x.LockfileName = x.config.LockfileName
-		x.PrebuiltJSON = x.config.PrebuiltJSON
-		x.FetchingAttrs = x.config.FetchingAttrs
-		if x.LockfileName == "" {
-			x.LockfileName = "jiri.lock"
-		}
-		if x.PrebuiltJSON == "" {
-			x.PrebuiltJSON = "prebuilt.json"
-		}
-		x.Shared = x.config.Shared
-		if x.config.Partial {
-			if x.config.PartialFilter == "" || x.config.PartialFilter == "blob:none" {
-				x.PartialFilter = "blob:none"
-			} else {
-				return nil, fmt.Errorf("'config>partial' flag has been deprecated, use 'config>partialFilter' instead")
-			}
-		} else {
-			x.PartialFilter = x.config.PartialFilter
-		}
-		x.PartialSkip = x.config.PartialSkip
-		x.OffloadPackfiles = x.config.OffloadPackfiles
-		x.Dissociate = x.config.Dissociate
-		x.ExcludeDirs = x.config.ExcludeDirs
-		if len(x.ExcludeDirs) == 0 && x.ExcludeDirs == nil {
-			x.ExcludeDirs = append(x.ExcludeDirs, "out")
-			x.ExcludeDirs = append(x.ExcludeDirs, "prebuilt")
-		}
-		x.WorktreeParentRoot = x.config.WorktreeParentRoot
-		x.WorktreeCurrentUpdateID = x.config.WorktreeCurrentUpdateID
-		x.PackageCacheEnabled = x.config.PackageCacheEnabled
+		setupAnalytics(x, env)
 	}
-	x.Cache, err = findCache(x.config)
-	if err != nil {
-		return nil, err
-	}
-	if ctx.Env()[PreservePathEnv] == "" {
-		// Prepend .jiri_root/bin to the PATH, so execing a binary will
-		// invoke the one in that directory, if it exists.  This is crucial for jiri
-		// subcommands, where we want to invoke the binary that jiri installed, not
-		// whatever is in the user's PATH.
-		//
-		// Note that we must modify the actual os env variable with os.SetEnv and
-		// also the ctx.env, so that execing a binary through the os/exec package
-		// and with ctx.Run both have the correct behavior.
-		newPath := envvar.PrependUniqueToken(ctx.Env()["PATH"], string(os.PathListSeparator), x.BinDir())
-		ctx.Env()["PATH"] = newPath
-		if err := os.Setenv("PATH", newPath); err != nil {
-			return nil, err
-		}
-	}
-	setupAnalytics(x, env)
 	x.AddCleanupFunc(func() {
 		// When an error interrupts program execution, there may be lingering progress messages.
 		// During cleanup, call the DisableProgress function to clear them in case they are present.

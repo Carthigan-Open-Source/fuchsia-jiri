@@ -6,21 +6,18 @@ package selfupdate
 
 import (
 	"archive/zip"
-	"bufio"
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
 
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/osutil"
 	"go.fuchsia.dev/jiri/version"
 )
@@ -38,11 +35,11 @@ var (
 
 // Update checks whether a new version of Jiri is available and if so,
 // it will download it and replace the current version with the new one.
-func Update(force bool) error {
+func Update(jirix *jiri.X, force bool) error {
 	if !force && version.GitCommit == "" {
 		return updateTestVersionErr
 	}
-	commit, err := getCurrentCommit(JiriRepository)
+	commit, err := getCurrentCommit(jirix, JiriRepository)
 	if err != nil {
 		return err
 	}
@@ -93,7 +90,7 @@ func UpdateAndExecute(jirix *jiri.X, force bool) error {
 	if err != nil {
 		return fmt.Errorf("cannot get executable path, %s", err)
 	}
-	if err := Update(force); err != nil {
+	if err := Update(jirix, force); err != nil {
 		if err != updateNotAvailableErr && err != updateVersionErr &&
 			err != updateTestVersionErr {
 			return err
@@ -118,52 +115,12 @@ func UpdateAndExecute(jirix *jiri.X, force bool) error {
 	return nil
 }
 
-func getCurrentCommit(repository string) (string, error) {
-	u, err := url.Parse(repository)
+func getCurrentCommit(jirix *jiri.X, repository string) (string, error) {
+	out, err := gitutil.New(jirix).LsRemote(repository, "refs/heads/main")
 	if err != nil {
 		return "", err
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", fmt.Errorf("remote host scheme is not http(s): %s", repository)
-	}
-	u.Path = path.Join(u.Path, "+refs/heads/main")
-	q := u.Query()
-	q.Set("format", "json")
-	u.RawQuery = q.Encode()
-
-	// Use Gitiles to find out the latest revision.
-	req, err := http.NewRequest("GET", u.String(), nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Add("Accept", "application/json")
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP request failed: %v", http.StatusText(res.StatusCode))
-	}
-
-	r := bufio.NewReader(res.Body)
-
-	// The first line of the input is the XSSI guard ")]}'".
-	if _, err := r.ReadSlice('\n'); err != nil {
-		return "", err
-	}
-
-	var result map[string]struct {
-		Value string `json:"value"`
-	}
-	if err := json.NewDecoder(r).Decode(&result); err != nil {
-		return "", err
-	}
-	if v, ok := result["refs/heads/main"]; ok {
-		return v.Value, nil
-	} else {
-		return "", fmt.Errorf("cannot find current commit")
-	}
+	return strings.Fields(out)[0], nil
 }
 
 func downloadBinary(endpoint, version string) ([]byte, error) {

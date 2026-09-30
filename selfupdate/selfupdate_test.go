@@ -6,32 +6,50 @@ package selfupdate
 
 import (
 	"bytes"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"testing"
+
+	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/jiritest"
+	"go.fuchsia.dev/jiri/jiritest/xtest"
 )
+
+func TestMain(m *testing.M) {
+	jiritest.IsolateGitEnv()
+	os.Exit(m.Run())
+}
 
 func TestGetCurrentCommit(t *testing.T) {
 	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `)]}'
-{
-  "refs/heads/main": {
-    "value": "68661f351339107f397749c9689334fe9893bcea"
-  }
-}`)
-	}))
-	defer ts.Close()
+	jirix := xtest.NewX(t)
+	repoDir := t.TempDir()
 
-	c, err := getCurrentCommit(ts.URL)
+	g := gitutil.New(jirix, gitutil.RootDirOpt(repoDir))
+	if err := g.Init(repoDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Config("user.email", "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Config("user.name", "Alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.CommitWithMessage("initial commit"); err != nil {
+		t.Fatal(err)
+	}
+	want, err := g.CurrentRevision()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want, got := "68661f351339107f397749c9689334fe9893bcea", c; want != got {
-		t.Errorf("wrong commit, want: %s, got: %s\n", want, got)
+
+	got, err := getCurrentCommit(jirix, repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("wrong commit, want: %s, got: %s", want, got)
 	}
 }
 
