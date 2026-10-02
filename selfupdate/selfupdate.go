@@ -133,14 +133,13 @@ func downloadBinary(endpoint, version string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-
+	defer res.Body.Close()
 	if res.StatusCode == http.StatusNotFound {
 		return nil, updateNotAvailableErr
 	}
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP request failed: %v", http.StatusText(res.StatusCode))
+	if err := checkHTTPResponseErrors(res); err != nil {
+		return nil, err
 	}
-	defer res.Body.Close()
 
 	bytes, err := io.ReadAll(res.Body)
 	if err != nil {
@@ -148,6 +147,33 @@ func downloadBinary(endpoint, version string) ([]byte, error) {
 	}
 
 	return bytes, nil
+}
+
+func checkHTTPResponseErrors(res *http.Response) error {
+	if res.StatusCode == http.StatusOK {
+		return nil
+	}
+	// don't read the full body to protect against large errors
+	body, err := io.ReadAll(io.LimitReader(res.Body, 1024))
+	if err != nil {
+		return fmt.Errorf("HTTP request failed: %s (failed to read body: %w)", res.Status, err)
+	}
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed != "" {
+		return fmt.Errorf("HTTP request failed: %s: %s", res.Status, maybeTruncateString(trimmed, 200))
+	}
+	return fmt.Errorf("HTTP request failed: %s", res.Status)
+}
+
+func maybeTruncateString(s string, maxLen int) string {
+	count := 0
+	for i := range s {
+		if count == maxLen {
+			return s[:i] + "..."
+		}
+		count++
+	}
+	return s
 }
 
 func updateExecutable(path string, b []byte) error {
