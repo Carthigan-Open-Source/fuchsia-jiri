@@ -69,7 +69,11 @@ func TestConfig(t *testing.T) {
 	}{
 		{
 			configContent: `<config></config>`,
-			wantEnabled:   false,
+			wantEnabled:   true,
+		},
+		{
+			configContent: `<config><cache path="/foo"/></config>`,
+			wantEnabled:   true,
 		},
 		{
 			configContent: `<config><package_cache><enabled>true</enabled></package_cache></config>`,
@@ -112,6 +116,24 @@ func TestConfig(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("missing_config_file", func(t *testing.T) {
+		missingConfigDir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(missingConfigDir, RootMetaDir), 0755); err != nil {
+			t.Fatal(err)
+		}
+		env := cmdline.EnvFromOS()
+		env.Stdout = io.Discard
+		env.Stderr = io.Discard
+		flags := TopLevelFlags{Root: missingConfigDir, Jobs: DefaultJobs, Color: "never"}
+		x, err := NewX(env, flags)
+		if err != nil {
+			t.Fatalf("NewX failed: %v", err)
+		}
+		if !x.PackageCacheEnabled {
+			t.Errorf("PackageCacheEnabled for missing config: got false, want true")
+		}
+	})
 }
 
 func TestPackageCacheDir(t *testing.T) {
@@ -183,9 +205,9 @@ func TestConfigPartialFilter(t *testing.T) {
 			wantCloneFilter:   "blob:none",
 		},
 		{
-			name:              "partial with partialFilter tree:0",
-			configContent:     `<config><partial>true</partial><partialFilter>tree:0</partialFilter></config>`,
-			expectErr:         true,
+			name:          "partial with partialFilter tree:0",
+			configContent: `<config><partial>true</partial><partialFilter>tree:0</partialFilter></config>`,
+			expectErr:     true,
 		},
 		{
 			name:              "partialFilter blob:none",

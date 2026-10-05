@@ -7,10 +7,12 @@ package subcommands
 import (
 	"context"
 	"flag"
+	"io"
 	"path/filepath"
 	"testing"
 
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/cmdline"
 )
 
 func TestInitPartial(t *testing.T) {
@@ -36,7 +38,7 @@ func TestInitPartial(t *testing.T) {
 			wantPartialFilter: "blob:none",
 		},
 		{
-			name:       "partial-filter flag tree:0",
+			name:              "partial-filter flag tree:0",
 			flags:             []string{"-partial-filter=tree:0"},
 			wantPartialFilter: "tree:0",
 		},
@@ -87,6 +89,99 @@ func TestInitPartial(t *testing.T) {
 
 			if cfg.PartialFilter != tc.wantPartialFilter {
 				t.Errorf("PartialFilter = %q, want %q", cfg.PartialFilter, tc.wantPartialFilter)
+			}
+		})
+	}
+}
+
+func TestInitPackageCache(t *testing.T) {
+	boolPtr := func(b bool) *bool { return &b }
+
+	tests := []struct {
+		name        string
+		inits       [][]string
+		wantConfig  *bool
+		wantEnabled bool
+		wantErr     bool
+	}{
+		{
+			name:        "default init",
+			inits:       [][]string{{}},
+			wantConfig:  nil,
+			wantEnabled: true,
+		},
+		{
+			name:        "explicit package-cache=true",
+			inits:       [][]string{{"-package-cache=true"}},
+			wantConfig:  boolPtr(true),
+			wantEnabled: true,
+		},
+		{
+			name:        "explicit package-cache=false",
+			inits:       [][]string{{"-package-cache=false"}},
+			wantConfig:  boolPtr(false),
+			wantEnabled: false,
+		},
+		{
+			name:    "invalid package-cache",
+			inits:   [][]string{{"-package-cache=invalid"}},
+			wantErr: true,
+		},
+		{
+			name:        "subsequent init preserves explicit false",
+			inits:       [][]string{{"-package-cache=false"}, {}},
+			wantConfig:  boolPtr(false),
+			wantEnabled: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+
+			for _, flags := range tc.inits {
+				cmd := &initCmd{}
+				fs := flag.NewFlagSet("init", flag.ContinueOnError)
+				cmd.SetFlags(fs)
+				if err := fs.Parse(append(flags, dir)); err != nil {
+					t.Fatalf("Parse failed: %v", err)
+				}
+
+				err := cmd.run(context.Background(), fs.Args())
+				if tc.wantErr {
+					if err == nil {
+						t.Fatalf("expected error, got nil")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("run failed: %v", err)
+				}
+			}
+
+			cfg, err := jiri.ConfigFromFile(filepath.Join(dir, jiri.RootMetaDir, jiri.ConfigFile))
+			if err != nil {
+				t.Fatalf("ConfigFromFile failed: %v", err)
+			}
+			if tc.wantConfig == nil {
+				if cfg.PackageCacheEnabled != nil {
+					t.Errorf("PackageCacheEnabled should be nil in config, got %v", *cfg.PackageCacheEnabled)
+				}
+			} else {
+				if cfg.PackageCacheEnabled == nil || *cfg.PackageCacheEnabled != *tc.wantConfig {
+					t.Errorf("PackageCacheEnabled in config should be %v, got %v", *tc.wantConfig, cfg.PackageCacheEnabled)
+				}
+			}
+
+			env := cmdline.EnvFromOS()
+			env.Stdout = io.Discard
+			env.Stderr = io.Discard
+			x, err := jiri.NewX(env, jiri.TopLevelFlags{Root: dir, Jobs: jiri.DefaultJobs, Color: "never"})
+			if err != nil {
+				t.Fatalf("NewX failed: %v", err)
+			}
+			if x.PackageCacheEnabled != tc.wantEnabled {
+				t.Errorf("PackageCacheEnabled on jiri.X = %v, want %v", x.PackageCacheEnabled, tc.wantEnabled)
 			}
 		})
 	}

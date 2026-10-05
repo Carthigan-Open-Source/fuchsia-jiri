@@ -32,7 +32,7 @@ func TestPackageCacheToggle(t *testing.T) {
 	jiriRun := jiriInit(t, root, "-enable-lockfile=false")
 	jiriRun("import", "manifest", remoteDir)
 
-	// 1. Update with cache disabled (default)
+	// 1. Update with cache enabled (default)
 	jiriRun("update")
 
 	resolvedPath := "prebuilt/third_party/gn"
@@ -43,8 +43,8 @@ func TestPackageCacheToggle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		t.Fatalf("Expected directory, got symlink at %s", destDir)
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		t.Fatalf("Expected directory, got symlink or non-dir at %s", destDir)
 	}
 
 	gnBinary := filepath.Join(destDir, "gn")
@@ -52,32 +52,13 @@ func TestPackageCacheToggle(t *testing.T) {
 		t.Fatalf("Expected gn binary at %s: %v", gnBinary, err)
 	}
 
-	// 2. Opt-in: Enable cache (preserve lockfile=false)
-	jiriRun("init", "-package-cache=true")
-
-	jiriRun("update")
-
-	// Verify destDir is now a directory (hard links)
-	fi, err = os.Lstat(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		t.Fatalf("Expected directory, got symlink or non-dir at %s", destDir)
-	}
-
-	// Verify .jiri_cache_hash file exists
+	// Verify .jiri_cache_hash file exists by default
 	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
 	if _, err := os.Stat(hashFile); err != nil {
-		t.Errorf("Expected .jiri_cache_hash to exist, got error: %v", err)
+		t.Errorf("Expected .jiri_cache_hash to exist by default, got error: %v", err)
 	}
 
-	// Verify gn binary exists in hardlink forest
-	if _, err := os.Stat(gnBinary); err != nil {
-		t.Fatalf("Expected gn binary in destDir after opt-in: %v", err)
-	}
-
-	// 3. Opt-out: Disable cache (preserve lockfile=false)
+	// 2. Opt-out: Disable cache (preserve lockfile=false)
 	jiriRun("init", "-package-cache=false")
 
 	jiriRun("update")
@@ -99,5 +80,29 @@ func TestPackageCacheToggle(t *testing.T) {
 	// Verify gn binary remains intact after opt-out
 	if _, err := os.Stat(gnBinary); err != nil {
 		t.Fatalf("Expected gn binary to remain after opt-out: %v", err)
+	}
+
+	// 3. Opt-in: Re-enable cache (preserve lockfile=false)
+	jiriRun("init", "-package-cache=true")
+
+	jiriRun("update")
+
+	// Verify destDir is now a directory (hard links)
+	fi, err = os.Lstat(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		t.Fatalf("Expected directory, got symlink or non-dir at %s", destDir)
+	}
+
+	// Verify .jiri_cache_hash file exists
+	if _, err := os.Stat(hashFile); err != nil {
+		t.Errorf("Expected .jiri_cache_hash to exist, got error: %v", err)
+	}
+
+	// Verify gn binary exists in hardlink forest
+	if _, err := os.Stat(gnBinary); err != nil {
+		t.Fatalf("Expected gn binary in destDir after opt-in: %v", err)
 	}
 }

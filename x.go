@@ -76,8 +76,11 @@ type Config struct {
 	// WorktreeCurrentUpdateID is the parent's current update history ID (snapshot hash)
 	// at the time this worktree was last synchronized.
 	WorktreeCurrentUpdateID string `xml:"worktree>parent_update_id,omitempty"`
-	PackageCacheEnabled     bool   `xml:"package_cache>enabled,omitempty"`
-	PackageCachePath        string `xml:"package_cache>path,omitempty"`
+	// PackageCacheEnabled indicates whether the CIPD package cache is enabled.
+	// Uses a pointer so nil distinguishes an unconfigured setting (which defaults
+	// to true) from an explicitly configured false (*PackageCacheEnabled == false).
+	PackageCacheEnabled *bool  `xml:"package_cache>enabled,omitempty"`
+	PackageCachePath    string `xml:"package_cache>path,omitempty"`
 
 	XMLName struct{} `xml:"config"`
 }
@@ -302,15 +305,16 @@ func newX(env *cmdline.Env, flags TopLevelFlags, requiresRoot bool) (*X, error) 
 	}
 
 	x := &X{
-		Context:  ctx,
-		Cwd:      cwd,
-		Root:     root,
-		Usage:    env.UsageErrorf,
-		Jobs:     flags.Jobs,
-		Color:    color,
-		Logger:   logger,
-		Attempts: 1,
-		config:   &Config{},
+		Context:             ctx,
+		Cwd:                 cwd,
+		Root:                root,
+		Usage:               env.UsageErrorf,
+		Jobs:                flags.Jobs,
+		Color:               color,
+		Logger:              logger,
+		Attempts:            1,
+		PackageCacheEnabled: true,
+		config:              &Config{},
 	}
 
 	if root != "" {
@@ -378,7 +382,9 @@ func newX(env *cmdline.Env, flags TopLevelFlags, requiresRoot bool) (*X, error) 
 			}
 			x.WorktreeParentRoot = x.config.WorktreeParentRoot
 			x.WorktreeCurrentUpdateID = x.config.WorktreeCurrentUpdateID
-			x.PackageCacheEnabled = x.config.PackageCacheEnabled
+			if x.config.PackageCacheEnabled != nil {
+				x.PackageCacheEnabled = *x.config.PackageCacheEnabled
+			}
 		}
 		x.Cache, err = findCache(x.config)
 		if err != nil {
