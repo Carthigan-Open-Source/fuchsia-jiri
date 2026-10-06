@@ -119,18 +119,32 @@ func (mr *MR) ReduceOut(key string, values ...any) {
 // CancelCh returns a channel that will be closed when the Cancel
 // method is called. It should only be called by a mapper or reducer.
 func (mr *MR) CancelCh() <-chan struct{} {
+	return mr.cancelChan()
+}
+
+// cancelChan returns mr.cancel, creating it if necessary. It's created
+// lazily rather than in Run so that Cancel can be called before Run starts.
+func (mr *MR) cancelChan() chan struct{} {
+	mr.cancelled_mu.Lock()
+	defer mr.cancelled_mu.Unlock()
+	if mr.cancel == nil {
+		mr.cancel = make(chan struct{})
+	}
 	return mr.cancel
 }
 
 // Cancel closes the channel intended to be used for monitoring
 // cancellation requests. If Cancel is called before any reducers
-// have been run then no reducers will be run. It can only be called
-// after mr.Run has been called, generally by a mapper or a reducer.
+// have been run then no reducers will be run. It may be called at any
+// time, including before mr.Run.
 func (mr *MR) Cancel() {
 	mr.cancelled_mu.Lock()
 	defer mr.cancelled_mu.Unlock()
 	if mr.cancelled {
 		return
+	}
+	if mr.cancel == nil {
+		mr.cancel = make(chan struct{})
 	}
 	close(mr.cancel)
 	mr.cancelled = true
@@ -145,8 +159,12 @@ func (mr *MR) IsCancelled() bool {
 
 func (mr *MR) runMapper(ch chan error, mapper Mapper) {
 	for {
-		rec := <-mr.input
-		if rec == nil {
+		var rec *Record
+		select {
+		case rec = <-mr.input:
+		case <-mr.cancel:
+		}
+		if rec == nil || mr.IsCancelled() {
 			ch <- nil
 			return
 		}
@@ -177,6 +195,16 @@ func (mr *MR) runMappers(mapper Mapper, timeout <-chan time.Time) error {
 				return nil
 			}
 		case <-mr.cancel:
+			// Wait for in-flight mappers to return, so that the caller
+			// doesn't move on while they're still doing work.
+			for done < mr.NumMappers {
+				select {
+				case <-ch:
+					done++
+				case <-timeout:
+					return fmt.Errorf("timed out mappers after %s", mr.Timeout)
+				}
+			}
 			return ErrMRCancelled
 		case <-timeout:
 			return fmt.Errorf("timed out mappers after %s", mr.Timeout)
@@ -211,7 +239,7 @@ func (mr *MR) runReducers(reducer Reducer, timeout <-chan time.Time) error {
 // Run may only be called once per MR receiver.
 func (mr *MR) Run(input <-chan *Record, output chan<- *Record, mapper Mapper, reducer Reducer) error {
 	mr.input, mr.output, mr.data = input, output, newStore()
-	mr.cancel = make(chan struct{})
+	mr.cancelChan()
 	if mr.NumMappers == 0 {
 		// TODO(cnicolaou,toddw): consider using a new goroutine
 		// for every input record rather than fixing concurrency like
@@ -231,6 +259,9 @@ func (mr *MR) Run(input <-chan *Record, output chan<- *Record, mapper Mapper, re
 		return err
 	}
 	if mr.IsCancelled() {
+		mr.err_mu.Lock()
+		mr.err = ErrMRCancelled
+		mr.err_mu.Unlock()
 		return ErrMRCancelled
 	}
 	err := mr.runReducers(reducer, timeout)

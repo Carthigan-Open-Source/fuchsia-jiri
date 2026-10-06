@@ -149,11 +149,6 @@ func (op createOperation) checkoutProject(ctx context.Context, cache string) err
 		r := remote
 		if cache != "" {
 			r = cache
-			defer func() {
-				if err := scm.AddOrReplaceRemote(ctx, "origin", remote); err != nil {
-					log.Errorf(ctx, "failed to set remote back to %v for project %+v", remote, op.project)
-				}
-			}()
 		}
 		opts := []gitutil.CloneOpt{gitutil.NoCheckoutOpt(true)}
 		if op.project.HistoryDepth > 0 {
@@ -173,6 +168,16 @@ func (op createOperation) checkoutProject(ctx context.Context, cache string) err
 		}
 		if err = clone(ctx, r, op.destination, opts...); err != nil {
 			return err
+		}
+		if cache != "" {
+			// Registered only once the clone exists. Restore even if the
+			// command is later canceled, rather than leaving origin
+			// pointing at the cache.
+			defer func() {
+				if err := scm.AddOrReplaceRemote(context.WithoutCancel(ctx), "origin", remote); err != nil {
+					log.Errorf(ctx, "failed to set remote back to %v for project %+v", remote, op.project)
+				}
+			}()
 		}
 	}
 
@@ -512,7 +517,8 @@ func (op changeRemoteOperation) Run(ctx context.Context) error {
 	if err := git.AddRemote(ctx, tempRemote, remote); err != nil {
 		return err
 	}
-	defer git.DeleteRemote(ctx, tempRemote)
+	// Clean up the temporary remote even if the fetch is canceled.
+	defer git.DeleteRemote(context.WithoutCancel(ctx), tempRemote)
 
 	if err := fetch(ctx, op.project.Path, tempRemote); err != nil {
 		return err
@@ -988,9 +994,14 @@ func runCreateOperations(ctx context.Context, ops []createOperation) error {
 	workQueue := make(chan *workTree, count)
 	errs := make(chan error, count)
 	var wg sync.WaitGroup
+	var reportCancel sync.Once
 	processTree := func(tree *workTree) {
 		defer wg.Done()
 		for _, op := range tree.ops {
+			if err := ctx.Err(); err != nil {
+				reportCancel.Do(func() { errs <- err })
+				return
+			}
 			logMsg := fmt.Sprintf("Creating project %q", op.Project().Name)
 			task := log.FromContext(ctx).AddTaskMsg("%s", logMsg)
 			log.Debugf(ctx, "%v", op)
@@ -1000,6 +1011,12 @@ func runCreateOperations(ctx context.Context, ops []createOperation) error {
 				return
 			}
 			task.Done()
+		}
+		// Don't start projects nested under this one once canceled. Report
+		// that only once, since errs has room for one error per operation.
+		if err := ctx.Err(); err != nil {
+			reportCancel.Do(func() { errs <- err })
+			return
 		}
 		for _, v := range tree.after {
 			wg.Add(1)
@@ -1092,6 +1109,9 @@ func runDeleteOperations(ctx context.Context, ops []deleteOperation, gc bool) er
 		return nil
 	}
 	for _, op := range ops {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if notDeleted.Contains(op.Project().Path) {
 			// not deleting project, add it to trie
 			notDeleted.Insert(op.source)
@@ -1125,6 +1145,9 @@ func runMoveOperations(ctx context.Context, ops []moveOperation) error {
 	parentSrcPath := ""
 	parentDestPath := ""
 	for _, op := range ops {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if parentSrcPath != "" && strings.HasPrefix(op.source, parentSrcPath) {
 			op.source = filepath.Join(parentDestPath, strings.Replace(op.source, parentSrcPath, "", 1))
 		} else {
@@ -1147,6 +1170,9 @@ func runCommonOperations(ctx context.Context, ops operations, loglevel log.LogLe
 	jiri.TimerPush(ctx, "common operations")
 	defer jiri.TimerPop(ctx)
 	for _, op := range ops {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		logMsg := fmt.Sprintf("Updating project %q", op.Project().Name)
 		task := log.FromContext(ctx).AddTaskMsg("%s", logMsg)
 		log.FromContext(ctx).Logf(loglevel, "%s", op)

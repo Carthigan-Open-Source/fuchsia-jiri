@@ -223,6 +223,15 @@ func runProjectsParallel(ctx context.Context, projects []Project, f func(Project
 
 	for _, proj := range projects {
 		limit <- struct{}{}
+		if err := ctx.Err(); err != nil {
+			// Report cancellation once rather than as a failure for every
+			// remaining project.
+			<-limit
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+			break
+		}
 		p := proj
 		g.Go(func() error {
 			defer func() { <-limit }()
@@ -659,7 +668,9 @@ func removeProjectWorktree(ctx context.Context, wtProj Project, parentProjects P
 	parentProjGit := gitutil.New(ctx, gitutil.RootDirOpt(parentProj.Path))
 
 	if err := parentProjGit.WorktreeRemove(ctx, wtProj.Path, gitutil.ForceOpt(force)); err != nil {
-		if force {
+		// Don't delete the directory out from under git if it only failed
+		// because the command was canceled.
+		if force && ctx.Err() == nil {
 			log.Warningf(ctx, "git worktree remove failed for %s (%v); proceeding with directory cleanup", wtProj.Name, err)
 			if err := os.RemoveAll(wtProj.Path); err != nil && !os.IsNotExist(err) {
 				log.Warningf(ctx, "failed to delete worktree directory %s: %v", wtProj.Name, err)

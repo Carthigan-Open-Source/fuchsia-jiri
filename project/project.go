@@ -1594,6 +1594,10 @@ func UpdateUniverse(ctx context.Context, params UpdateUniverseParams) (e error) 
 	// any errors come up, fallback to the slow path.
 	err := updateFn(FastScan)
 	if err != nil {
+		// A canceled fast update would fail the slow path in the same way.
+		if ctx.Err() != nil {
+			return err
+		}
 		if err2 := updateFn(FullScan); err2 != nil {
 			if err.Error() == err2.Error() {
 				return err
@@ -1955,7 +1959,9 @@ func fetchAll(ctx context.Context, project Project) error {
 		r = cachePath
 	}
 	defer func() {
-		if err := scm.SetRemoteUrl(ctx, "origin", remote); err != nil {
+		// Restore even if the command was canceled, rather than leaving
+		// origin pointing at the cache.
+		if err := scm.SetRemoteUrl(context.WithoutCancel(ctx), "origin", remote); err != nil {
 			log.Errorf(ctx, "failed to set remote back to %v for project %+v", remote, project)
 		}
 	}()
@@ -2033,7 +2039,9 @@ func checkoutHeadRevision(ctx context.Context, project Project, forceCheckout bo
 func tryRebase(ctx context.Context, project Project, branch string) (bool, error) {
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
 	if err := scm.Rebase(ctx, branch); err != nil {
-		err := scm.RebaseAbort(ctx)
+		// Abort even if the rebase failed because the command was
+		// canceled, rather than leaving the project mid-rebase.
+		err := scm.RebaseAbort(context.WithoutCancel(ctx))
 		return false, err
 	}
 	return true, nil
@@ -2089,7 +2097,9 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 		}
 		// This should run after program exit so that detached head can be restored
 		defer func() {
-			if err := checkoutHeadRevision(ctx, project, false); err != nil {
+			// Restore even if the command was canceled, rather than leaving
+			// the project on the wrong revision.
+			if err := checkoutHeadRevision(context.WithoutCancel(ctx), project, false); err != nil {
 				// This should not happen, panic
 				panic(fmt.Sprintf("for project %s(%s), not able to checkout head revision: %s", project.Name, relativePath, err))
 			}
@@ -2097,7 +2107,9 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 	} else if rebaseAll {
 		// This should run after program exit so that original branch can be restored
 		defer func() {
-			if err := scm.Checkout(ctx, state.CurrentBranch.Name); err != nil {
+			// Restore even if the command was canceled, rather than leaving
+			// the project on the wrong branch.
+			if err := scm.Checkout(context.WithoutCancel(ctx), state.CurrentBranch.Name); err != nil {
 				// This should not happen, panic
 				panic(fmt.Sprintf("for project %s(%s), not able to checkout branch %q: %s", project.Name, relativePath, state.CurrentBranch.Name, err))
 			}
@@ -2443,6 +2455,11 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 
 	if isPathDir(dir) {
 		if err := updateCache(); err != nil {
+			// A git command that failed because of cancellation looks like
+			// cache corruption, but must not cause the cache to be wiped.
+			if ctx.Err() != nil {
+				return err
+			}
 			if err == errCacheCorruption {
 				log.Warningf(ctx, "Updating git cache %q failed due to cache corruption, cache will be cleared", dir)
 				if err := os.RemoveAll(dir); err != nil {
@@ -2480,8 +2497,15 @@ func updateCache(ctx context.Context, remoteProjects Projects) error {
 				errs <- err
 				continue
 			}
-			wg.Add(1)
 			fetchLimit <- struct{}{}
+			// Check after acquiring a slot, since the command may have been
+			// canceled while waiting for one.
+			if err := ctx.Err(); err != nil {
+				<-fetchLimit
+				errs <- err
+				break
+			}
+			wg.Add(1)
 			go func(dir, remote string, depth int, branch, revision string, cacheMutex *sync.Mutex) {
 				cacheMutex.Lock()
 				defer func() { <-fetchLimit }()
@@ -2520,8 +2544,15 @@ func fetchLocalProjects(ctx context.Context, localProjects, remoteProjects Proje
 			if r.Remote != project.Remote {
 				continue
 			}
-			wg.Add(1)
 			fetchLimit <- struct{}{}
+			// Check after acquiring a slot, since the command may have been
+			// canceled while waiting for one.
+			if err := ctx.Err(); err != nil {
+				<-fetchLimit
+				errs <- err
+				break
+			}
+			wg.Add(1)
 			project.HistoryDepth = r.HistoryDepth
 			go func(project Project, r Project) {
 				defer func() { <-fetchLimit }()

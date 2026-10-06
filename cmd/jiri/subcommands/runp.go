@@ -11,16 +11,16 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"os/signal"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/envvar"
+	"go.fuchsia.dev/jiri/osutil"
 	"go.fuchsia.dev/jiri/project"
 	"go.fuchsia.dev/jiri/simplemr"
 )
@@ -84,7 +84,6 @@ type mapInput struct {
 	project.Project
 	key          project.ProjectKey
 	index, total int
-	result       error
 }
 
 func projectNames(mapInputs map[project.ProjectKey]*mapInput) []string {
@@ -106,6 +105,12 @@ func projectKeys(mapInputs map[project.ProjectKey]*mapInput) []string {
 }
 
 type runner struct {
+	// ctx is stored rather than passed because simplemr's Mapper interface
+	// doesn't take one. It stops subprocesses when the command is canceled.
+	ctx context.Context
+	// cancel cancels ctx, to stop the other commands when one fails and
+	// exitOnError is set.
+	cancel               context.CancelFunc
 	env                  map[string]string
 	stdin                io.Reader
 	stdout               io.Writer
@@ -113,6 +118,8 @@ type runner struct {
 	args                 []string
 	serializedWriterLock sync.Mutex
 	collatedOutputLock   sync.Mutex
+	tempFilesLock        sync.Mutex
+	tempFiles            []string
 	interactive          bool
 	collateOutput        bool
 	exitOnError          bool
@@ -167,7 +174,10 @@ func (r *runner) Map(mr *simplemr.MR, key string, val any) error {
 		path = "sh"
 	}
 	var wg sync.WaitGroup
-	cmd := exec.Command(path, "-c", strings.Join(r.args, " "))
+	cmd := osutil.CommandContext(r.ctx, path, "-c", strings.Join(r.args, " "))
+	// Still bound how long a command that ignores interrupts can block
+	// cancellation.
+	cmd.WaitDelay = 10 * time.Second
 	cmd.Env = envvar.MapToSlice(r.env)
 	cmd.Dir = mi.Project.Path
 	cmd.Stdin = r.stdin
@@ -188,6 +198,9 @@ func (r *runner) Map(mr *simplemr.MR, key string, val any) error {
 			}
 			stdout = f
 			output.outputFilename = f.Name()
+			r.tempFilesLock.Lock()
+			r.tempFiles = append(r.tempFiles, f.Name())
+			r.tempFilesLock.Unlock()
 			cleanup = func() {
 				os.Remove(output.outputFilename)
 			}
@@ -236,20 +249,13 @@ func (r *runner) Map(mr *simplemr.MR, key string, val any) error {
 
 		}
 	}
-	if err := cmd.Start(); err != nil {
-		mi.result = err
+	// Canceling r.ctx interrupts the command, giving it a chance to clean
+	// up, and Wait waits for it to exit.
+	if output.err = cmd.Start(); output.err == nil {
+		output.err = cmd.Wait()
 	}
-	done := make(chan error)
-	go func() {
-		done <- cmd.Wait()
-	}()
-	select {
-	case output.err = <-done:
-		if output.err != nil && r.exitOnError {
-			mr.Cancel()
-		}
-	case <-mr.CancelCh():
-		output.err = cmd.Process.Kill()
+	if output.err != nil && r.exitOnError {
+		r.cancel()
 	}
 	for _, closer := range []io.Closer{stdoutCloser, stderrCloser} {
 		if closer != nil {
@@ -398,7 +404,11 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 		fmt.Fprintf(jiri.Stdout(ctx), "Project Keys: %s\n", strings.Join(projectKeys(mapInputs), " "))
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	runner := &runner{
+		ctx:            ctx,
+		cancel:         cancel,
 		env:            jiri.EnvVars(ctx),
 		stdin:          jiri.Stdin(ctx),
 		stdout:         jiri.Stdout(ctx),
@@ -420,16 +430,19 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 		mr.NumMappers = int(checkout.Jobs)
 	}
 	in, out := make(chan *simplemr.Record, len(mapInputs)), make(chan *simplemr.Record, len(mapInputs))
-	sigch := make(chan os.Signal, 1)
-	signal.Notify(sigch, os.Interrupt)
 	jiri.TimerPush(ctx, "Map and Reduce")
-	go func() { <-sigch; mr.Cancel() }()
+	defer context.AfterFunc(ctx, mr.Cancel)()
 	go mr.Run(in, out, runner, runner)
 	for _, key := range keys {
 		in <- &simplemr.Record{Key: key.String(), Values: []any{mapInputs[key]}}
 	}
 	close(in)
 	<-out
+	// Normally Reduce deletes each temp file after printing it, but simplemr
+	// skips reducers once mr is canceled, so delete any that are left.
+	for _, f := range runner.tempFiles {
+		os.Remove(f)
+	}
 	jiri.TimerPop(ctx)
 	return mr.Error()
 }

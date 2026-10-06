@@ -417,22 +417,25 @@ func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref,
 			jiri.IncrementFailures(ctx)
 
 			log.Infof(ctx, "Aborting and checking out last ref: %s\n", lastRef)
+			// Clean up even if the cherry-pick failed because the command
+			// was canceled, rather than leaving the project mid-cherry-pick.
+			cleanupCtx := context.WithoutCancel(ctx)
 
 			// abort cherry-pick
-			if err := scm.CherryPickAbort(ctx); err != nil {
+			if err := scm.CherryPickAbort(cleanupCtx); err != nil {
 				log.Errorf(ctx, "Cherry-pick abort failed. Error:%s\nPlease do it manually:'%s'\n\n", err,
 					color.FromContext(ctx).Yellow("git -C %q cherry-pick --abort && git -C %q checkout %s", local.Path, local.Path, lastRef))
 				return false, nil
 			}
 
 			// checkout last ref
-			if err := scm.Checkout(ctx, lastRef); err != nil {
+			if err := scm.Checkout(cleanupCtx, lastRef); err != nil {
 				log.Errorf(ctx, "Not able to checkout last ref. Error:%s\nPlease do it manually:'%s'\n\n", err,
 					color.FromContext(ctx).Yellow("git -C %q checkout %s", local.Path, lastRef))
 				return false, nil
 			}
 
-			scm.DeleteBranch(ctx, branch, gitutil.ForceOpt(true))
+			scm.DeleteBranch(cleanupCtx, branch, gitutil.ForceOpt(true))
 
 			return false, nil
 		}
@@ -457,7 +460,7 @@ func (c *patchCmd) rebaseProject(ctx context.Context, project project.Project, b
 		return nil
 	}
 	if err := scm.RebaseBranch(ctx, branch, "remotes/origin/"+remoteBranch, gitutil.RebaseMerges(true)); err != nil {
-		if err2 := scm.RebaseAbort(ctx); err2 != nil {
+		if err2 := scm.RebaseAbort(context.WithoutCancel(ctx)); err2 != nil {
 			return err2
 		}
 		log.Errorf(ctx, "Cannot rebase the change: %s", err)
@@ -489,7 +492,7 @@ func (c *patchCmd) rebaseProjectWRevision(ctx context.Context, project project.P
 		return nil
 	}
 	if err := scm.RebaseBranch(ctx, branch, revision, gitutil.RebaseMerges(true)); err != nil {
-		if err2 := scm.RebaseAbort(ctx); err2 != nil {
+		if err2 := scm.RebaseAbort(context.WithoutCancel(ctx)); err2 != nil {
 			return err2
 		}
 		log.Errorf(ctx, "Cannot rebase the change: %s", err)

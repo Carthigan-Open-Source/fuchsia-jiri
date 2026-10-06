@@ -5,6 +5,7 @@
 package subcommands
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"testing"
@@ -51,5 +52,19 @@ func TestErrToExitStatus(t *testing.T) {
 				t.Errorf("Wrong exit code %d, wanted %d", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestErrToExitStatusSilentWhenCanceled(t *testing.T) {
+	t.Parallel()
+
+	var stderr bytes.Buffer
+	ctx, cancel := context.WithCancel(cmdline.AddEnvToContext(t.Context(), &cmdline.Env{Stderr: &stderr}))
+	cancel()
+	if got, want := errToExitStatus(ctx, context.Canceled), subcommands.ExitFailure; got != want {
+		t.Errorf("errToExitStatus() = %d, want %d", got, want)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("errToExitStatus() printed %q, want nothing", stderr.String())
 	}
 }

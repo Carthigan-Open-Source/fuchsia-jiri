@@ -404,6 +404,10 @@ func (ld *loader) loadLockFile(ctx context.Context, repoPath, dir, lockFileName,
 	if repoPath != "" {
 		s, err := gitutil.New(ctx, gitutil.RootDirOpt(repoPath)).Show(ctx, ref, lockfile)
 		if err != nil {
+			// A canceled git command doesn't mean the lockfile is missing.
+			if ctx.Err() != nil {
+				return err
+			}
 			// It's fine if jiri.lock cannot be find, skip this jiri.lock
 			log.Debugf(ctx, "Could not find %q in repository %q for ref %q", lockfile, repoPath, ref)
 			return nil
@@ -737,6 +741,8 @@ func (ld *loader) loadImport(ctx context.Context, root string, imp Import, cache
 				if project.Revision != "" && project.Revision != "HEAD" {
 					if _, err := gitutil.New(ctx, gitutil.RootDirOpt(project.Path)).Show(ctx, project.Revision, ""); err == nil {
 						fetch = false
+					} else if ctx.Err() != nil {
+						return err
 					}
 				}
 				if fetch {
@@ -759,6 +765,8 @@ func (ld *loader) loadImport(ctx context.Context, root string, imp Import, cache
 				if _, err := gitutil.New(ctx, gitutil.RootDirOpt(project.Path)).Show(ctx, "JIRI_HEAD", ""); err == nil {
 					// JIRI_HEAD available, set ref
 					ref = "JIRI_HEAD"
+				} else if ctx.Err() != nil {
+					return err
 				}
 			}
 			if ref == "" {

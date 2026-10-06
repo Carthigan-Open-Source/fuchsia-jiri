@@ -125,7 +125,10 @@ func executeWithoutRootWrapper(ctx context.Context, f func(ctx context.Context, 
 func errToExitStatus(ctx context.Context, err error) subcommands.ExitStatus {
 	if err != nil {
 		env := cmdline.EnvFromContext(ctx)
-		if env != nil && env.Stderr != nil {
+		// Once the command is interrupted, most errors are just in-flight
+		// subprocesses reporting that they were canceled, which is noise.
+		// cmdline.Main makes jiri die from the signal anyway.
+		if env != nil && env.Stderr != nil && ctx.Err() == nil {
 			fmt.Fprintf(env.Stderr, "ERROR: %s\n", err)
 		}
 		var exitCodeErr cmdline.ErrExitCode

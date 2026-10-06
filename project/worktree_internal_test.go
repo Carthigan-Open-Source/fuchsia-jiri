@@ -5,9 +5,11 @@
 package project
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"go.fuchsia.dev/jiri"
@@ -250,5 +252,23 @@ func TestCollectWorkspaceDestinations_SortedPaths(t *testing.T) {
 
 	if !reflect.DeepEqual(paths, expected) {
 		t.Errorf("expected sorted destinations %v, got %v", expected, paths)
+	}
+}
+
+func TestRunProjectsParallelStopsWhenCanceled(t *testing.T) {
+	checkout := &jiri.Checkout{Jobs: 2}
+	ctx, cancel := context.WithCancel(jiri.WithCheckout(t.Context(), checkout))
+	cancel()
+
+	var called atomic.Bool
+	err := runProjectsParallel(ctx, []Project{{Name: "p1"}, {Name: "p2"}}, func(p Project) error {
+		called.Store(true)
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("runProjectsParallel() = %v, want %s", err, context.Canceled)
+	}
+	if called.Load() {
+		t.Errorf("runProjectsParallel() ran a task after ctx was canceled")
 	}
 }
