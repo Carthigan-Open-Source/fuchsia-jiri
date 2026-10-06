@@ -95,8 +95,7 @@ func GetProjectStates(ctx context.Context, projects Projects, checkDirty bool) (
 			Project: project,
 		}
 		states[key] = state
-		// jirix is not threadsafe, so we make a clone for each goroutine.
-		go setProjectState(jiri.WithX(ctx, jirix.Clone(jiri.ContextOpts{})), state, checkDirty, sem)
+		go setProjectState(ctx, state, checkDirty, sem)
 	}
 	for range projects {
 		err := <-sem

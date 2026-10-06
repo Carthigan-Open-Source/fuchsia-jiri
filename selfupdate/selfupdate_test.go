@@ -64,7 +64,7 @@ func TestHasPrebuilt(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	_, err := downloadBinary(ts.URL, "abc123")
+	_, err := downloadBinary(t.Context(), ts.URL, "abc123")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestDoesNotHavePrebuilt(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	_, err := downloadBinary(ts.URL, "abc123")
+	_, err := downloadBinary(t.Context(), ts.URL, "abc123")
 	if err != updateNotAvailableErr {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestDownloadBinary(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	b, err := downloadBinary(ts.URL, "abc123")
+	b, err := downloadBinary(t.Context(), ts.URL, "abc123")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestDownloadBinaryHTTPError(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	_, err := downloadBinary(ts.URL, "abc123")
+	_, err := downloadBinary(t.Context(), ts.URL, "abc123")
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}

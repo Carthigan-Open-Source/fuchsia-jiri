@@ -75,9 +75,9 @@ func TestSnapshot(t *testing.T) {
 	// Create initial commits in the remote projects and use UpdateUniverse()
 	// to mirror them locally.
 	for i := 0; i < numProjects; i++ {
-		writeReadme(t, jiri.WithX(t.Context(), fake.X), fake.Projects[remoteProjectName(i)], "revision 1")
+		writeReadme(t, fake.Context(), fake.Projects[remoteProjectName(i)], "revision 1")
 	}
-	if err := project.UpdateUniverse(jiri.WithX(t.Context(), fake.X), project.UpdateUniverseParams{
+	if err := project.UpdateUniverse(fake.Context(), project.UpdateUniverseParams{
 		GC:                   true,
 		RunHooks:             true,
 		FetchPackages:        true,
@@ -97,7 +97,7 @@ func TestSnapshot(t *testing.T) {
 	}
 	defer os.Remove(tmpfile.Name())
 
-	if err := (&snapshotCmd{}).run(jiri.WithX(t.Context(), fake.X), []string{tmpfile.Name()}); err != nil {
+	if err := (&snapshotCmd{}).run(fake.Context(), []string{tmpfile.Name()}); err != nil {
 		t.Fatalf("%v", err)
 	}
 
@@ -110,7 +110,7 @@ func TestSnapshot(t *testing.T) {
 	}
 
 	snapshotFile := tmpfile.Name()
-	if err := project.CheckoutSnapshot(jiri.WithX(t.Context(), fake.X), snapshotFile, false, true /*run-hooks*/, true /*run-packages*/, project.DefaultHookTimeout, project.DefaultPackageTimeout, nil); err != nil {
+	if err := project.CheckoutSnapshot(fake.Context(), snapshotFile, false, true /*run-hooks*/, true /*run-packages*/, project.DefaultHookTimeout, project.DefaultPackageTimeout, nil); err != nil {
 		t.Fatalf("%s", err)
 	}
 	for i := range remoteProjects {
@@ -150,7 +150,7 @@ func TestCipdSnapshot(t *testing.T) {
 	}
 	defer os.Remove(tmpfile.Name())
 
-	if err := project.CreateSnapshot(jiri.WithX(t.Context(), fake.X), tmpfile.Name(), nil, nil, true /*cipdEnsureFlag*/, nil); err != nil {
+	if err := project.CreateSnapshot(fake.Context(), tmpfile.Name(), nil, nil, true /*cipdEnsureFlag*/, nil); err != nil {
 		t.Fatalf("%v", err)
 	}
 	pathExists := func(pkgPath string) bool {

@@ -1250,7 +1250,7 @@ func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
 			fmt.Fprintf(errFile, "Error for hook(%v) for project %q\n", hook.Name, hook.ProjectName)
 			cmdLine := filepath.Join(hook.ActionPath, hook.Action)
 			err = retry.Function(ctx, func() error {
-				cmdCtx, cancel := context.WithTimeout(context.Background(), time.Duration(runHookTimeout)*time.Minute)
+				cmdCtx, cancel := context.WithTimeout(ctx, time.Duration(runHookTimeout)*time.Minute)
 				defer cancel()
 				command := exec.CommandContext(cmdCtx, cmdLine)
 				command.Dir = hook.ActionPath

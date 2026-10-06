@@ -133,8 +133,7 @@ func GitGetConfig(key string) (string, error) {
 // X holds the execution environment for the jiri tool and related tools.  This
 // includes the jiri filesystem root directory.
 //
-// TODO(toddw): Other jiri state should be transitioned to this struct,
-// including the manifest and related operations.
+// Code receives an X through a context.Context; see WithX and FromContext.
 type X struct {
 	env    map[string]string
 	stdin  io.Reader

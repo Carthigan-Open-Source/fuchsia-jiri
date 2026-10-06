@@ -86,8 +86,8 @@ func getCLRefByCommit(ctx context.Context, gerritHost, revision string) (string,
 	if err != nil {
 		return "", fmt.Errorf("invalid gerrit host %q: %s", gerritHost, err)
 	}
-	g := gerrit.New(ctx, hostUrl)
-	cls, err := g.ListChangesByCommit(revision)
+	g := gerrit.New(hostUrl)
+	cls, err := g.ListChangesByCommit(ctx, revision)
 	if err != nil {
 		return "", fmt.Errorf("not able to get CL for revision %s: %s", revision, err)
 	}

@@ -258,7 +258,7 @@ func fetchFile(ctx context.Context, url string) ([]byte, error) {
 	const maxAttempts = 3
 
 	client := &http.Client{}
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +343,7 @@ func checkPackageACL(ctx context.Context, cipdPath, jsonDir string, c chan<- pac
 // names in "pkgs" should have trailing '/' removed before calling this
 // function.
 func CheckPackageACL(ctx context.Context, pkgs map[string]bool) error {
-	// Not declared as CheckPackageACL(jirix *jiri.X, pkgs map[*package.Package]bool)
+	// Not declared as CheckPackageACL(ctx, pkgs map[*package.Package]bool)
 	// due to import cycles. Package jiri/package imports jiri/cipd so here we cannot
 	// import jiri/package.
 	if err := Bootstrap(ctx); err != nil {
@@ -412,7 +412,7 @@ func Ensure(ctx context.Context, file, projectRoot string, timeout uint) error {
 	if err := Bootstrap(ctx); err != nil {
 		return err
 	}
-	cmdCtx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Minute)
+	cmdCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Minute)
 	defer cancel()
 	args := []string{
 		"ensure",
@@ -519,7 +519,7 @@ func CheckInstalled(ctx context.Context, file, projectRoot string) bool {
 	env = append(env, "CIPD_HTTP_USER_AGENT_PREFIX="+getUserAgent())
 	env = append(env, "CIPD_SIMPLE_TERMINAL_UI=1")
 
-	cmdCtx, cancel := context.WithTimeout(context.Background(), 1*time.Minute)
+	cmdCtx, cancel := context.WithTimeout(ctx, 1*time.Minute)
 	defer cancel()
 
 	cmd := exec.CommandContext(cmdCtx, jirix.CIPDPath(), args...)

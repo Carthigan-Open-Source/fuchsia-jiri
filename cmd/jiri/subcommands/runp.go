@@ -83,20 +83,8 @@ func (c *runpCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subcom
 type mapInput struct {
 	project.Project
 	key          project.ProjectKey
-	jirix        *jiri.X
 	index, total int
 	result       error
-}
-
-func newmapInput(ctx context.Context, project project.Project, key project.ProjectKey, index, total int) *mapInput {
-	jirix := jiri.FromContext(ctx)
-	return &mapInput{
-		Project: project,
-		key:     key,
-		jirix:   jirix.Clone(jiri.ContextOpts{}),
-		index:   index,
-		total:   total,
-	}
 }
 
 func projectNames(mapInputs map[project.ProjectKey]*mapInput) []string {
@@ -180,7 +168,7 @@ func (r *runner) Map(mr *simplemr.MR, key string, val any) error {
 	cmd := exec.Command(path, "-c", strings.Join(r.args, " "))
 	cmd.Env = envvar.MapToSlice(jirix.Env())
 	cmd.Dir = mi.Project.Path
-	cmd.Stdin = mi.jirix.Stdin()
+	cmd.Stdin = jirix.Stdin()
 	var stdoutCloser, stderrCloser io.Closer
 	if r.interactive {
 		cmd.Stdout = jirix.Stdout()
@@ -390,7 +378,6 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 		}
 		mapInputs[key] = &mapInput{
 			Project: localProject,
-			jirix:   jirix,
 			key:     key,
 		}
 		keys = append(keys, key)

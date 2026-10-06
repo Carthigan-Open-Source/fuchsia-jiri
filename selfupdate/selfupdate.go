@@ -47,7 +47,7 @@ func Update(ctx context.Context, force bool) error {
 	if force || commit != version.GitCommit {
 		// CIPD HTTP endpoint does not allow HTTP HEAD.
 		// Download the Jiri archive directly.
-		b, err := downloadBinary(JiriCIPDEndPoint, commit)
+		b, err := downloadBinary(ctx, JiriCIPDEndPoint, commit)
 		if err == updateNotAvailableErr {
 			return err
 		}
@@ -125,13 +125,17 @@ func getCurrentCommit(ctx context.Context, repository string) (string, error) {
 	return strings.Fields(out)[0], nil
 }
 
-func downloadBinary(endpoint, version string) ([]byte, error) {
+func downloadBinary(ctx context.Context, endpoint, version string) ([]byte, error) {
 	os := runtime.GOOS
 	if os == "darwin" {
 		os = "mac"
 	}
 	url := fmt.Sprintf("%s/%s-%s/+/git_revision:%s", endpoint, os, runtime.GOARCH, version)
-	res, err := http.Get(url)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

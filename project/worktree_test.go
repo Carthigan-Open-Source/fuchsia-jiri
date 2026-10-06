@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/project"
@@ -35,13 +34,13 @@ func TestWorktreeAdd(t *testing.T) {
 	}
 
 	// 1. Verify empty path fails.
-	if err := project.WorktreeAdd(jiri.WithX(t.Context(), fake.X), ""); err == nil {
+	if err := project.WorktreeAdd(fake.Context(), ""); err == nil {
 		t.Errorf("Expected WorktreeAdd with empty path to fail, but it succeeded")
 	}
 
 	// 2. Verify valid path succeeds.
 	wtRoot := filepath.Join(fake.X.Root, "wt-root")
-	if err := project.WorktreeAdd(jiri.WithX(t.Context(), fake.X), wtRoot); err != nil {
+	if err := project.WorktreeAdd(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeAdd failed: %v", err)
 	}
 
@@ -51,7 +50,7 @@ func TestWorktreeAdd(t *testing.T) {
 	}
 
 	// Verify registry.
-	wts, err := project.WorktreeList(jiri.WithX(t.Context(), fake.X))
+	wts, err := project.WorktreeList(fake.Context())
 	if err != nil {
 		t.Fatalf("WorktreeList failed: %v", err)
 	}
@@ -86,18 +85,18 @@ func TestWorktreeSync(t *testing.T) {
 	}
 
 	wtRoot := t.TempDir()
-	if err := project.WorktreeAdd(jiri.WithX(t.Context(), fake.X), wtRoot); err != nil {
+	if err := project.WorktreeAdd(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeAdd failed: %v", err)
 	}
 
 	// Verify initial sync state.
-	if err := project.WorktreeSync(jiri.WithX(t.Context(), fake.X), wtRoot); err != nil {
+	if err := project.WorktreeSync(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeSync failed: %v", err)
 	}
 
 	// Modify project-0 in parent workspace.
 	parentProjPath := filepath.Join(fake.X.Root, "path-0")
-	parentGit := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(parentProjPath))
+	parentGit := gitutil.New(fake.Context(), gitutil.RootDirOpt(parentProjPath))
 
 	baseRev, err := parentGit.CurrentRevision()
 	if err != nil {
@@ -122,12 +121,12 @@ func TestWorktreeSync(t *testing.T) {
 
 	// Run WorktreeSync. It should align the worktree with parent's sync point (snapshot),
 	// which is baseRev, not parentRev.
-	if err := project.WorktreeSync(jiri.WithX(t.Context(), fake.X), wtRoot); err != nil {
+	if err := project.WorktreeSync(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeSync failed: %v", err)
 	}
 
 	wtProjPath := filepath.Join(wtRoot, "path-0")
-	wtGit := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(wtProjPath))
+	wtGit := gitutil.New(fake.Context(), gitutil.RootDirOpt(wtProjPath))
 	wtRev, err := wtGit.CurrentRevision()
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +143,7 @@ func TestWorktreeSync(t *testing.T) {
 	}
 
 	// Run WorktreeSync. It should now fallback and align the worktree with parent's local revision.
-	if err := project.WorktreeSync(jiri.WithX(t.Context(), fake.X), wtRoot); err != nil {
+	if err := project.WorktreeSync(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeSync failed: %v", err)
 	}
 
@@ -158,7 +157,7 @@ func TestWorktreeSync(t *testing.T) {
 	}
 
 	// Run WorktreeSync again. It should be a no-op.
-	if err := project.WorktreeSync(jiri.WithX(t.Context(), fake.X), wtRoot); err != nil {
+	if err := project.WorktreeSync(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeSync failed: %v", err)
 	}
 }
@@ -182,7 +181,7 @@ func TestWorktreeRemove(t *testing.T) {
 	}
 
 	wtRoot := filepath.Join(fake.X.Root, "wt-root")
-	if err := project.WorktreeAdd(jiri.WithX(t.Context(), fake.X), wtRoot); err != nil {
+	if err := project.WorktreeAdd(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeAdd failed: %v", err)
 	}
 
@@ -192,7 +191,7 @@ func TestWorktreeRemove(t *testing.T) {
 	}
 
 	// Remove worktree.
-	if err := project.WorktreeRemove(jiri.WithX(t.Context(), fake.X), wtRoot, true); err != nil {
+	if err := project.WorktreeRemove(fake.Context(), wtRoot, true); err != nil {
 		t.Fatalf("WorktreeRemove failed: %v", err)
 	}
 }
@@ -217,7 +216,7 @@ func TestWorktreeRootProject(t *testing.T) {
 	}
 
 	wtRoot := filepath.Join(fake.X.Root, "wt-root")
-	if err := project.WorktreeAdd(jiri.WithX(t.Context(), fake.X), wtRoot); err != nil {
+	if err := project.WorktreeAdd(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeAdd failed: %v", err)
 	}
 
@@ -228,7 +227,7 @@ func TestWorktreeRootProject(t *testing.T) {
 	}
 
 	// Modify root project in parent repository.
-	gitParent := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.X.Root))
+	gitParent := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.X.Root))
 	baseRev, err := gitParent.CurrentRevision()
 	if err != nil {
 		t.Fatal(err)
@@ -250,11 +249,11 @@ func TestWorktreeRootProject(t *testing.T) {
 	}
 
 	// Sync worktree. It should align with snapshot (baseRev).
-	if err := project.WorktreeSync(jiri.WithX(t.Context(), fake.X), wtRoot); err != nil {
+	if err := project.WorktreeSync(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeSync failed: %v", err)
 	}
 
-	gitWt := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(wtRoot))
+	gitWt := gitutil.New(fake.Context(), gitutil.RootDirOpt(wtRoot))
 	wtRev, err := gitWt.CurrentRevision()
 	if err != nil {
 		t.Fatal(err)
@@ -276,7 +275,7 @@ func TestWorktreeRootProject(t *testing.T) {
 	}
 
 	// Sync worktree again. Now it should fallback and align with parentRev.
-	if err := project.WorktreeSync(jiri.WithX(t.Context(), fake.X), wtRoot); err != nil {
+	if err := project.WorktreeSync(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeSync failed: %v", err)
 	}
 
@@ -295,7 +294,7 @@ func TestWorktreeRootProject(t *testing.T) {
 	}
 
 	// Clean worktree.
-	if err := project.Clean(jiri.WithX(t.Context(), fake.X), wtRoot); err != nil {
+	if err := project.Clean(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("Clean failed: %v", err)
 	}
 
@@ -308,7 +307,7 @@ func TestWorktreeRootProject(t *testing.T) {
 		t.Errorf("Expected cleaned content 'root change', got %q", string(content))
 	}
 	// Remove worktree.
-	if err := project.WorktreeRemove(jiri.WithX(t.Context(), fake.X), wtRoot, true); err != nil {
+	if err := project.WorktreeRemove(fake.Context(), wtRoot, true); err != nil {
 		t.Fatalf("WorktreeRemove failed: %v", err)
 	}
 
@@ -350,7 +349,7 @@ func TestWorktreeProjectDeletion(t *testing.T) {
 
 	// 2. Create a worktree workspace
 	wtRoot := filepath.Join(fake.X.Root, "wt-root")
-	if err := project.WorktreeAdd(jiri.WithX(t.Context(), fake.X), wtRoot); err != nil {
+	if err := project.WorktreeAdd(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeAdd failed: %v", err)
 	}
 
@@ -393,7 +392,7 @@ func TestWorktreeProjectDeletion(t *testing.T) {
 	}
 
 	// 5. Run WorktreeSync in the worktree
-	if err := project.WorktreeSync(jiri.WithX(t.Context(), fake.X), wtRoot); err != nil {
+	if err := project.WorktreeSync(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeSync failed: %v", err)
 	}
 
@@ -422,7 +421,7 @@ func TestWorktreeRemoveSafety(t *testing.T) {
 	}
 
 	wtRoot := filepath.Join(fake.X.Root, "wt-root")
-	if err := project.WorktreeAdd(jiri.WithX(t.Context(), fake.X), wtRoot); err != nil {
+	if err := project.WorktreeAdd(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeAdd failed: %v", err)
 	}
 
@@ -434,12 +433,12 @@ func TestWorktreeRemoveSafety(t *testing.T) {
 	}
 
 	// Remove worktree without force. It should fail because of changes.
-	if err := project.WorktreeRemove(jiri.WithX(t.Context(), fake.X), wtRoot, false); err == nil {
+	if err := project.WorktreeRemove(fake.Context(), wtRoot, false); err == nil {
 		t.Errorf("Expected WorktreeRemove without force to fail when changes exist, but it succeeded")
 	}
 
 	// Remove worktree with force. It should succeed.
-	if err := project.WorktreeRemove(jiri.WithX(t.Context(), fake.X), wtRoot, true); err != nil {
+	if err := project.WorktreeRemove(fake.Context(), wtRoot, true); err != nil {
 		t.Fatalf("WorktreeRemove with force failed: %v", err)
 	}
 }
@@ -448,7 +447,7 @@ func TestWorktreeRemoveNonExistent(t *testing.T) {
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	wtRoot := filepath.Join(fake.X.Root, "nonexistent-wt")
-	err := project.WorktreeRemove(jiri.WithX(t.Context(), fake.X), wtRoot, false)
+	err := project.WorktreeRemove(fake.Context(), wtRoot, false)
 	if err == nil {
 		t.Errorf("Expected WorktreeRemove to fail for non-existent worktree, but it succeeded")
 	} else if !strings.Contains(err.Error(), "not found") {
@@ -475,7 +474,7 @@ func TestWorktreeRemoveForceBroken(t *testing.T) {
 	}
 
 	wtRoot := t.TempDir()
-	if err := project.WorktreeAdd(jiri.WithX(t.Context(), fake.X), wtRoot); err != nil {
+	if err := project.WorktreeAdd(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeAdd failed: %v", err)
 	}
 
@@ -492,7 +491,7 @@ func TestWorktreeRemoveForceBroken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := project.WorktreeRemove(jiri.WithX(t.Context(), fake.X), wtRoot, true); err != nil {
+	if err := project.WorktreeRemove(fake.Context(), wtRoot, true); err != nil {
 		t.Fatalf("Expected WorktreeRemove(force=true) to succeed on broken worktree, got: %v", err)
 	}
 

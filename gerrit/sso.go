@@ -127,7 +127,11 @@ func FetchFile(ctx context.Context, gerritHost, path string) ([]byte, error) {
 	const maxAttempts = 3
 	var b []byte
 	err := retry.Function(ctx, func() error {
-		resp, err := client.Get(downloadPath)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadPath, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			return err
 		}
@@ -152,7 +156,11 @@ func fetchFileWithJar(ctx context.Context, gerritHost, path string, jar http.Coo
 		Jar: jar,
 	}
 	downloadPath := gerritHost + path
-	resp, err := client.Get(downloadPath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

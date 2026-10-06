@@ -49,7 +49,7 @@ func addProjects(t *testing.T, fake *jiritest.FakeJiriRoot) []*project.Project {
 }
 
 func executeRunp(t *testing.T, fake *jiritest.FakeJiriRoot, cmd runpCmd, args ...string) string {
-	stdout, stderr, err := collectStdio(jiri.WithX(t.Context(), fake.X), args, cmd.run)
+	stdout, stderr, err := collectStdio(fake.Context(), args, cmd.run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestRunP(t *testing.T) {
 	}
 
 	git := func(dir string) *gitutil.Git {
-		return gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(dir))
+		return gitutil.New(fake.Context(), gitutil.RootDirOpt(dir))
 	}
 
 	newfile(rb, "untracked.go")

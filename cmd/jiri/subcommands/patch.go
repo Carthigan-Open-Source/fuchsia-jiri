@@ -167,9 +167,9 @@ func (c *patchCmd) run(ctx context.Context, args []string) error {
 			if err != nil {
 				return fmt.Errorf("invalid Gerrit host %q: %s", host, err)
 			}
-			g := gerrit.New(ctx, hostUrl)
+			g := gerrit.New(hostUrl)
 
-			change, err := g.GetChange(cl)
+			change, err := g.GetChange(ctx, cl)
 			if err != nil {
 				return err
 			}
@@ -194,12 +194,12 @@ func (c *patchCmd) run(ctx context.Context, args []string) error {
 		if err != nil {
 			return fmt.Errorf("invalid Gerrit host %q: %v", host, err)
 		}
-		g := gerrit.New(ctx, hostUrl)
+		g := gerrit.New(hostUrl)
 
 		var changes gerrit.CLList
 		branch := c.branch
 		if c.topic {
-			temp, err := g.ListOpenChangesByTopic(arg)
+			temp, err := g.ListOpenChangesByTopic(ctx, arg)
 			if err != nil {
 				return err
 			}
@@ -238,7 +238,7 @@ func (c *patchCmd) run(ctx context.Context, args []string) error {
 				// get related changes and build map.
 				// loop will only run once as we just need one change to build the map.
 				for _, change := range topicChanges {
-					relatedChanges, err = g.GetRelatedChanges(change.Number, change.Current_revision)
+					relatedChanges, err = g.GetRelatedChanges(ctx, change.Number, change.Current_revision)
 					if err != nil {
 						return err
 					}
@@ -276,7 +276,7 @@ func (c *patchCmd) run(ctx context.Context, args []string) error {
 				}
 			}
 		} else {
-			change, err := g.GetChange(cl)
+			change, err := g.GetChange(ctx, cl)
 			if err != nil {
 				return err
 			}

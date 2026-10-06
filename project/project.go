@@ -969,7 +969,11 @@ func LoadSnapshotFile(ctx context.Context, snapshot string) (Projects, Hooks, Pa
 			return nil, nil, nil, fmt.Errorf("%q is neither a URL nor a valid file path", snapshot)
 		}
 		jirix.Logger.Infof("Getting snapshot from URL %q", u)
-		resp, err := http.Get(u.String())
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("Error getting snapshot from URL %q: %v", u, err)
 		}

@@ -90,7 +90,7 @@ func NewCommander(args []string) (*subcommands.Commander, error) {
 //	func (c *fooCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subcommands.ExitStatus {
 //		executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 //	}
-//	func (c *fooCmd) run(jirix *jiri.X, args []string) error {
+//	func (c *fooCmd) run(ctx context.Context, args []string) error {
 //		// ... actual implementation of the command
 //	}
 func executeWrapper(ctx context.Context, f func(ctx context.Context, args []string) error, topLevelFlags jiri.TopLevelFlags, args []string) subcommands.ExitStatus {

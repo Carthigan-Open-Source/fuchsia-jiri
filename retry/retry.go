@@ -79,11 +79,20 @@ func Function(ctx context.Context, fn func() error, task string, opts ...RetryOp
 		if err = fn(); err == nil {
 			return nil
 		}
+		// fn most likely failed because ctx is done, so retrying (or
+		// logging that we will) would be pointless.
+		if ctx.Err() != nil {
+			return fmt.Errorf("%q canceled after %d attempts: %w (last error: %w)", task, i, context.Cause(ctx), err)
+		}
 		if i < attempts {
 			jirix.Logger.Errorf("%s\n\n", err)
 			backoffInterval := backoff.nextBackoff()
 			jirix.Logger.Infof("Wait for %s before next attempt...: %s\n\n", backoffInterval, task)
-			time.Sleep(backoffInterval)
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("%q canceled after %d attempts: %w (last error: %w)", task, i, context.Cause(ctx), err)
+			case <-time.After(backoffInterval):
+			}
 		}
 	}
 	if attempts > 1 {

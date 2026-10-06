@@ -83,22 +83,17 @@ type CLOpts struct {
 
 // Gerrit records a hostname of a Gerrit instance.
 type Gerrit struct {
-	host  *url.URL
-	jirix *jiri.X
+	host *url.URL
 }
 
 // New is the Gerrit factory.
-func New(ctx context.Context, host *url.URL) *Gerrit {
-	jirix := jiri.FromContext(ctx)
-	return &Gerrit{
-		host:  host,
-		jirix: jirix,
-	}
+func New(host *url.URL) *Gerrit {
+	return &Gerrit{host: host}
 }
 
 // PostReview posts a review to the given Gerrit reference.
-func (g *Gerrit) PostReview(ref string, message string, labels map[string]string) (e error) {
-	cred, err := hostCredentials(jiri.WithX(context.TODO(), g.jirix), g.host)
+func (g *Gerrit) PostReview(ctx context.Context, ref string, message string, labels map[string]string) (e error) {
+	cred, err := hostCredentials(ctx, g.host)
 	if err != nil {
 		return err
 	}
@@ -125,7 +120,7 @@ func (g *Gerrit) PostReview(ref string, message string, labels map[string]string
 
 	// Post the review.
 	method, body := "POST", bytes.NewReader(encodedBytes)
-	req, err := http.NewRequest(method, url, body)
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		return fmt.Errorf("NewRequest(%q, %q, %v) failed: %v", method, url, body, err)
 	}
@@ -148,8 +143,8 @@ type Topic struct {
 }
 
 // SetTopic sets the topic of the given Gerrit reference.
-func (g *Gerrit) SetTopic(cl string, opts CLOpts) (e error) {
-	cred, err := hostCredentials(jiri.WithX(context.TODO(), g.jirix), g.host)
+func (g *Gerrit) SetTopic(ctx context.Context, cl string, opts CLOpts) (e error) {
+	cred, err := hostCredentials(ctx, g.host)
 	if err != nil {
 		return err
 	}
@@ -161,7 +156,7 @@ func (g *Gerrit) SetTopic(cl string, opts CLOpts) (e error) {
 
 	url := fmt.Sprintf("%s/a/changes/%s/topic", g.host, cl)
 	method, body := "PUT", bytes.NewReader(data)
-	req, err := http.NewRequest(method, url, body)
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		return fmt.Errorf("NewRequest(%q, %q, %v) failed: %v", method, url, body, err)
 	}
@@ -338,8 +333,8 @@ func parsePresubmitTestType(match string) PresubmitTestType {
 	return ret
 }
 
-func makeRequest(method, url string, body io.Reader, cred *credentials) (*http.Response, error) {
-	req, err := http.NewRequest(method, url, body)
+func makeRequest(ctx context.Context, method, url string, body io.Reader, cred *credentials) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		return nil, fmt.Errorf("NewRequest(%q, %q, %v) failed: %v", method, url, body, err)
 	}
@@ -367,13 +362,13 @@ func makeRequest(method, url string, body io.Reader, cred *credentials) (*http.R
 // See the following links for more details about Gerrit search syntax:
 // - https://gerrit-review.googlesource.com/Documentation/rest-api-changes.html#list-changes
 // - https://gerrit-review.googlesource.com/Documentation/user-search.html
-func (g *Gerrit) Query(query string) (_ CLList, e error) {
+func (g *Gerrit) Query(ctx context.Context, query string) (_ CLList, e error) {
 	u, err := url.Parse(g.host.String())
 	if err != nil {
 		return nil, err
 	}
 	u.Path = "/changes/"
-	cred, _ := hostCredentials(jiri.WithX(context.TODO(), g.jirix), g.host)
+	cred, _ := hostCredentials(ctx, g.host)
 	if cred != nil {
 		// Gerrit requires prefixing the endpoint URL with /a/ for authentication.
 		u.Path = "/a" + u.Path
@@ -388,7 +383,7 @@ func (g *Gerrit) Query(query string) (_ CLList, e error) {
 
 	var body io.Reader
 	method, body := "GET", nil
-	res, err := makeRequest(method, url, body, cred)
+	res, err := makeRequest(ctx, method, url, body, cred)
 	if err != nil {
 		return nil, err
 	}
@@ -396,17 +391,17 @@ func (g *Gerrit) Query(query string) (_ CLList, e error) {
 	return parseQueryResults(res.Body)
 }
 
-func (g *Gerrit) ListOpenChangesByTopic(topic string) (CLList, error) {
-	return g.Query("topic:\"" + topic + "\" status:open")
+func (g *Gerrit) ListOpenChangesByTopic(ctx context.Context, topic string) (CLList, error) {
+	return g.Query(ctx, "topic:\""+topic+"\" status:open")
 }
 
-func (g *Gerrit) ListChangesByCommit(commit string) (CLList, error) {
-	return g.Query(fmt.Sprintf("commit:%s", commit))
+func (g *Gerrit) ListChangesByCommit(ctx context.Context, commit string) (CLList, error) {
+	return g.Query(ctx, fmt.Sprintf("commit:%s", commit))
 }
 
 // GetChange returns a Change object for the given changeId number.
-func (g *Gerrit) GetChange(changeNumber int) (*Change, error) {
-	clList, err := g.Query(fmt.Sprintf("change:%d", changeNumber))
+func (g *Gerrit) GetChange(ctx context.Context, changeNumber int) (*Change, error) {
+	clList, err := g.Query(ctx, fmt.Sprintf("change:%d", changeNumber))
 	if err != nil {
 		return nil, err
 	}
@@ -421,13 +416,13 @@ func (g *Gerrit) GetChange(changeNumber int) (*Change, error) {
 	return &clList[0], nil
 }
 
-func (g *Gerrit) GetRelatedChanges(changeNumber int, revisionId string) (*RelatedChanges, error) {
+func (g *Gerrit) GetRelatedChanges(ctx context.Context, changeNumber int, revisionId string) (*RelatedChanges, error) {
 	u, err := url.Parse(g.host.String())
 	if err != nil {
 		return nil, err
 	}
 	u.Path = fmt.Sprintf("/changes/%d/revisions/%s/related", changeNumber, revisionId)
-	cred, _ := hostCredentials(jiri.WithX(context.TODO(), g.jirix), g.host)
+	cred, _ := hostCredentials(ctx, g.host)
 	if cred != nil {
 		// Gerrit requires prefixing the endpoint URL with /a/ for authentication.
 		u.Path = "/a" + u.Path
@@ -436,7 +431,7 @@ func (g *Gerrit) GetRelatedChanges(changeNumber int, revisionId string) (*Relate
 
 	var body io.Reader
 	method, body := "GET", nil
-	res, err := makeRequest(method, url, body, cred)
+	res, err := makeRequest(ctx, method, url, body, cred)
 	if err != nil {
 		return nil, err
 	}
@@ -458,8 +453,8 @@ func (g *Gerrit) GetRelatedChanges(changeNumber int, revisionId string) (*Relate
 	return &rc, nil
 }
 
-func (g *Gerrit) GetChangeByID(changeID string) (*Change, error) {
-	clList, err := g.Query(fmt.Sprintf("%s", changeID))
+func (g *Gerrit) GetChangeByID(ctx context.Context, changeID string) (*Change, error) {
+	clList, err := g.Query(ctx, fmt.Sprintf("%s", changeID))
 	if err != nil {
 		return nil, err
 	}
@@ -479,8 +474,8 @@ func (g *Gerrit) GetChangeURL(changeNumber int) string {
 }
 
 // Submit submits the given changelist through Gerrit.
-func (g *Gerrit) Submit(changeID string) (e error) {
-	cred, err := hostCredentials(jiri.WithX(context.TODO(), g.jirix), g.host)
+func (g *Gerrit) Submit(ctx context.Context, changeID string) (e error) {
+	cred, err := hostCredentials(ctx, g.host)
 	if err != nil {
 		return err
 	}
@@ -501,7 +496,7 @@ func (g *Gerrit) Submit(changeID string) (e error) {
 	url := fmt.Sprintf("%s/a/changes/%s/submit", g.host, changeID)
 	var body io.Reader
 	method, body := "POST", bytes.NewReader(encodedBytes)
-	req, err := http.NewRequest(method, url, body)
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		return fmt.Errorf("NewRequest(%q, %q, %v) failed: %v", method, url, body, err)
 	}

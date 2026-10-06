@@ -213,10 +213,10 @@ func (c *diffCmd) getDiff(ctx context.Context, snapshot1, snapshot2 string) (*Di
 			} else if hostUrl, err := url.Parse(p1.GerritHost); err != nil {
 				diffP.Error = fmt.Sprintf("invalid gerrit host %q: %s", p2.GerritHost, err)
 			} else {
-				g := gerrit.New(ctx, hostUrl)
+				g := gerrit.New(hostUrl)
 				revision := p2.Revision
 				for i := uint(0); i < c.maxCls && revision != p1.Revision; i++ {
-					cls, err := g.ListChangesByCommit(revision)
+					cls, err := g.ListChangesByCommit(ctx, revision)
 					if err != nil {
 						diffP.Error = fmt.Sprintf("not able to get CL for revision %s: %s", revision, err)
 						break

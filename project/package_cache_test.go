@@ -1130,7 +1130,7 @@ func TestWorkspaceDestination_MultiInstanceOrder(t *testing.T) {
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
 	cacheDir := fake.X.PackageCacheDir()
-	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), cacheDir)
+	cache := project.NewPackageCache(cacheDir)
 
 	i1 := project.PackageCacheInstance{Name: "pkgA", Version: "v1", InstanceID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 	i2 := project.PackageCacheInstance{Name: "pkgB", Version: "v1", InstanceID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
@@ -1149,7 +1149,7 @@ func TestWorkspaceDestination_MultiInstanceOrder(t *testing.T) {
 		Instances: []project.PackageCacheInstance{i1, i2}, // i2 should overwrite i1
 	}
 
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1169,7 +1169,7 @@ func TestWorkspaceDestination_MultiInstanceFallbackPreservesAllInstances(t *test
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
 	cacheDir := fake.X.PackageCacheDir()
-	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), cacheDir)
+	cache := project.NewPackageCache(cacheDir)
 
 	i1 := project.PackageCacheInstance{Name: "pkgA", Version: "v1", InstanceID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 	i2 := project.PackageCacheInstance{Name: "pkgB", Version: "v1", InstanceID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
@@ -1193,7 +1193,7 @@ func TestWorkspaceDestination_MultiInstanceFallbackPreservesAllInstances(t *test
 	// triggering the full fallback CopyPath branch for all instances.
 	os.MkdirAll(filepath.Join(destDir, "fileB.txt", "sub"), 0755)
 
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatal("dest.Link failed during fallback:", err)
 	}
 
@@ -1213,7 +1213,7 @@ func TestWorkspaceDestination_FallbackCopyCleansPartialHardlinks(t *testing.T) {
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
 	cacheDir := fake.X.PackageCacheDir()
-	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), cacheDir)
+	cache := project.NewPackageCache(cacheDir)
 
 	i1 := project.PackageCacheInstance{Name: "pkgA", Version: "v1", InstanceID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 	d1 := cache.InstanceDir(i1)
@@ -1230,7 +1230,7 @@ func TestWorkspaceDestination_FallbackCopyCleansPartialHardlinks(t *testing.T) {
 	// Pre-create conflicting directory at file.txt in destDir to trigger linkDirectoryTreeWithOverwrite failure
 	os.MkdirAll(filepath.Join(destDir, "file.txt", "sub"), 0755)
 
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatal("Link failed:", err)
 	}
 
@@ -1342,7 +1342,7 @@ func TestWorktreePackageIndex_MultiPlatformResolution(t *testing.T) {
 		pkg.Key(): pkg,
 	}
 
-	index, err := project.LoadWorktreePackageIndex(jiri.WithX(t.Context(), fake.X), pkgs)
+	index, err := project.LoadWorktreePackageIndex(fake.Context(), pkgs)
 	if err != nil {
 		t.Fatalf("LoadWorktreePackageIndex failed: %v", err)
 	}
@@ -1393,7 +1393,7 @@ func TestWorktreePackageIndex_RawInstanceIDVersion(t *testing.T) {
 		pkg.Key(): pkg,
 	}
 
-	index, err := project.LoadWorktreePackageIndex(jiri.WithX(t.Context(), fake.X), pkgs)
+	index, err := project.LoadWorktreePackageIndex(fake.Context(), pkgs)
 	if err != nil {
 		t.Fatalf("LoadWorktreePackageIndex failed: %v", err)
 	}
@@ -1560,7 +1560,7 @@ func TestWorkspaceDestination_AttachInPlace(t *testing.T) {
 	}
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
-	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(fake.X.PackageCacheDir())
 
 	inst := project.PackageCacheInstance{
 		Name:       "test/pkg",
@@ -1581,7 +1581,7 @@ func TestWorkspaceDestination_AttachInPlace(t *testing.T) {
 	}
 
 	// First link creates the directory and hardlinks
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("first dest.Link failed: %v", err)
 	}
 
@@ -1605,7 +1605,7 @@ func TestWorkspaceDestination_AttachInPlace(t *testing.T) {
 	}
 
 	// Second link should attach in-place without removing the directory
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("second dest.Link failed: %v", err)
 	}
 
@@ -1641,7 +1641,7 @@ func TestWorkspaceDestination_AttachInPlace_MismatchWipesAndRelinks(t *testing.T
 	}
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
-	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(fake.X.PackageCacheDir())
 
 	inst := project.PackageCacheInstance{
 		Name:       "test/pkg",
@@ -1661,7 +1661,7 @@ func TestWorkspaceDestination_AttachInPlace_MismatchWipesAndRelinks(t *testing.T
 		Instances: []project.PackageCacheInstance{inst},
 	}
 
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("first dest.Link failed: %v", err)
 	}
 
@@ -1682,7 +1682,7 @@ func TestWorkspaceDestination_AttachInPlace_MismatchWipesAndRelinks(t *testing.T
 	}
 
 	// Because of extraneousFile, canAttachInPlace must fail, wiping destDir and removing extraneousFile
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("second dest.Link failed: %v", err)
 	}
 
@@ -1708,7 +1708,7 @@ func TestWorkspaceDestination_AttachInPlace_Symlinks(t *testing.T) {
 	t.Run("InternalRelativeSymlinkAttachesInPlace", func(t *testing.T) {
 		fake := jiritest.NewFakeJiriRoot(t)
 		fake.X.PackageCacheEnabled = true
-		cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
+		cache := project.NewPackageCache(fake.X.PackageCacheDir())
 
 		inst := project.PackageCacheInstance{
 			Name:       "test/symlinks-internal",
@@ -1732,7 +1732,7 @@ func TestWorkspaceDestination_AttachInPlace_Symlinks(t *testing.T) {
 			Instances: []project.PackageCacheInstance{inst},
 		}
 
-		if err := dest.Link(fake.X.Root, cache); err != nil {
+		if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 			t.Fatalf("first dest.Link failed: %v", err)
 		}
 
@@ -1747,7 +1747,7 @@ func TestWorkspaceDestination_AttachInPlace_Symlinks(t *testing.T) {
 			t.Fatal("failed to remove stamp")
 		}
 
-		if err := dest.Link(fake.X.Root, cache); err != nil {
+		if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 			t.Fatalf("second dest.Link failed: %v", err)
 		}
 
@@ -1769,7 +1769,7 @@ func TestWorkspaceDestination_AttachInPlace_Symlinks(t *testing.T) {
 	t.Run("ExternalRelativeSymlinkFallsBack", func(t *testing.T) {
 		fake := jiritest.NewFakeJiriRoot(t)
 		fake.X.PackageCacheEnabled = true
-		cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
+		cache := project.NewPackageCache(fake.X.PackageCacheDir())
 
 		inst := project.PackageCacheInstance{
 			Name:       "test/symlinks-external",
@@ -1790,7 +1790,7 @@ func TestWorkspaceDestination_AttachInPlace_Symlinks(t *testing.T) {
 			Instances: []project.PackageCacheInstance{inst},
 		}
 
-		if err := dest.Link(fake.X.Root, cache); err != nil {
+		if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 			t.Fatalf("first dest.Link failed: %v", err)
 		}
 
@@ -1813,7 +1813,7 @@ func TestWorkspaceDestination_AttachInPlace_Symlinks(t *testing.T) {
 		// Because fixSymlinksAfterRestoration rewrote the symlink in destDir to resolve relative to destDir,
 		// targetDest differs from targetInst in instDir. canAttachInPlace must return false,
 		// falling back to wiping and reconstructing destDir.
-		if err := dest.Link(fake.X.Root, cache); err != nil {
+		if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 			t.Fatalf("second dest.Link failed: %v", err)
 		}
 
@@ -1841,7 +1841,7 @@ func TestWorkspaceDestination_AttachInPlace_MultiInstanceOverlap(t *testing.T) {
 
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
-	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(fake.X.PackageCacheDir())
 
 	inst1 := project.PackageCacheInstance{
 		Name:       "test/multi-base",
@@ -1876,7 +1876,7 @@ func TestWorkspaceDestination_AttachInPlace_MultiInstanceOverlap(t *testing.T) {
 	}
 
 	// First link creates the directory, layering inst2 over inst1
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("first dest.Link failed: %v", err)
 	}
 
@@ -1899,7 +1899,7 @@ func TestWorkspaceDestination_AttachInPlace_MultiInstanceOverlap(t *testing.T) {
 	// Because inst2 overlays inst1 with identical relative paths, evaluating instances
 	// in reverse order allows canAttachInPlace to recognize the existing tree in-place
 	// without wiping the directory.
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("second dest.Link failed: %v", err)
 	}
 
@@ -1921,7 +1921,7 @@ func TestWorkspaceDestination_AttachInPlace_IgnoresRuntimeArtifacts(t *testing.T
 	}
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
-	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(fake.X.PackageCacheDir())
 
 	inst := project.PackageCacheInstance{
 		Name:       "test/pkg",
@@ -1941,7 +1941,7 @@ func TestWorkspaceDestination_AttachInPlace_IgnoresRuntimeArtifacts(t *testing.T
 		Instances: []project.PackageCacheInstance{inst},
 	}
 
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("first dest.Link failed: %v", err)
 	}
 
@@ -1975,7 +1975,7 @@ func TestWorkspaceDestination_AttachInPlace_IgnoresRuntimeArtifacts(t *testing.T
 	}
 
 	// Re-linking should attach in-place and preserve the directory
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("second dest.Link failed: %v", err)
 	}
 
@@ -2010,7 +2010,7 @@ func TestWorkspaceDestination_AttachInPlace_NestedDestination(t *testing.T) {
 	}
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
-	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(fake.X.PackageCacheDir())
 
 	parentInst := project.PackageCacheInstance{
 		Name:       "parent/pkg",
@@ -2045,10 +2045,10 @@ func TestWorkspaceDestination_AttachInPlace_NestedDestination(t *testing.T) {
 	}
 
 	// Link parent first, then child
-	if err := parentDest.Link(fake.X.Root, cache); err != nil {
+	if err := parentDest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("parentDest.Link failed: %v", err)
 	}
-	if err := childDest.Link(fake.X.Root, cache); err != nil {
+	if err := childDest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("childDest.Link failed: %v", err)
 	}
 
@@ -2065,7 +2065,7 @@ func TestWorkspaceDestination_AttachInPlace_NestedDestination(t *testing.T) {
 	}
 
 	// Re-link parent: should attach in-place and ignore child directory
-	if err := parentDest.Link(fake.X.Root, cache); err != nil {
+	if err := parentDest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("second parentDest.Link failed: %v", err)
 	}
 
@@ -2092,7 +2092,7 @@ func TestWorkspaceDestination_AttachInPlace_SymlinkCanonicalization(t *testing.T
 	}
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
-	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(fake.X.PackageCacheDir())
 
 	inst := project.PackageCacheInstance{
 		Name:       "toolchain/pkg",
@@ -2118,7 +2118,7 @@ func TestWorkspaceDestination_AttachInPlace_SymlinkCanonicalization(t *testing.T
 		Instances: []project.PackageCacheInstance{inst},
 	}
 
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("first dest.Link failed: %v", err)
 	}
 
@@ -2146,7 +2146,7 @@ func TestWorkspaceDestination_AttachInPlace_SymlinkCanonicalization(t *testing.T
 	}
 
 	// Re-linking should canonicalize ./clang to match clang and attach in-place
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("second dest.Link failed: %v", err)
 	}
 
@@ -2168,7 +2168,7 @@ func TestWorkspaceDestination_AttachInPlace_SymlinkCanonicalization(t *testing.T
 	if !stamp.Remove() {
 		t.Fatal("failed to remove stamp")
 	}
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("third dest.Link failed: %v", err)
 	}
 	target, err := os.Readlink(destSymlink)
@@ -2186,7 +2186,7 @@ func TestWorkspaceDestination_AttachInPlace_SymlinkCanonicalization(t *testing.T
 	if !stamp.Remove() {
 		t.Fatal("failed to remove stamp")
 	}
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("fourth dest.Link failed: %v", err)
 	}
 	target, err = os.Readlink(destSymlink)
@@ -2205,7 +2205,7 @@ func TestMigratePackageCacheToStandalone_EmptyStampQueuesFetch(t *testing.T) {
 	}
 
 	fake := jiritest.NewFakeJiriRoot(t)
-	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(fake.X.PackageCacheDir())
 
 	rawIID := "GvbSt6gklhdVYRp9r7bot-rllr0smxfv9rAElX3K798C"
 	pkg := project.Package{
@@ -2236,7 +2236,7 @@ func TestMigratePackageCacheToStandalone_EmptyStampQueuesFetch(t *testing.T) {
 	pkgs := project.Packages{
 		pkg.Key(): pkg,
 	}
-	fetchPkgs, err := project.MigratePackageCacheToStandalone(jiri.WithX(t.Context(), fake.X), pkgs, cache)
+	fetchPkgs, err := project.MigratePackageCacheToStandalone(fake.Context(), pkgs, cache)
 	if err != nil {
 		t.Fatalf("MigratePackageCacheToStandalone failed: %v", err)
 	}
@@ -2260,7 +2260,7 @@ func TestWorkspaceDestination_MultiInstanceCIPDSymlinks(t *testing.T) {
 
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
-	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(fake.X.PackageCacheDir())
 
 	// Create underlying files in .jiri_root/packages/.cipd/pkgs/0/_current/
 	cipdCurrentDir := filepath.Join(fake.X.PackageCacheDir(), ".cipd", "pkgs", "0", "_current")
@@ -2333,7 +2333,7 @@ func TestWorkspaceDestination_MultiInstanceCIPDSymlinks(t *testing.T) {
 		Instances: []project.PackageCacheInstance{inst1, inst2, inst3},
 	}
 
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("dest.Link failed: %v", err)
 	}
 
@@ -2361,7 +2361,7 @@ func TestWorkspaceDestination_MultiInstanceCIPDSymlinks(t *testing.T) {
 	if !stamp.Remove() {
 		t.Fatal("failed to remove stamp")
 	}
-	if err := dest.Link(fake.X.Root, cache); err != nil {
+	if err := dest.Link(fake.Context(), fake.X.Root, cache); err != nil {
 		t.Fatalf("second dest.Link failed: %v", err)
 	}
 	if got, err := os.ReadFile(filepath.Join(destDir, "04", "first.debug")); err != nil || string(got) != "first-debug-elf" {

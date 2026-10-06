@@ -33,7 +33,7 @@ func TestSourceManifest(t *testing.T) {
 		rb := ""
 		if i == 2 {
 			rb = "test-branch"
-			g := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[remoteProjectName(i)]))
+			g := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Projects[remoteProjectName(i)]))
 			if err := g.CreateAndCheckoutBranch(rb); err != nil {
 				t.Fatal(err)
 			}
@@ -51,9 +51,9 @@ func TestSourceManifest(t *testing.T) {
 	// Create initial commits in the remote projects and use UpdateUniverse()
 	// to mirror them locally.
 	for i := 0; i < numProjects; i++ {
-		writeReadme(t, jiri.WithX(t.Context(), fake.X), fake.Projects[remoteProjectName(i)], fmt.Sprintf("proj %d", i))
+		writeReadme(t, fake.Context(), fake.Projects[remoteProjectName(i)], fmt.Sprintf("proj %d", i))
 	}
-	if err := project.UpdateUniverse(jiri.WithX(t.Context(), fake.X), project.UpdateUniverseParams{
+	if err := project.UpdateUniverse(fake.Context(), project.UpdateUniverseParams{
 		GC:                   true,
 		RunHooks:             true,
 		FetchPackages:        true,
@@ -64,7 +64,7 @@ func TestSourceManifest(t *testing.T) {
 	}
 
 	// test when current revision is not in any branch
-	writeReadme(t, jiri.WithX(t.Context(), fake.X), filepath.Join(fake.X.Root, localProjectName(3)), "file")
+	writeReadme(t, fake.Context(), filepath.Join(fake.X.Root, localProjectName(3)), "file")
 
 	// Get local revision
 	paths := []string{"manifest"}
@@ -73,7 +73,7 @@ func TestSourceManifest(t *testing.T) {
 	}
 	revMap := make(map[string]string)
 	for _, path := range paths {
-		scm := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(filepath.Join(fake.X.Root, path)))
+		scm := gitutil.New(fake.Context(), gitutil.RootDirOpt(filepath.Join(fake.X.Root, path)))
 		if rev, err := scm.CurrentRevision(); err != nil {
 			t.Fatal(err)
 		} else {
@@ -91,7 +91,7 @@ func TestSourceManifest(t *testing.T) {
 	}
 	defer os.Remove(smTmpfile.Name())
 
-	if err := (&sourceManifestCmd{}).run(jiri.WithX(t.Context(), fake.X), []string{smTmpfile.Name()}); err != nil {
+	if err := (&sourceManifestCmd{}).run(fake.Context(), []string{smTmpfile.Name()}); err != nil {
 		t.Fatalf("%s", err)
 	}
 

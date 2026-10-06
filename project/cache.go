@@ -31,7 +31,7 @@ import (
 //     instances into each workspace destination directory and writes .jiri_cache_hash as an atomic JSON stamp.
 func RunUnifiedPackageCachePipeline(ctx context.Context, activePkgs Packages, fetchTimeout uint) error {
 	jirix := jiri.FromContext(ctx)
-	cache := NewPackageCache(ctx, jirix.PackageCacheDir())
+	cache := NewPackageCache(jirix.PackageCacheDir())
 
 	// Acquire exclusive lock on .cache.lock covering all migrations and pipeline stages.
 	unlock, err := cache.Lock()
@@ -66,14 +66,14 @@ func RunUnifiedPackageCachePipeline(ctx context.Context, activePkgs Packages, fe
 
 	// Native CIPD Cache Synchronization & Pruning (package_cache.go)
 	if len(index.Instances) > 0 {
-		if err := cache.Sync(index.EnsureFile(), fetchTimeout); err != nil {
+		if err := cache.Sync(ctx, index.EnsureFile(), fetchTimeout); err != nil {
 			return err
 		}
 	}
 
 	// Workspace Hardlink Forest Construction (workspace_destination.go)
 	for _, dest := range index.DestinationsFor(jirix.Root) {
-		if err := dest.Link(jirix.Root, cache); err != nil {
+		if err := dest.Link(ctx, jirix.Root, cache); err != nil {
 			return fmt.Errorf("failed to link destination %s: %w", dest.RelPath, err)
 		}
 	}

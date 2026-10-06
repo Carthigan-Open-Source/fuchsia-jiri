@@ -22,18 +22,12 @@ import (
 // `instances/<instance_id>`, manages the global non-blocking synchronization lock
 // (`.cache.lock`), and coordinates CIPD ensure synchronization and pruning.
 type PackageCache struct {
-	jirix *jiri.X
-	root  string
+	root string
 }
 
 // NewPackageCache constructs a new PackageCache manager for the specified cache root.
-// It initializes the cache struct with the provided Jiri environment.
-func NewPackageCache(ctx context.Context, root string) *PackageCache {
-	jirix := jiri.FromContext(ctx)
-	return &PackageCache{
-		jirix: jirix,
-		root:  root,
-	}
+func NewPackageCache(root string) *PackageCache {
+	return &PackageCache{root: root}
 }
 
 // Root returns the root directory of the package cache.
@@ -78,7 +72,8 @@ func (c *PackageCache) Lock() (unlock func(), err error) {
 // It writes the ensure specification to `instance_master.ensure` and invokes CIPD ensure,
 // which validates, repairs, downloads, and natively prunes unreferenced instances
 // under `instances/<instance_id>`. The caller must hold cache.Lock() before calling Sync.
-func (c *PackageCache) Sync(ensureFile *CIPDEnsureFile, timeout uint) error {
+func (c *PackageCache) Sync(ctx context.Context, ensureFile *CIPDEnsureFile, timeout uint) error {
+	jirix := jiri.FromContext(ctx)
 	if err := os.MkdirAll(c.root, 0755); err != nil {
 		return err
 	}
@@ -99,15 +94,15 @@ func (c *PackageCache) Sync(ensureFile *CIPDEnsureFile, timeout uint) error {
 	}
 
 	masterEnsurePath := filepath.Join(c.root, "instance_master.ensure")
-	if err := ensureFile.Write(masterEnsurePath, c.jirix.CipdParanoidMode); err != nil {
+	if err := ensureFile.Write(masterEnsurePath, jirix.CipdParanoidMode); err != nil {
 		return err
 	}
 	defer os.Remove(masterEnsurePath)
 
-	c.jirix.TimerPush("cipd package cache sync")
-	defer c.jirix.TimerPop()
+	jirix.TimerPush("cipd package cache sync")
+	defer jirix.TimerPop()
 
-	return cipd.Ensure(jiri.WithX(context.TODO(), c.jirix), masterEnsurePath, c.root, timeout)
+	return cipd.Ensure(ctx, masterEnsurePath, c.root, timeout)
 }
 
 // removeCIPDPkgForInstance removes the .cipd/pkgs metadata directory associated

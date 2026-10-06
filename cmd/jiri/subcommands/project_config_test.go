@@ -8,21 +8,20 @@ import (
 	"strconv"
 	"testing"
 
-	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/project"
 )
 
 func testConfig(t *testing.T, fake *jiritest.FakeJiriRoot, localProjects []project.Project, cmd projectConfigCmd) {
-	p, err := project.ProjectAtPath(jiri.WithX(t.Context(), fake.X), localProjects[1].Path)
+	p, err := project.ProjectAtPath(fake.Context(), localProjects[1].Path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	oldConfig := p.LocalConfig
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
-	if p, err = project.ProjectAtPath(jiri.WithX(t.Context(), fake.X), localProjects[1].Path); err != nil {
+	if p, err = project.ProjectAtPath(fake.Context(), localProjects[1].Path); err != nil {
 		t.Fatal(err)
 	}
 	newConfig := p.LocalConfig

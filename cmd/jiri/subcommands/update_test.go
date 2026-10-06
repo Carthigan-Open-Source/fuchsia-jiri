@@ -43,7 +43,7 @@ func TestUpdateGC(t *testing.T) {
 		rebaseTracked: true,
 	}
 
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatalf("update command failed: %v", err)
 	}
 

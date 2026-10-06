@@ -50,7 +50,7 @@ func setupUniverse(t *testing.T) ([]project.Project, *jiritest.FakeJiriRoot) {
 
 	// Create initial commit in each repo.
 	for _, remoteProjectDir := range fake.Projects {
-		writeReadme(t, jiri.WithX(t.Context(), fake.X), remoteProjectDir, "initial readme")
+		writeReadme(t, fake.Context(), remoteProjectDir, "initial readme")
 	}
 
 	return localProjects, fake
@@ -118,7 +118,7 @@ func TestUpload(t *testing.T) {
 	fake, localProjects := setupUploadTest(t)
 
 	branch := "my-branch"
-	git := gitutil.New(jiri.WithX(t.Context(), fake.X),
+	git := gitutil.New(fake.Context(),
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
@@ -134,22 +134,22 @@ func TestUpload(t *testing.T) {
 	gerritPath := fake.Projects[localProjects[1].Name]
 	fake.X.Cwd = git.RootDir()
 	cmd := defaultUploadFlags()
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
 
 	expectedRef := "refs/for/main"
-	assertUploadPushedFilesToRef(t, jiri.WithX(t.Context(), fake.X), gerritPath, expectedRef, files)
+	assertUploadPushedFilesToRef(t, fake.Context(), gerritPath, expectedRef, files)
 
 	cmd.remoteBranch = "new-branch"
 	cmd.setTopic = true
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
 	topic := fmt.Sprintf("%s-%s", os.Getenv("USER"), branch)
 	expectedRef = fmt.Sprintf("refs/for/%s%%topic=%s", cmd.remoteBranch, topic)
 
-	assertUploadPushedFilesToRef(t, jiri.WithX(t.Context(), fake.X), gerritPath, expectedRef, files)
+	assertUploadPushedFilesToRef(t, fake.Context(), gerritPath, expectedRef, files)
 }
 
 func TestUploadRef(t *testing.T) {
@@ -158,7 +158,7 @@ func TestUploadRef(t *testing.T) {
 	fake, localProjects := setupUploadTest(t)
 
 	branch := "my-branch"
-	git := gitutil.New(jiri.WithX(t.Context(), fake.X),
+	git := gitutil.New(fake.Context(),
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
@@ -174,13 +174,13 @@ func TestUploadRef(t *testing.T) {
 	gerritPath := fake.Projects[localProjects[1].Name]
 	fake.X.Cwd = git.RootDir()
 	cmd := defaultUploadFlags()
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{"HEAD~1"}); err != nil {
+	if err := cmd.run(fake.Context(), []string{"HEAD~1"}); err != nil {
 		t.Fatal(err)
 	}
 
 	expectedRef := "refs/for/main"
-	assertUploadPushedFilesToRef(t, jiri.WithX(t.Context(), fake.X), gerritPath, expectedRef, files[0:1])
-	assertUploadFilesNotPushedToRef(t, jiri.WithX(t.Context(), fake.X), gerritPath, expectedRef, files[1:])
+	assertUploadPushedFilesToRef(t, fake.Context(), gerritPath, expectedRef, files[0:1])
+	assertUploadFilesNotPushedToRef(t, fake.Context(), gerritPath, expectedRef, files[1:])
 }
 
 func TestUploadFromDetachedHead(t *testing.T) {
@@ -193,7 +193,7 @@ func TestUploadFromDetachedHead(t *testing.T) {
 	cmd := defaultUploadFlags()
 	cmd.setTopic = true
 	expectedErr := "Current project is not on any branch. Either provide a topic or set flag \"-set-topic\" to false."
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err == nil {
+	if err := cmd.run(fake.Context(), []string{}); err == nil {
 		t.Fatalf("expected error: %s", expectedErr)
 	} else if err.Error() != expectedErr {
 		t.Fatalf("expected error: %s\ngot error: %s", expectedErr, err)
@@ -202,20 +202,20 @@ func TestUploadFromDetachedHead(t *testing.T) {
 	cmd = defaultUploadFlags()
 	cmd.multipart = true
 	expectedErr = "Current project is not on any branch. Multipart uploads require project to be on a branch."
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err == nil {
+	if err := cmd.run(fake.Context(), []string{}); err == nil {
 		t.Fatalf("expected a error: %s", expectedErr)
 	} else if err.Error() != expectedErr {
 		t.Fatalf("expected a error: %s\ngot error: %s", expectedErr, err)
 	}
 
 	cmd = defaultUploadFlags()
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
 
 	cmd = defaultUploadFlags()
 	cmd.topic = "topic"
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -227,7 +227,7 @@ func TestUploadMultipart(t *testing.T) {
 
 	branch := "my-branch"
 	for i := 0; i < 2; i++ {
-		git := gitutil.New(jiri.WithX(t.Context(), fake.X),
+		git := gitutil.New(fake.Context(),
 			gitutil.RootDirOpt(localProjects[i].Path),
 			gitutil.UserNameOpt("John Doe"),
 			gitutil.UserEmailOpt("john.doe@example.com"))
@@ -245,24 +245,24 @@ func TestUploadMultipart(t *testing.T) {
 	cmd := defaultUploadFlags()
 	cmd.multipart = true
 	fake.X.Cwd = localProjects[1].Path
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
 
 	expectedRef := "refs/for/main"
 
-	assertUploadPushedFilesToRef(t, jiri.WithX(t.Context(), fake.X), gerritPath, expectedRef, []string{"file-10", "file-20"})
+	assertUploadPushedFilesToRef(t, fake.Context(), gerritPath, expectedRef, []string{"file-10", "file-20"})
 
 	cmd.remoteBranch = "new-branch"
 
 	cmd.setTopic = true
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
 	topic := fmt.Sprintf("%s-%s", os.Getenv("USER"), branch)
 	expectedRef = fmt.Sprintf("refs/for/%s%%topic=%s", cmd.remoteBranch, topic)
 
-	assertUploadPushedFilesToRef(t, jiri.WithX(t.Context(), fake.X), gerritPath, expectedRef, []string{"file-10", "file-20"})
+	assertUploadPushedFilesToRef(t, fake.Context(), gerritPath, expectedRef, []string{"file-10", "file-20"})
 }
 
 func TestUploadMultipartWithBranchFlagSimple(t *testing.T) {
@@ -272,7 +272,7 @@ func TestUploadMultipartWithBranchFlagSimple(t *testing.T) {
 
 	branch := "my-branch"
 	for i := 0; i < 2; i++ {
-		git := gitutil.New(jiri.WithX(t.Context(), fake.X),
+		git := gitutil.New(fake.Context(),
 			gitutil.RootDirOpt(localProjects[i].Path),
 			gitutil.UserNameOpt("John Doe"),
 			gitutil.UserEmailOpt("john.doe@example.com"))
@@ -291,20 +291,20 @@ func TestUploadMultipartWithBranchFlagSimple(t *testing.T) {
 	cmd.multipart = true
 	cmd.branch = branch
 	fake.X.Cwd = localProjects[1].Path
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
 	expectedRef := "refs/for/main"
-	assertUploadPushedFilesToRef(t, jiri.WithX(t.Context(), fake.X), gerritPath, expectedRef, []string{"file-10", "file-20"})
+	assertUploadPushedFilesToRef(t, fake.Context(), gerritPath, expectedRef, []string{"file-10", "file-20"})
 
 	cmd.setTopic = true
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
 	topic := fmt.Sprintf("%s-%s", os.Getenv("USER"), branch)
 	expectedRef = "refs/for/main%topic=" + topic
 
-	assertUploadPushedFilesToRef(t, jiri.WithX(t.Context(), fake.X), gerritPath, expectedRef, []string{"file-10", "file-20"})
+	assertUploadPushedFilesToRef(t, fake.Context(), gerritPath, expectedRef, []string{"file-10", "file-20"})
 }
 
 func TestUploadRebase(t *testing.T) {
@@ -313,7 +313,7 @@ func TestUploadRebase(t *testing.T) {
 	fake, localProjects := setupUploadTest(t)
 
 	branch := "my-branch"
-	git := gitutil.New(jiri.WithX(t.Context(), fake.X),
+	git := gitutil.New(fake.Context(),
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
@@ -339,13 +339,13 @@ func TestUploadRebase(t *testing.T) {
 	cmd := defaultUploadFlags()
 	cmd.rebase = true
 	fake.X.Cwd = localProjects[1].Path
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
 
 	expectedRef := "refs/for/main"
-	assertUploadPushedFilesToRef(t, jiri.WithX(t.Context(), fake.X), gerritPath, expectedRef, localFiles)
-	assertUploadPushedFilesToRef(t, jiri.WithX(t.Context(), fake.X), localProjects[1].Path, branch, remoteFiles)
+	assertUploadPushedFilesToRef(t, fake.Context(), gerritPath, expectedRef, localFiles)
+	assertUploadPushedFilesToRef(t, fake.Context(), localProjects[1].Path, branch, remoteFiles)
 }
 
 func TestUploadMultipleCommits(t *testing.T) {
@@ -354,7 +354,7 @@ func TestUploadMultipleCommits(t *testing.T) {
 	fake, localProjects := setupUploadTest(t)
 
 	branch := "my-branch"
-	git := gitutil.New(jiri.WithX(t.Context(), fake.X),
+	git := gitutil.New(fake.Context(),
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
@@ -373,11 +373,11 @@ func TestUploadMultipleCommits(t *testing.T) {
 	gerritPath := fake.Projects[localProjects[1].Name]
 	fake.X.Cwd = localProjects[1].Path
 	cmd := defaultUploadFlags()
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
 	expectedRef := "refs/for/main"
-	assertUploadPushedFilesToRef(t, jiri.WithX(t.Context(), fake.X), gerritPath, expectedRef, append(files1, files2...))
+	assertUploadPushedFilesToRef(t, fake.Context(), gerritPath, expectedRef, append(files1, files2...))
 }
 
 func TestUploadUntrackedBranch(t *testing.T) {
@@ -386,7 +386,7 @@ func TestUploadUntrackedBranch(t *testing.T) {
 	fake, localProjects := setupUploadTest(t)
 
 	branch := "my-branch"
-	git := gitutil.New(jiri.WithX(t.Context(), fake.X),
+	git := gitutil.New(fake.Context(),
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
@@ -399,20 +399,20 @@ func TestUploadUntrackedBranch(t *testing.T) {
 	gerritPath := fake.Projects[localProjects[1].Name]
 	fake.X.Cwd = localProjects[1].Path
 	cmd := defaultUploadFlags()
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
 	expectedRef := "refs/for/main"
 
-	assertUploadPushedFilesToRef(t, jiri.WithX(t.Context(), fake.X), gerritPath, expectedRef, files)
+	assertUploadPushedFilesToRef(t, fake.Context(), gerritPath, expectedRef, files)
 
 	cmd.remoteBranch = "new-branch"
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
 	expectedRef = fmt.Sprintf("refs/for/%s", cmd.remoteBranch)
 
-	assertUploadPushedFilesToRef(t, jiri.WithX(t.Context(), fake.X), gerritPath, expectedRef, files)
+	assertUploadPushedFilesToRef(t, fake.Context(), gerritPath, expectedRef, files)
 }
 
 func TestGitOptions(t *testing.T) {
@@ -420,7 +420,7 @@ func TestGitOptions(t *testing.T) {
 
 	fake, localProjects := setupUploadTest(t)
 
-	git := gitutil.New(jiri.WithX(t.Context(), fake.X),
+	git := gitutil.New(fake.Context(),
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
@@ -430,19 +430,19 @@ func TestGitOptions(t *testing.T) {
 	commitFiles(t, git, files)
 	fake.X.Cwd = localProjects[1].Path
 	cmd := defaultUploadFlags()
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Errorf("upload failed due to error: %v", err)
 	}
 	// Test passing through "--dry-run" git option
 	cmd.gitOptions = "--dry-run"
 	files = []string{"file2"}
 	commitFiles(t, git, files)
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
+	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Errorf("upload failed due to error: %v", err)
 	}
 	expectedRef := "refs/for/main"
 	gerritPath := fake.Projects[localProjects[1].Name]
-	assertUploadFilesNotPushedToRef(t, jiri.WithX(t.Context(), fake.X), gerritPath, expectedRef, files)
+	assertUploadFilesNotPushedToRef(t, fake.Context(), gerritPath, expectedRef, files)
 }
 
 // commitFile commits a file with the specified content into a branch

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
@@ -37,7 +36,7 @@ func createRunHookProjects(t *testing.T, fake *jiritest.FakeJiriRoot, numProject
 		}
 	}
 	for i, localProject := range localProjects {
-		writeFile(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProject.Name], "file1"+strconv.Itoa(i), "file1"+strconv.Itoa(i))
+		writeFile(t, fake.Context(), fake.Projects[localProject.Name], "file1"+strconv.Itoa(i), "file1"+strconv.Itoa(i))
 	}
 	return localProjects
 }
@@ -58,7 +57,7 @@ func TestRunHookSimple(t *testing.T) {
 		t.Fatal("project update should throw error as there is no action.sh script")
 	}
 
-	if err := (&runHooksCmd{}).run(jiri.WithX(t.Context(), fake.X), nil); err == nil {
+	if err := (&runHooksCmd{}).run(fake.Context(), nil); err == nil {
 		t.Fatal("runhooks should throw error as there is no action.sh script")
 	}
 }
@@ -84,11 +83,11 @@ func TestRunHookLocalManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest.Hooks[0].Action = "action1.sh"
-	manifest.ToFile(jiri.WithX(t.Context(), fake.X), filepath.Join(fake.X.Root, jiritest.ManifestProjectPath, jiritest.ManifestFileName))
+	manifest.ToFile(fake.Context(), filepath.Join(fake.X.Root, jiritest.ManifestProjectPath, jiritest.ManifestFileName))
 	buf := bytes.NewBufferString("")
 	fake.X.Logger = log.NewLogger(fake.X.Logger.LoggerLevel, fake.X.Color, false, 0, 100, nil, buf)
 	cmd := &runHooksCmd{attempts: 1, localManifest: true, hookTimeout: project.DefaultHookTimeout}
-	if err := cmd.run(jiri.WithX(t.Context(), fake.X), nil); err == nil {
+	if err := cmd.run(fake.Context(), nil); err == nil {
 		t.Fatal("runhooks should throw error as there is no action.sh script")
 	} else if !strings.Contains(buf.String(), "action1.sh") {
 		t.Log(err)

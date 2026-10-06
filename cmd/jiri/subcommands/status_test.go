@@ -34,19 +34,19 @@ func createCommits(t *testing.T, fake *jiritest.FakeJiriRoot, localProjects []pr
 	var latestCommitRevs []string
 	var relativePaths []string
 	for i, localProject := range localProjects {
-		setDummyUser(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProject.Name])
-		gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProject.Name]))
-		writeFile(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProject.Name], "file1"+strconv.Itoa(i), "file1"+strconv.Itoa(i))
+		setDummyUser(t, fake.Context(), fake.Projects[localProject.Name])
+		gitRemote := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Projects[localProject.Name]))
+		writeFile(t, fake.Context(), fake.Projects[localProject.Name], "file1"+strconv.Itoa(i), "file1"+strconv.Itoa(i))
 		gitRemote.CreateAndCheckoutBranch("file-1")
 		gitRemote.Checkout("main")
 		file1CommitRev, _ := gitRemote.CurrentRevision()
 		file1CommitRevs = append(file1CommitRevs, file1CommitRev)
 		gitRemote.CreateAndCheckoutBranch("file-2")
 		gitRemote.Checkout("main")
-		writeFile(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProject.Name], "file2"+strconv.Itoa(i), "file2"+strconv.Itoa(i))
+		writeFile(t, fake.Context(), fake.Projects[localProject.Name], "file2"+strconv.Itoa(i), "file2"+strconv.Itoa(i))
 		file2CommitRev, _ := gitRemote.CurrentRevision()
 		file2CommitRevs = append(file2CommitRevs, file2CommitRev)
-		writeFile(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProject.Name], "file3"+strconv.Itoa(i), "file3"+strconv.Itoa(i))
+		writeFile(t, fake.Context(), fake.Projects[localProject.Name], "file3"+strconv.Itoa(i), "file3"+strconv.Itoa(i))
 		file3CommitRev, _ := gitRemote.CurrentRevision()
 		latestCommitRevs = append(latestCommitRevs, file3CommitRev)
 		relativePath, _ := filepath.Rel(fake.X.Cwd, localProject.Path)
@@ -86,7 +86,7 @@ func expectedOutput(t *testing.T, fake *jiritest.FakeJiriRoot, cmd *statusCmd, l
 		includeProject := (cmd.branch == "" && (includeForNotHead || includeForChanges || includeForCommits)) ||
 			(cmd.branch != "" && cmd.branch == currentBranch[i])
 		if includeProject {
-			gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProject.Path))
+			gitLocal := gitutil.New(fake.Context(), gitutil.RootDirOpt(localProject.Path))
 			currentLog, err := gitLocal.OneLineLog(currentCommits[i])
 			if err != nil {
 				t.Error(err)
@@ -137,7 +137,7 @@ func TestStatus(t *testing.T) {
 	}
 
 	for _, lp := range localProjects {
-		setDummyUser(t, jiri.WithX(t.Context(), fake.X), lp.Path)
+		setDummyUser(t, fake.Context(), lp.Path)
 	}
 	// Test no changes
 	cmd := defaultStatusFlags()
@@ -148,9 +148,9 @@ func TestStatus(t *testing.T) {
 	}
 
 	// Test when HEAD is on different revsion
-	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[1].Path))
+	gitLocal := gitutil.New(fake.Context(), gitutil.RootDirOpt(localProjects[1].Path))
 	gitLocal.Checkout("HEAD~1")
-	gitLocal = gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[2].Path))
+	gitLocal = gitutil.New(fake.Context(), gitutil.RootDirOpt(localProjects[2].Path))
 	gitLocal.Checkout("file-2")
 	got = executeStatus(t, fake, cmd, "")
 	currentCommits := []string{latestCommitRevs[0], file2CommitRevs[1], file1CommitRevs[2]}
@@ -191,9 +191,9 @@ func TestStatusWhenUserUpdatesGitTree(t *testing.T) {
 	}
 
 	// write to remote
-	writeFile(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProjects[0].Name], "file", "file")
+	writeFile(t, fake.Context(), fake.Projects[localProjects[0].Name], "file", "file")
 	// git fetch
-	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[0].Path))
+	gitLocal := gitutil.New(fake.Context(), gitutil.RootDirOpt(localProjects[0].Path))
 	if err := gitLocal.Fetch("origin"); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func statusFlagsTest(t *testing.T, cmd *statusCmd) {
 	}
 	gitLocals := make([]*gitutil.Git, numProjects)
 	for i, localProject := range localProjects {
-		gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProject.Path))
+		gitLocal := gitutil.New(fake.Context(), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProject.Path))
 		gitLocals[i] = gitLocal
 	}
 
@@ -291,14 +291,14 @@ func statusFlagsTest(t *testing.T, cmd *statusCmd) {
 	extraCommits5 := []string{}
 	for i := 0; i < 2; i++ {
 		file := fmt.Sprintf("extrafile%d", i)
-		writeFile(t, jiri.WithX(t.Context(), fake.X), localProjects[5].Path, file, file+"log")
+		writeFile(t, fake.Context(), localProjects[5].Path, file, file+"log")
 		log, err := gitLocals[5].OneLineLog("HEAD")
 		if err != nil {
 			t.Error(err)
 		}
 		extraCommits5 = append([]string{log}, extraCommits5...)
 	}
-	gl5 := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[5].Path))
+	gl5 := gitutil.New(fake.Context(), gitutil.RootDirOpt(localProjects[5].Path))
 	currentCommit5, err := gl5.CurrentRevision()
 	if err != nil {
 		t.Error(err)
@@ -403,7 +403,7 @@ func equal(first, second string) bool {
 }
 
 func executeStatus(t *testing.T, fake *jiritest.FakeJiriRoot, cmd *statusCmd, args ...string) string {
-	stdout, _, err := collectStdio(jiri.WithX(t.Context(), fake.X), args, cmd.run)
+	stdout, _, err := collectStdio(fake.Context(), args, cmd.run)
 	if err != nil {
 		t.Fatal(err)
 	}

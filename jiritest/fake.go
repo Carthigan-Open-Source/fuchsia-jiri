@@ -22,6 +22,7 @@ type FakeJiriRoot struct {
 	Projects      map[string]string
 	ProjectHashes map[string][]string
 	remote        string
+	t             *testing.T
 }
 
 const (
@@ -43,6 +44,7 @@ func NewFakeJiriRoot(t *testing.T) *FakeJiriRoot {
 		X:             jirix,
 		Projects:      map[string]string{},
 		ProjectHashes: make(map[string][]string),
+		t:             t,
 	}
 
 	// Create fake remote manifest projects.
@@ -89,6 +91,14 @@ func NewFakeJiriRoot(t *testing.T) *FakeJiriRoot {
 	return fake
 }
 
+// Context returns a context carrying fake.X. It reads fake.X on each call
+// so that tests which swap in a different X still get a matching ctx. The
+// ctx derives from t.Context(), so it's already canceled by the time
+// t.Cleanup functions run.
+func (fake FakeJiriRoot) Context() context.Context {
+	return jiri.WithX(fake.t.Context(), fake.X)
+}
+
 // AddProject adds the given project to a remote manifest.
 func (fake FakeJiriRoot) AddProject(project project.Project) error {
 	manifest, err := fake.ReadRemoteManifest()
@@ -133,14 +143,14 @@ func (fake FakeJiriRoot) AddPackage(pkg project.Package) error {
 // repository.
 func (fake FakeJiriRoot) DisableRemoteManifestPush() error {
 	dir := gitutil.RootDirOpt(filepath.Join(fake.remote, ManifestProjectPath))
-	return gitutil.New(jiri.WithX(context.TODO(), fake.X), dir).Checkout("main")
+	return gitutil.New(fake.Context(), dir).Checkout("main")
 }
 
 // EnableRemoteManifestPush enables pushes to the remote manifest
 // repository.
 func (fake FakeJiriRoot) EnableRemoteManifestPush() error {
 	dir := filepath.Join(fake.remote, ManifestProjectPath)
-	scm := gitutil.New(jiri.WithX(context.TODO(), fake.X), gitutil.RootDirOpt(dir))
+	scm := gitutil.New(fake.Context(), gitutil.RootDirOpt(dir))
 	if ok, err := scm.BranchExists("non-main"); ok && err == nil {
 		if err := scm.CreateBranch("non-main"); err != nil {
 			return err
@@ -157,10 +167,10 @@ func (fake FakeJiriRoot) CreateRemoteProject(name string) error {
 	if err := os.MkdirAll(projectDir, os.FileMode(0700)); err != nil {
 		return err
 	}
-	if err := gitutil.New(jiri.WithX(context.TODO(), fake.X)).Init(projectDir); err != nil {
+	if err := gitutil.New(fake.Context()).Init(projectDir); err != nil {
 		return err
 	}
-	git := gitutil.New(jiri.WithX(context.TODO(), fake.X), gitutil.RootDirOpt(projectDir))
+	git := gitutil.New(fake.Context(), gitutil.RootDirOpt(projectDir))
 	if err := git.Config("user.email", "john.doe@example.com"); err != nil {
 		return err
 	}
@@ -184,13 +194,13 @@ func (fake FakeJiriRoot) CreateRemoteProject(name string) error {
 // ReadRemoteManifest read a manifest from the remote manifest project.
 func (fake FakeJiriRoot) ReadRemoteManifest() (*project.Manifest, error) {
 	path := filepath.Join(fake.remote, ManifestProjectPath, ManifestFileName)
-	return project.ManifestFromFile(jiri.WithX(context.TODO(), fake.X), path)
+	return project.ManifestFromFile(fake.Context(), path)
 }
 
 // UpdateUniverse synchronizes the content of the Vanadium fake based
 // on the content of the remote manifest.
 func (fake FakeJiriRoot) UpdateUniverse(gc bool) error {
-	return project.UpdateUniverse(jiri.WithX(context.TODO(), fake.X), project.UpdateUniverseParams{
+	return project.UpdateUniverse(fake.Context(), project.UpdateUniverseParams{
 		GC:                   gc,
 		RunHooks:             true,
 		FetchPackages:        true,
@@ -201,12 +211,12 @@ func (fake FakeJiriRoot) UpdateUniverse(gc bool) error {
 
 // ReadJiriManifest reads the .jiri_manifest manifest.
 func (fake FakeJiriRoot) ReadJiriManifest() (*project.Manifest, error) {
-	return project.ManifestFromFile(jiri.WithX(context.TODO(), fake.X), fake.X.JiriManifestFile())
+	return project.ManifestFromFile(fake.Context(), fake.X.JiriManifestFile())
 }
 
 // WriteJiriManifest writes the given manifest to the .jiri_manifest file.
 func (fake FakeJiriRoot) WriteJiriManifest(manifest *project.Manifest) error {
-	return manifest.ToFile(jiri.WithX(context.TODO(), fake.X), fake.X.JiriManifestFile())
+	return manifest.ToFile(fake.Context(), fake.X.JiriManifestFile())
 }
 
 // WriteRemoteManifest writes the given manifest to the remote
@@ -218,8 +228,8 @@ func (fake FakeJiriRoot) WriteRemoteManifest(manifest *project.Manifest) error {
 }
 
 func (fake FakeJiriRoot) writeManifest(manifest *project.Manifest, dir, path string) error {
-	git := gitutil.New(jiri.WithX(context.TODO(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(dir))
-	if err := manifest.ToFile(jiri.WithX(context.TODO(), fake.X), path); err != nil {
+	git := gitutil.New(fake.Context(), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(dir))
+	if err := manifest.ToFile(fake.Context(), path); err != nil {
 		return err
 	}
 	if err := git.Add(path); err != nil {

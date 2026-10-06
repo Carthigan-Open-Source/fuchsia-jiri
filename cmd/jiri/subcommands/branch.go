@@ -251,7 +251,7 @@ func (c *branchCmd) deleteProjectMergedClsBranches(ctx context.Context, local pr
 		retErr = errors.Join(retErr, err)
 		return nil, retErr
 	}
-	gerrit := gerrit.New(ctx, hostURL)
+	gerrit := gerrit.New(hostURL)
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(local.Path))
 	branches, err := scm.GetAllBranchesInfo()
 	if err != nil {
@@ -319,7 +319,7 @@ func (c *branchCmd) deleteProjectMergedClsBranches(ctx context.Context, local pr
 				// Invalid/No Changeid
 				break
 			}
-			c, err := gerrit.GetChangeByID(changeID[1])
+			c, err := gerrit.GetChangeByID(ctx, changeID[1])
 			if err != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("Not deleting branch %q as can't get change %q: %s\n", b.Name, changeID[1], err))
 				break

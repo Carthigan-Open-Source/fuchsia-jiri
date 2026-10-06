@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/project"
@@ -51,7 +50,7 @@ func makeProjects(t *testing.T, fake *jiritest.FakeJiriRoot) []*project.Project 
 
 func expectGrep(t *testing.T, fake *jiritest.FakeJiriRoot, cmd grepCmd, args []string, expected []string) {
 	cmd.h = true
-	results, err := cmd.doGrep(jiri.WithX(t.Context(), fake.X), args)
+	results, err := cmd.doGrep(fake.Context(), args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +81,7 @@ func setup(t *testing.T, fake *jiritest.FakeJiriRoot) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		git := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(project.Path))
+		git := gitutil.New(fake.Context(), gitutil.RootDirOpt(project.Path))
 		if err := git.Add(path); err != nil {
 			t.Fatal(err)
 		}
