@@ -38,12 +38,11 @@ func (c *sourceManifestCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...a
 }
 
 func (c *sourceManifestCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
-	jirix.TimerPush("create source manifest")
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "create source manifest")
+	defer jiri.TimerPop(ctx)
 
 	if len(args) != 1 {
-		return jirix.UsageErrorf("unexpected number of arguments")
+		return jiri.UsageErrorf(ctx, "unexpected number of arguments")
 	}
 
 	localProjects, err := project.LocalProjects(ctx, project.FullScan)

@@ -702,8 +702,8 @@ func (p *Package) GetPlatforms() ([]cipd.Platform, error) {
 // parallel.
 func LoadManifest(ctx context.Context) (Projects, Hooks, Packages, error) {
 	jirix := jiri.FromContext(ctx)
-	jirix.TimerPush("load manifest")
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "load manifest")
+	defer jiri.TimerPop(ctx)
 	file := jirix.JiriManifestFile()
 	localProjects, err := LocalProjects(ctx, FastScan)
 	if err != nil {
@@ -713,7 +713,6 @@ func LoadManifest(ctx context.Context) (Projects, Hooks, Packages, error) {
 }
 
 func (ld *loader) warnOverrides(ctx context.Context) {
-	jirix := jiri.FromContext(ctx)
 	if len(ld.ProjectOverrides) != 0 {
 		for _, v := range ld.ProjectOverrides {
 			revision := v.Revision
@@ -721,7 +720,7 @@ func (ld *loader) warnOverrides(ctx context.Context) {
 				revision = "HEAD"
 			}
 			log.Warningf(ctx, "Project %s(remote: %s) is pinned to revision %s, if that is not what you want, please run \"jiri override --delete %s %s\" to unpin it.", v.Name, v.Remote, revision, v.Name, v.Remote)
-			jirix.OverrideWarned = true
+			jiri.MarkOverridesWarned(ctx)
 		}
 	}
 	if len(ld.ImportOverrides) != 0 {
@@ -731,7 +730,7 @@ func (ld *loader) warnOverrides(ctx context.Context) {
 				revision = "HEAD"
 			}
 			log.Warningf(ctx, "Import %s(remote: %s) is pinned to revision %s, if that is not what you want, please run \"jiri override --import-manifest=%s --delete %s %s\" to unpin it.", v.Name, v.Remote, revision, v.Manifest, v.Name, v.Remote)
-			jirix.OverrideWarned = true
+			jiri.MarkOverridesWarned(ctx)
 		}
 	}
 }
@@ -820,13 +819,13 @@ func LoadManifestFile(ctx context.Context, file string, localProjects Projects, 
 	if err := ld.Load(ctx, "", "", file, "", "", nil, localManifestProjects); err != nil {
 		return nil, nil, nil, err
 	}
-	jirix.AddCleanupFunc(ld.cleanup)
+	jiri.AddCleanup(ctx, ld.cleanup)
 	if jirix.LockfileEnabled {
 		if err := ld.enforceLocks(ctx); err != nil {
 			return nil, nil, nil, err
 		}
 	}
-	if !jirix.OverrideWarned {
+	if !jiri.OverridesWarned(ctx) {
 		ld.warnOverrides(ctx)
 	}
 	ld.GenerateGitAttributesForProjects(ctx)
@@ -837,19 +836,19 @@ func LoadManifestFile(ctx context.Context, file string, localProjects Projects, 
 // local manifest files instead of manifest files in remote repositories if localManifestProjects exists and is not empty.
 func LoadUpdatedManifest(ctx context.Context, localProjects Projects, localManifestProjects []string) (Projects, Hooks, Packages, error) {
 	jirix := jiri.FromContext(ctx)
-	jirix.TimerPush("load updated manifest")
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "load updated manifest")
+	defer jiri.TimerPop(ctx)
 	ld := newManifestLoader(localProjects, true, jirix.JiriManifestFile())
 	if err := ld.Load(ctx, "", "", jirix.JiriManifestFile(), "", "", nil, localManifestProjects); err != nil {
 		return nil, nil, nil, err
 	}
-	jirix.AddCleanupFunc(ld.cleanup)
+	jiri.AddCleanup(ctx, ld.cleanup)
 	if jirix.LockfileEnabled {
 		if err := ld.enforceLocks(ctx); err != nil {
 			return nil, nil, nil, err
 		}
 	}
-	if !jirix.OverrideWarned {
+	if !jiri.OverridesWarned(ctx) {
 		ld.warnOverrides(ctx)
 	}
 	ld.GenerateGitAttributesForProjects(ctx)
@@ -859,9 +858,8 @@ func LoadUpdatedManifest(ctx context.Context, localProjects Projects, localManif
 // resolvePackageLocks resolves instance ids using versions described in given
 // pkgs using cipd.
 func resolvePackageLocks(ctx context.Context, pkgs Packages) (PackageLocks, error) {
-	jirix := jiri.FromContext(ctx)
-	jirix.TimerPush("resolve instance id for cipd packages")
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "resolve instance id for cipd packages")
+	defer jiri.TimerPop(ctx)
 
 	pkgs, _, err := pkgs.FilterACL(ctx)
 	if err != nil {
@@ -933,8 +931,8 @@ func CreateCipdSnapshot(ctx context.Context, pkgs Packages, file string) error {
 // Parameter fetchTimeout is in minutes.
 func FetchPackages(ctx context.Context, pkgs Packages, fetchTimeout uint) error {
 	jirix := jiri.FromContext(ctx)
-	jirix.TimerPush("fetch cipd packages")
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "fetch cipd packages")
+	defer jiri.TimerPop(ctx)
 
 	pkgsWAccess := make(Packages)
 	hasInternalPkgs := false
@@ -1214,8 +1212,8 @@ func generateVersionFile(ctx context.Context, ensureFile string, pkgs Packages) 
 // RunHooks runs all given hooks.
 func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
 	jirix := jiri.FromContext(ctx)
-	jirix.TimerPush("run hooks")
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "run hooks")
+	defer jiri.TimerPop(ctx)
 	log.Debugf(ctx, "Running Jiri hooks")
 	defer log.Debugf(ctx, "Running Jiri ")
 	type result struct {
@@ -1257,7 +1255,7 @@ func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
 				command.Stdin = os.Stdin
 				command.Stdout = outFile
 				command.Stderr = errFile
-				env := jirix.Env()
+				env := jiri.EnvVars(ctx)
 				command.Env = envvar.MapToSlice(env)
 				log.Tracef(ctx, "Run: %q", cmdLine)
 				err = command.Run()
@@ -1388,9 +1386,8 @@ func (f commitMsgFetcher) fetch(ctx context.Context, gerritHost string) ([]byte,
 }
 
 func applyGitHooks(ctx context.Context, ops []operation) error {
-	jirix := jiri.FromContext(ctx)
-	jirix.TimerPush("apply githooks")
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "apply githooks")
+	defer jiri.TimerPop(ctx)
 	for _, op := range ops {
 		// If project directory no longer exist, we don't want to run hooks.
 		if _, err := os.Stat(op.Project().Path); os.IsNotExist(err) {

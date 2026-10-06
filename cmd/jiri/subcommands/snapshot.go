@@ -41,9 +41,8 @@ func (c *snapshotCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) su
 }
 
 func (c *snapshotCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
 	if len(args) != 1 {
-		return jirix.UsageErrorf("unexpected number of arguments")
+		return jiri.UsageErrorf(ctx, "unexpected number of arguments")
 	}
 	localManifestProjects, err := getDefaultLocalManifestProjects(ctx)
 	if err != nil {

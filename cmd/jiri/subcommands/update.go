@@ -101,15 +101,15 @@ func (c *updateCmd) run(ctx context.Context, args []string) error {
 		ctx = jiri.WithX(ctx, jirix)
 	}
 	if len(args) > 1 {
-		return jirix.UsageErrorf("unexpected number of arguments")
+		return jiri.UsageErrorf(ctx, "unexpected number of arguments")
 	}
 
 	if c.localManifest && len(c.localManifestProjects) != 0 {
-		return jirix.UsageErrorf("Please specify either -local-manifest or -local-manifest-project")
+		return jiri.UsageErrorf(ctx, "Please specify either -local-manifest or -local-manifest-project")
 	}
 
 	if c.attempts < 1 {
-		return jirix.UsageErrorf("Number of attempts should be >= 1")
+		return jiri.UsageErrorf(ctx, "Number of attempts should be >= 1")
 	}
 	jirix.Attempts = c.attempts
 
@@ -118,7 +118,7 @@ func (c *updateCmd) run(ctx context.Context, args []string) error {
 		if err := retry.Function(ctx, func() error {
 			return selfupdate.UpdateAndExecute(ctx, c.forceAutoupdate)
 		}, "download jiri binary", retry.AttemptsOpt(jirix.Attempts)); err != nil {
-			fmt.Fprintf(jirix.Stdout(), "warning: automatic update failed: %v\n", err)
+			fmt.Fprintf(jiri.Stdout(ctx), "warning: automatic update failed: %v\n", err)
 		}
 	}
 	if c.rebaseCurrent {
@@ -173,11 +173,11 @@ func (c *updateCmd) run(ctx context.Context, args []string) error {
 
 		// Only track on successful update
 		if duration.Nanoseconds() > 0 {
-			jirix.AnalyticsSession.AddCommandExecutionTiming("update", duration)
+			jiri.AnalyticsSession(ctx).AddCommandExecutionTiming("update", duration)
 		}
 	}
 
-	if jirix.Failures() != 0 {
+	if jiri.Failures(ctx) != 0 {
 		return fmt.Errorf("Project update completed with non-fatal errors")
 	}
 

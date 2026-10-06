@@ -15,10 +15,8 @@ import (
 
 func collectStdio(ctx context.Context, args []string, f func(context.Context, []string) error) (string, string, error) {
 	var stdout, stderr strings.Builder
-	ctx = jiri.WithX(ctx, jiri.FromContext(ctx).Clone(jiri.ContextOpts{
-		Stdout: &stdout,
-		Stderr: &stderr,
-	}))
+	ctx = jiri.WithStdout(ctx, &stdout)
+	ctx = jiri.WithStderr(ctx, &stderr)
 	err := f(ctx, args)
 	return stdout.String(), stderr.String(), err
 }

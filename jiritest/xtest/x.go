@@ -18,7 +18,6 @@ import (
 	"go.fuchsia.dev/jiri/cipd"
 	"go.fuchsia.dev/jiri/cmdline"
 	"go.fuchsia.dev/jiri/color"
-	"go.fuchsia.dev/jiri/envvar"
 	"go.fuchsia.dev/jiri/log"
 )
 
@@ -41,20 +40,15 @@ func NewContext(t *testing.T) context.Context {
 	if err := os.Mkdir(filepath.Join(root, jiri.RootMetaDir), 0o700); err != nil {
 		t.Fatalf("TempDir() failed: %v", err)
 	}
-	jirix := (&jiri.X{
+	jirix := &jiri.X{
 		Root:            root,
 		Cwd:             root,
 		Jobs:            jiri.DefaultJobs,
 		Attempts:        1,
 		LockfileEnabled: false,
-	}).Clone(jiri.ContextOpts{
-		Env:    envvar.CopyMap(env.Vars),
-		Stdin:  env.Stdin,
-		Stdout: env.Stdout,
-		Stderr: env.Stderr,
-		Timer:  env.Timer,
-	})
+	}
 	ctx := cmdline.AddEnvToContext(t.Context(), env)
+	ctx = jiri.WithRunState(ctx)
 	ctx = log.WithLogger(ctx, logger)
 	ctx = color.WithColor(ctx, c)
 	ctx = jiri.WithX(ctx, jirix)

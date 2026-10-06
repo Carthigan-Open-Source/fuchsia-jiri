@@ -62,7 +62,7 @@ func (c *checkCleanCmd) run(ctx context.Context, args []string) error {
 		changes, err := scm.ShortStatus()
 		if err != nil {
 			log.Errorf(ctx, "%s :%s\n\n", fmt.Sprintf("getting changes for project %s(%s)", localProject.Name, relativePath), err)
-			jirix.IncrementFailures()
+			jiri.IncrementFailures(ctx)
 			continue
 		}
 		if changes != "" {
@@ -70,16 +70,16 @@ func (c *checkCleanCmd) run(ctx context.Context, args []string) error {
 		}
 	}
 	var finalErr error
-	if jirix.Failures() != 0 {
+	if jiri.Failures(ctx) != 0 {
 		finalErr = fmt.Errorf("completed with non-fatal errors")
 	} else if len(dirtyProjects) > 0 {
 		finalErr = fmt.Errorf("Checkout is not clean!")
 	}
 
 	if len(dirtyProjects) > 0 {
-		fmt.Fprintln(jirix.Stdout(), "Dirty projects:")
+		fmt.Fprintln(jiri.Stdout(ctx), "Dirty projects:")
 		for relativePath, changes := range dirtyProjects {
-			fmt.Fprintf(jirix.Stdout(), "%s\n%s\n\n", relativePath, changes)
+			fmt.Fprintf(jiri.Stdout(ctx), "%s\n%s\n\n", relativePath, changes)
 		}
 	}
 

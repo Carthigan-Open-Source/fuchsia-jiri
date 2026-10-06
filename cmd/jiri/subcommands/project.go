@@ -78,7 +78,6 @@ func (c *projectCmd) run(ctx context.Context, args []string) (e error) {
 }
 
 func (c *projectCmd) runProjectClean(ctx context.Context, args []string) (e error) {
-	jirix := jiri.FromContext(ctx)
 	localProjects, err := project.LocalProjects(ctx, project.FullScan)
 	if err != nil {
 		return err
@@ -101,7 +100,7 @@ func (c *projectCmd) runProjectClean(ctx context.Context, args []string) (e erro
 			for _, arg := range args {
 				p, err := localProjects.FindUnique(arg)
 				if err != nil {
-					fmt.Fprintf(jirix.Stderr(), "Error finding local project %q: %v.\n", p.Name, err)
+					fmt.Fprintf(jiri.Stderr(ctx), "Error finding local project %q: %v.\n", p.Name, err)
 				} else {
 					projects[p.Key()] = p
 				}
@@ -275,19 +274,19 @@ func (c *projectCmd) runProjectInfo(ctx context.Context, args []string) error {
 		if c.template != "" {
 			out := &bytes.Buffer{}
 			if err := tmpl.Execute(out, i); err != nil {
-				return jirix.UsageErrorf("invalid format")
+				return jiri.UsageErrorf(ctx, "invalid format")
 			}
-			fmt.Fprintln(jirix.Stdout(), out.String())
+			fmt.Fprintln(jiri.Stdout(ctx), out.String())
 		} else {
-			fmt.Fprintf(jirix.Stdout(), "* project %s\n", i.Name)
-			fmt.Fprintf(jirix.Stdout(), "  Path:     %s\n", i.Path)
-			fmt.Fprintf(jirix.Stdout(), "  Remote:   %s\n", i.Remote)
-			fmt.Fprintf(jirix.Stdout(), "  Revision: %s\n", i.Revision)
+			fmt.Fprintf(jiri.Stdout(ctx), "* project %s\n", i.Name)
+			fmt.Fprintf(jiri.Stdout(ctx), "  Path:     %s\n", i.Path)
+			fmt.Fprintf(jiri.Stdout(ctx), "  Remote:   %s\n", i.Remote)
+			fmt.Fprintf(jiri.Stdout(ctx), "  Revision: %s\n", i.Revision)
 			if c.useRemoteProjects {
-				fmt.Fprintf(jirix.Stdout(), "  Manifest: %s\n", i.Manifest)
+				fmt.Fprintf(jiri.Stdout(ctx), "  Manifest: %s\n", i.Manifest)
 			}
 			if len(i.Branches) != 0 {
-				fmt.Fprintf(jirix.Stdout(), "  Branches:\n")
+				fmt.Fprintf(jiri.Stdout(ctx), "  Branches:\n")
 				width := 0
 				for _, b := range i.Branches {
 					if len(b) > width {
@@ -295,14 +294,14 @@ func (c *projectCmd) runProjectInfo(ctx context.Context, args []string) error {
 					}
 				}
 				for _, b := range i.Branches {
-					fmt.Fprintf(jirix.Stdout(), "    %-*s", width, b)
+					fmt.Fprintf(jiri.Stdout(ctx), "    %-*s", width, b)
 					if i.CurrentBranch == b {
-						fmt.Fprintf(jirix.Stdout(), " current")
+						fmt.Fprintf(jiri.Stdout(ctx), " current")
 					}
-					fmt.Fprintln(jirix.Stdout())
+					fmt.Fprintln(jiri.Stdout(ctx))
 				}
 			} else {
-				fmt.Fprintf(jirix.Stdout(), "  Branches: none\n")
+				fmt.Fprintf(jiri.Stdout(ctx), "  Branches: none\n")
 			}
 		}
 	}

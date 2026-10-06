@@ -55,7 +55,7 @@ func (c *runHooksCmd) run(ctx context.Context, args []string) (err error) {
 		return err
 	}
 	if c.attempts < 1 {
-		return jirix.UsageErrorf("Number of attempts should be >= 1")
+		return jiri.UsageErrorf(ctx, "Number of attempts should be >= 1")
 	}
 	jirix.Attempts = c.attempts
 

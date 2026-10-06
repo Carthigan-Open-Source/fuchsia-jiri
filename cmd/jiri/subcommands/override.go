@@ -79,15 +79,15 @@ func (c *overrideCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) su
 func (c *overrideCmd) run(ctx context.Context, args []string) error {
 	jirix := jiri.FromContext(ctx)
 	if c.delete && c.list {
-		return jirix.UsageErrorf("cannot use -delete and -list together")
+		return jiri.UsageErrorf(ctx, "cannot use -delete and -list together")
 	}
 
 	if c.list && len(args) != 0 {
-		return jirix.UsageErrorf("wrong number of arguments for the list flag")
+		return jiri.UsageErrorf(ctx, "wrong number of arguments for the list flag")
 	} else if c.delete && len(args) != 1 && len(args) != 2 {
-		return jirix.UsageErrorf("wrong number of arguments for the delete flag")
+		return jiri.UsageErrorf(ctx, "wrong number of arguments for the delete flag")
 	} else if !c.delete && !c.list && len(args) != 2 {
-		return jirix.UsageErrorf("wrong number of arguments")
+		return jiri.UsageErrorf(ctx, "wrong number of arguments")
 	}
 
 	// Initialize manifest.
@@ -127,21 +127,21 @@ func (c *overrideCmd) run(ctx context.Context, args []string) error {
 
 		if c.jsonOutput == "" {
 			for _, o := range overrides {
-				fmt.Fprintf(jirix.Stdout(), "* override %s\n", o.Name)
+				fmt.Fprintf(jiri.Stdout(ctx), "* override %s\n", o.Name)
 				if o.Import {
-					fmt.Fprintf(jirix.Stdout(), "  IsImport: %v\n", o.Import)
-					fmt.Fprintf(jirix.Stdout(), "  ImportManifest: %s\n", o.ImportManifest)
+					fmt.Fprintf(jiri.Stdout(ctx), "  IsImport: %v\n", o.Import)
+					fmt.Fprintf(jiri.Stdout(ctx), "  ImportManifest: %s\n", o.ImportManifest)
 				}
-				fmt.Fprintf(jirix.Stdout(), "  Name:        %s\n", o.Name)
-				fmt.Fprintf(jirix.Stdout(), "  Remote:      %s\n", o.Remote)
+				fmt.Fprintf(jiri.Stdout(ctx), "  Name:        %s\n", o.Name)
+				fmt.Fprintf(jiri.Stdout(ctx), "  Remote:      %s\n", o.Remote)
 				if o.Path != "" {
-					fmt.Fprintf(jirix.Stdout(), "  Path:        %s\n", o.Path)
+					fmt.Fprintf(jiri.Stdout(ctx), "  Path:        %s\n", o.Path)
 				}
 				if o.Remote != "" {
-					fmt.Fprintf(jirix.Stdout(), "  Revision:    %s\n", o.Revision)
+					fmt.Fprintf(jiri.Stdout(ctx), "  Revision:    %s\n", o.Revision)
 				}
 				if o.GerritHost != "" {
-					fmt.Fprintf(jirix.Stdout(), "  Gerrit Host: %s\n", o.GerritHost)
+					fmt.Fprintf(jiri.Stdout(ctx), "  Gerrit Host: %s\n", o.GerritHost)
 				}
 			}
 		} else {

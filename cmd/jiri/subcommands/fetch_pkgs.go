@@ -60,7 +60,7 @@ func (c *fetchPkgsCmd) run(ctx context.Context, args []string) (err error) {
 		}
 	}
 	if c.attempts < 1 {
-		return jirix.UsageErrorf("Number of attempts should be >= 1")
+		return jiri.UsageErrorf(ctx, "Number of attempts should be >= 1")
 	}
 	jirix.Attempts = c.attempts
 

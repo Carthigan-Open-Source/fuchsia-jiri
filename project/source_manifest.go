@@ -102,8 +102,8 @@ func getCLRefByCommit(ctx context.Context, gerritHost, revision string) (string,
 
 func NewSourceManifest(ctx context.Context, projects Projects) (*SourceManifest, error) {
 	jirix := jiri.FromContext(ctx)
-	jirix.TimerPush("create source manifest")
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "create source manifest")
+	defer jiri.TimerPop(ctx)
 
 	workQueue := make(chan Project, len(projects))
 	for _, proj := range projects {

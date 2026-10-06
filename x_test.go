@@ -8,8 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 
 	"go.fuchsia.dev/jiri/cmdline"
@@ -303,89 +301,5 @@ func TestNewContextWithoutRoot(t *testing.T) {
 	}
 	if x.Cwd == "" {
 		t.Errorf("expected non-empty Cwd")
-	}
-}
-
-func TestCopiesShareRunState(t *testing.T) {
-	x := &X{Root: "/root", OffloadPackfiles: true}
-	var ran []string
-	x.AddCleanupFunc(func() { ran = append(ran, "original") })
-
-	clone := x.Clone(ContextOpts{})
-	if !clone.OffloadPackfiles {
-		t.Errorf("Clone() dropped OffloadPackfiles")
-	}
-	clone.IncrementFailures()
-	clone.AddCleanupFunc(func() { ran = append(ran, "clone") })
-
-	copied := *x
-	copied.Root = "/other"
-	copied.IncrementFailures()
-	copied.AddCleanupFunc(func() { ran = append(ran, "copy") })
-
-	if got := x.Failures(); got != 2 {
-		t.Errorf("Failures() = %d, want 2", got)
-	}
-	x.RunCleanup()
-	want := []string{"copy", "clone", "original"}
-	if !slices.Equal(ran, want) {
-		t.Errorf("cleanups ran in order %q, want %q", ran, want)
-	}
-}
-
-func TestCleanupCanAddCleanup(t *testing.T) {
-	x := &X{}
-	var ran []string
-	x.AddCleanupFunc(func() { ran = append(ran, "first") })
-	x.AddCleanupFunc(func() {
-		ran = append(ran, "outer")
-		x.AddCleanupFunc(func() { ran = append(ran, "inner") })
-	})
-	x.RunCleanup()
-	want := []string{"outer", "inner", "first"}
-	if !slices.Equal(ran, want) {
-		t.Errorf("cleanups ran in order %q, want %q", ran, want)
-	}
-}
-
-func TestStdioDefaultsToOS(t *testing.T) {
-	x := &X{}
-	if x.Stdin() != os.Stdin {
-		t.Errorf("Stdin() = %v, want os.Stdin", x.Stdin())
-	}
-	if x.Stdout() != os.Stdout {
-		t.Errorf("Stdout() = %v, want os.Stdout", x.Stdout())
-	}
-	if x.Stderr() != os.Stderr {
-		t.Errorf("Stderr() = %v, want os.Stderr", x.Stderr())
-	}
-}
-
-func TestCloneOverridesWithoutMutatingOriginal(t *testing.T) {
-	var origOut, cloneOut strings.Builder
-	orig := (&X{}).Clone(ContextOpts{
-		Env:    map[string]string{"FOO": "orig"},
-		Stdout: &origOut,
-	})
-	clone := orig.Clone(ContextOpts{
-		Env:    map[string]string{"FOO": "clone"},
-		Stdout: &cloneOut,
-	})
-
-	if got := orig.Env()["FOO"]; got != "orig" {
-		t.Errorf("original Env()[FOO] = %q, want %q", got, "orig")
-	}
-	if got := clone.Env()["FOO"]; got != "clone" {
-		t.Errorf("clone Env()[FOO] = %q, want %q", got, "clone")
-	}
-	if orig.Stdout() != &origOut {
-		t.Errorf("original Stdout() was changed by Clone")
-	}
-	if clone.Stdout() != &cloneOut {
-		t.Errorf("clone Stdout() = %v, want the override", clone.Stdout())
-	}
-	// Unset options should be inherited from the original.
-	if clone.Stdin() != orig.Stdin() {
-		t.Errorf("clone Stdin() = %v, want the original's %v", clone.Stdin(), orig.Stdin())
 	}
 }

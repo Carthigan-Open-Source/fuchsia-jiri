@@ -108,9 +108,9 @@ func (c *grepCmd) doGrep(ctx context.Context, args []string) ([]string, error) {
 	}
 
 	if c.pattern != "" && lenArgs > 0 {
-		return nil, jirix.UsageErrorf("No additional argument allowed with flag -e")
+		return nil, jiri.UsageErrorf(ctx, "No additional argument allowed with flag -e")
 	} else if c.pattern == "" && lenArgs != 1 {
-		return nil, jirix.UsageErrorf("grep requires one argument")
+		return nil, jiri.UsageErrorf(ctx, "grep requires one argument")
 	}
 
 	projects, err := project.LocalProjects(ctx, project.FastScan)
@@ -156,14 +156,13 @@ func (c *grepCmd) doGrep(ctx context.Context, args []string) ([]string, error) {
 }
 
 func (c *grepCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
 	lines, err := c.doGrep(ctx, args)
 	if err != nil {
 		return err
 	}
 
 	for _, line := range lines {
-		fmt.Fprintln(jirix.Stdout(), line)
+		fmt.Fprintln(jiri.Stdout(ctx), line)
 	}
 	return nil
 }

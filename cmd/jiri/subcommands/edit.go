@@ -63,9 +63,8 @@ func (c *editCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subcom
 }
 
 func (c *editCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
 	if len(args) != 1 {
-		return jirix.UsageErrorf("Wrong number of args")
+		return jiri.UsageErrorf(ctx, "Wrong number of args")
 	}
 
 	c.editMode = strings.ToLower(c.editMode)
@@ -78,7 +77,7 @@ func (c *editCmd) run(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(c.projects) == 0 && len(c.imports) == 0 && len(c.packages) == 0 {
-		return jirix.UsageErrorf("Please provide -project, -import and/or -package flag")
+		return jiri.UsageErrorf(ctx, "Please provide -project, -import and/or -package flag")
 	}
 	projects := make(map[string]string)
 	imports := make(map[string]string)
@@ -103,7 +102,7 @@ func (c *editCmd) run(ctx context.Context, args []string) error {
 		// The package name may contain "=" characters; so we split the string from the rightmost "=".
 		separatorPos := strings.LastIndex(p, "=")
 		if separatorPos == -1 || separatorPos == 0 || separatorPos == len(p)-1 {
-			return jirix.UsageErrorf("Please provide the -package flag in the form <package-name>=<version>")
+			return jiri.UsageErrorf(ctx, "Please provide the -package flag in the form <package-name>=<version>")
 		} else {
 			packageName := p[:separatorPos]
 			version := p[separatorPos+1:]

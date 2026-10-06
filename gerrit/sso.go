@@ -151,7 +151,6 @@ func FetchFile(ctx context.Context, gerritHost, path string) ([]byte, error) {
 }
 
 func fetchFileWithJar(ctx context.Context, gerritHost, path string, jar http.CookieJar) ([]byte, error) {
-	jirix := jiri.FromContext(ctx)
 	hostName := gerritHost[len("https://"):]
 	client := &http.Client{
 		Jar: jar,
@@ -176,10 +175,8 @@ func fetchFileWithJar(ctx context.Context, gerritHost, path string, jar http.Coo
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		// Unexpected response from server, log HTTP headers.
-		if jirix != nil {
-			log.Debugf(ctx, "got HTTP %d when accessing %q", resp.StatusCode, downloadPath)
-			log.Debugf(ctx, "%s", dumpHeaders(resp))
-		}
+		log.Debugf(ctx, "got HTTP %d when accessing %q", resp.StatusCode, downloadPath)
+		log.Debugf(ctx, "%s", dumpHeaders(resp))
 		if resp.StatusCode == http.StatusForbidden {
 			return nil, ErrHTTPForbidden
 		}

@@ -86,10 +86,10 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 	if len(args) == 1 {
 		refToUpload = args[0]
 	} else if len(args) > 1 {
-		return jirix.UsageErrorf("wrong number of arguments")
+		return jiri.UsageErrorf(ctx, "wrong number of arguments")
 	}
 	if c.multipart && refToUpload != "HEAD" {
-		return jirix.UsageErrorf("can only use HEAD as <ref> when using -multipart flag.")
+		return jiri.UsageErrorf(ctx, "can only use HEAD as <ref> when using -multipart flag.")
 	}
 	cwd := jirix.Cwd
 	if evaluated, err := filepath.EvalSymlinks(cwd); err == nil {
@@ -253,12 +253,12 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 	}
 
 	for _, gerritPushOption := range gerritPushOptions {
-		fmt.Fprintf(jirix.Stdout(), "Pushing project %s(%s)\n", gerritPushOption.Project.Name, gerritPushOption.relativePath)
+		fmt.Fprintf(jiri.Stdout(ctx), "Pushing project %s(%s)\n", gerritPushOption.Project.Name, gerritPushOption.relativePath)
 		if err := gerrit.Push(ctx, gerritPushOption.Project.Path, gerritPushOption.CLOpts); err != nil {
 			if strings.Contains(err.Error(), "(no new changes)") {
 				if gitErr, ok := err.(gerrit.PushError); ok {
-					fmt.Fprintf(jirix.Stdout(), "%s", gitErr.Output)
-					fmt.Fprintf(jirix.Stdout(), "%s", gitErr.ErrorOutput)
+					fmt.Fprintf(jiri.Stdout(ctx), "%s", gitErr.Output)
+					fmt.Fprintf(jiri.Stdout(ctx), "%s", gitErr.ErrorOutput)
 				} else {
 					return uploadError(err.Error())
 				}
@@ -266,7 +266,7 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 				return uploadError(err.Error())
 			}
 		}
-		fmt.Fprintln(jirix.Stdout())
+		fmt.Fprintln(jiri.Stdout(ctx))
 	}
 	return nil
 }

@@ -53,7 +53,6 @@ func (c *genGitModuleCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any
 }
 
 func (c *genGitModuleCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
 	gitmodulesPath := ".gitmodules"
 	gitattributesPath := ""
 	if len(args) >= 1 {
@@ -64,7 +63,7 @@ func (c *genGitModuleCmd) run(ctx context.Context, args []string) error {
 	}
 
 	if len(args) > 2 {
-		return jirix.UsageErrorf("unexpected number of arguments")
+		return jiri.UsageErrorf(ctx, "unexpected number of arguments")
 	}
 
 	localProjects, err := project.LocalProjects(ctx, project.FullScan)

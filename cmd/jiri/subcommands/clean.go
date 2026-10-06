@@ -34,9 +34,8 @@ func (c *cleanCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subco
 }
 
 func (c *cleanCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
 	if len(args) > 1 {
-		return jirix.UsageErrorf("Too many arguments")
+		return jiri.UsageErrorf(ctx, "Too many arguments")
 	}
 	path := ""
 	if len(args) == 1 {

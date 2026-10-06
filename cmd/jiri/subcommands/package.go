@@ -133,11 +133,11 @@ func (c *packageCmd) run(ctx context.Context, args []string) error {
 	}
 
 	for _, i := range info {
-		fmt.Fprintf(jirix.Stdout(), "* package %s\n", i.Name)
-		fmt.Fprintf(jirix.Stdout(), "  Path:     %s\n", i.Path)
-		fmt.Fprintf(jirix.Stdout(), "  Version:  %s\n", i.Version)
-		fmt.Fprintf(jirix.Stdout(), "  Manifest: %s\n", i.Manifest)
-		fmt.Fprintf(jirix.Stdout(), "  Platforms: %v\n", i.Platforms)
+		fmt.Fprintf(jiri.Stdout(ctx), "* package %s\n", i.Name)
+		fmt.Fprintf(jiri.Stdout(ctx), "  Path:     %s\n", i.Path)
+		fmt.Fprintf(jiri.Stdout(ctx), "  Version:  %s\n", i.Version)
+		fmt.Fprintf(jiri.Stdout(ctx), "  Manifest: %s\n", i.Manifest)
+		fmt.Fprintf(jiri.Stdout(ctx), "  Platforms: %v\n", i.Platforms)
 	}
 
 	if c.jsonOutput != "" {

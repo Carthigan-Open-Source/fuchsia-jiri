@@ -59,9 +59,8 @@ func (c *worktreeAddCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any)
 }
 
 func (c *worktreeAddCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
 	if len(args) != 1 {
-		return jirix.UsageErrorf("Exactly one argument <path> is required")
+		return jiri.UsageErrorf(ctx, "Exactly one argument <path> is required")
 	}
 	path := args[0]
 	return project.WorktreeAdd(ctx, path)
@@ -88,9 +87,8 @@ func (c *worktreeSyncCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any
 }
 
 func (c *worktreeSyncCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
 	if len(args) > 1 {
-		return jirix.UsageErrorf("Too many arguments")
+		return jiri.UsageErrorf(ctx, "Too many arguments")
 	}
 	path := ""
 	if len(args) == 1 {
@@ -123,9 +121,8 @@ func (c *worktreeRemoveCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...a
 }
 
 func (c *worktreeRemoveCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
 	if len(args) != 1 {
-		return jirix.UsageErrorf("Exactly one argument <path> is required")
+		return jiri.UsageErrorf(ctx, "Exactly one argument <path> is required")
 	}
 	path := args[0]
 	return project.WorktreeRemove(ctx, path, c.force)
@@ -154,9 +151,8 @@ func (c *worktreeListCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any
 }
 
 func (c *worktreeListCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
 	if len(args) > 0 {
-		return jirix.UsageErrorf("Too many arguments")
+		return jiri.UsageErrorf(ctx, "Too many arguments")
 	}
 	if c.status {
 		list, err := project.WorktreeListWithStatus(ctx)
@@ -171,7 +167,7 @@ func (c *worktreeListCmd) run(ctx context.Context, args []string) error {
 			if wt.Missing {
 				statusStr = "[Missing]"
 			}
-			fmt.Fprintf(jirix.Stdout(), "%s\t%s\n", wt.Path, statusStr)
+			fmt.Fprintf(jiri.Stdout(ctx), "%s\t%s\n", wt.Path, statusStr)
 		}
 	} else {
 		list, err := project.WorktreeList(ctx)
@@ -179,7 +175,7 @@ func (c *worktreeListCmd) run(ctx context.Context, args []string) error {
 			return err
 		}
 		for _, wt := range list {
-			fmt.Fprintf(jirix.Stdout(), "%s\n", wt)
+			fmt.Fprintf(jiri.Stdout(ctx), "%s\n", wt)
 		}
 	}
 	return nil
@@ -205,9 +201,8 @@ func (c *worktreePruneCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...an
 }
 
 func (c *worktreePruneCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
 	if len(args) > 0 {
-		return jirix.UsageErrorf("Too many arguments")
+		return jiri.UsageErrorf(ctx, "Too many arguments")
 	}
 	return project.WorktreePrune(ctx)
 }

@@ -940,8 +940,8 @@ func computeOp(ctx context.Context, local, remote *Project, state *ProjectState,
 // This function creates worktree and runs create operation in parallel
 func runCreateOperations(ctx context.Context, ops []createOperation) error {
 	jirix := jiri.FromContext(ctx)
-	jirix.TimerPush("create operations")
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "create operations")
+	defer jiri.TimerPop(ctx)
 	count := len(ops)
 	if count == 0 {
 		return nil
@@ -1070,9 +1070,8 @@ func (p *PathTrie) Insert(path string) {
 }
 
 func runDeleteOperations(ctx context.Context, ops []deleteOperation, gc bool) error {
-	jirix := jiri.FromContext(ctx)
-	jirix.TimerPush("delete operations")
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "delete operations")
+	defer jiri.TimerPop(ctx)
 	if len(ops) == 0 {
 		return nil
 	}
@@ -1121,9 +1120,8 @@ func runDeleteOperations(ctx context.Context, ops []deleteOperation, gc bool) er
 }
 
 func runMoveOperations(ctx context.Context, ops []moveOperation) error {
-	jirix := jiri.FromContext(ctx)
-	jirix.TimerPush("move operations")
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "move operations")
+	defer jiri.TimerPop(ctx)
 	parentSrcPath := ""
 	parentDestPath := ""
 	for _, op := range ops {
@@ -1146,9 +1144,8 @@ func runMoveOperations(ctx context.Context, ops []moveOperation) error {
 }
 
 func runCommonOperations(ctx context.Context, ops operations, loglevel log.LogLevel) error {
-	jirix := jiri.FromContext(ctx)
-	jirix.TimerPush("common operations")
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "common operations")
+	defer jiri.TimerPop(ctx)
 	for _, op := range ops {
 		logMsg := fmt.Sprintf("Updating project %q", op.Project().Name)
 		task := log.FromContext(ctx).AddTaskMsg("%s", logMsg)

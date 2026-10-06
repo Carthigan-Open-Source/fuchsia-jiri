@@ -306,8 +306,8 @@ func shortFileName(root, repoPath, file, ref string) string {
 
 func (ld *loader) Load(ctx context.Context, root, repoPath, file, ref, cycleKey string, parentImport *Import, localManifestProjects []string) error {
 	jirix := jiri.FromContext(ctx)
-	jirix.TimerPush("load " + shortFileName(jirix.Root, repoPath, file, ref))
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "load "+shortFileName(jirix.Root, repoPath, file, ref))
+	defer jiri.TimerPop(ctx)
 	return ld.loadNoCycles(ctx, root, repoPath, file, ref, cycleKey, parentImport, localManifestProjects)
 }
 

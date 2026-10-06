@@ -576,7 +576,6 @@ func (ge PushError) Error() string {
 
 // Push pushes the current branch to Gerrit.
 func Push(ctx context.Context, dir string, clOpts CLOpts) error {
-	jirix := jiri.FromContext(ctx)
 	refToUpload := "HEAD"
 	if clOpts.RefToUpload != "" {
 		refToUpload = clOpts.RefToUpload
@@ -600,7 +599,7 @@ func Push(ctx context.Context, dir string, clOpts CLOpts) error {
 	command.Stdin = os.Stdin
 	command.Stdout = &stdout
 	command.Stderr = &stderr
-	env := jirix.Env()
+	env := jiri.EnvVars(ctx)
 	command.Env = envvar.MapToSlice(env)
 	log.Debugf(ctx, "invoking git with \"%v\"", args)
 	if err := command.Run(); err != nil {

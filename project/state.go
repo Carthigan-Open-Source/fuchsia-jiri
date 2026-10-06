@@ -85,9 +85,8 @@ func setProjectState(ctx context.Context, state *ProjectState, checkDirty bool, 
 }
 
 func GetProjectStates(ctx context.Context, projects Projects, checkDirty bool) (map[ProjectKey]*ProjectState, error) {
-	jirix := jiri.FromContext(ctx)
-	jirix.TimerPush("Get project states")
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "Get project states")
+	defer jiri.TimerPop(ctx)
 	states := make(map[ProjectKey]*ProjectState, len(projects))
 	sem := make(chan error, len(projects))
 	for key, project := range projects {

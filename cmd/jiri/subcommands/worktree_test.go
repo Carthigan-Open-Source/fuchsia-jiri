@@ -229,10 +229,10 @@ func TestWorktreeList(t *testing.T) {
 	expectedPaths := []string{wtDir1, wtDir2}
 
 	var stdout bytes.Buffer
-	jirix := fake.X.Clone(jiri.ContextOpts{Stdout: &stdout})
+	ctx := jiri.WithStdout(fake.Context(), &stdout)
 
 	listCmd := &worktreeListCmd{}
-	if err := listCmd.run(jiri.WithX(fake.Context(), jirix), []string{}); err != nil {
+	if err := listCmd.run(ctx, []string{}); err != nil {
 		t.Fatalf("worktree list failed: %v", err)
 	}
 
@@ -264,12 +264,12 @@ func TestWorktreeListStatus(t *testing.T) {
 	}
 
 	var stdout bytes.Buffer
-	jirix := fake.X.Clone(jiri.ContextOpts{Stdout: &stdout})
+	ctx := jiri.WithStdout(fake.Context(), &stdout)
 
 	wtDir := filepath.Join(t.TempDir(), "wt")
 
 	addCmd := &worktreeAddCmd{}
-	if err := addCmd.run(jiri.WithX(fake.Context(), jirix), []string{wtDir}); err != nil {
+	if err := addCmd.run(ctx, []string{wtDir}); err != nil {
 		t.Fatalf("worktree add failed: %v", err)
 	}
 
@@ -278,7 +278,7 @@ func TestWorktreeListStatus(t *testing.T) {
 	listCmd := &worktreeListCmd{status: true}
 
 	// 1. Initially it should be Synced.
-	if err := listCmd.run(jiri.WithX(fake.Context(), jirix), []string{}); err != nil {
+	if err := listCmd.run(ctx, []string{}); err != nil {
 		t.Fatalf("worktree list failed: %v", err)
 	}
 	output := strings.TrimSpace(stdout.String())
@@ -294,7 +294,7 @@ func TestWorktreeListStatus(t *testing.T) {
 	}
 
 	stdout.Reset()
-	if err := listCmd.run(jiri.WithX(fake.Context(), jirix), []string{}); err != nil {
+	if err := listCmd.run(ctx, []string{}); err != nil {
 		t.Fatalf("worktree list failed: %v", err)
 	}
 	output = strings.TrimSpace(stdout.String())
@@ -310,7 +310,7 @@ func TestWorktreeListStatus(t *testing.T) {
 	}
 
 	stdout.Reset()
-	if err := listCmd.run(jiri.WithX(fake.Context(), jirix), []string{}); err != nil {
+	if err := listCmd.run(ctx, []string{}); err != nil {
 		t.Fatalf("worktree list failed: %v", err)
 	}
 	output = strings.TrimSpace(stdout.String())

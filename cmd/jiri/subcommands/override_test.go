@@ -5,13 +5,16 @@
 package subcommands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/cmdline"
 	"go.fuchsia.dev/jiri/jiritest/xtest"
 	"go.fuchsia.dev/jiri/project"
 )
@@ -324,13 +327,19 @@ func testOverride(t *testing.T, test overrideTestCase) error {
 	}
 
 	run := func() error {
-		stdout, _, err := collectStdio(ctx, test.Args, test.Flags.run)
+		stdout, stderr, err := collectStdio(ctx, test.Args, test.Flags.run)
 		if err != nil {
 			if test.WantErr == "" {
 				return err
 			}
-			if got, want := err.Error(), test.WantErr; got != want {
-				return fmt.Errorf("err got %q, want %q", got, want)
+			// Usage errors are printed to stderr and reported as ErrUsage, so
+			// the message has to be checked there.
+			got := err.Error()
+			if errors.Is(err, cmdline.ErrUsage) {
+				got = stderr
+			}
+			if want := test.WantErr; !strings.Contains(got, want) {
+				return fmt.Errorf("err got %q, want substr %q", got, want)
 			}
 		}
 		if diff := cmp.Diff(test.Stdout, stdout); diff != "" {

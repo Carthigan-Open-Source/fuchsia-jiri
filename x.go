@@ -12,21 +12,17 @@ import (
 	"encoding/xml"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"go.fuchsia.dev/jiri/analytics_util"
 	"go.fuchsia.dev/jiri/cmdline"
 	"go.fuchsia.dev/jiri/color"
-	"go.fuchsia.dev/jiri/envvar"
 	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/timing"
 )
@@ -135,15 +131,8 @@ func GitGetConfig(key string) (string, error) {
 //
 // Code receives an X through a context.Context; see WithX and FromContext.
 type X struct {
-	env    map[string]string
-	stdin  io.Reader
-	stdout io.Writer
-	stderr io.Writer
-	timer  *timing.Timer
-
 	Root                    string
 	Cwd                     string
-	Usage                   func(format string, args ...any) error
 	config                  *Config
 	Cache                   string
 	CipdParanoidMode        bool
@@ -166,77 +155,10 @@ type X struct {
 	OverrideOptional        bool
 	IgnoreLockConflicts     bool
 	Attempts                uint
-	state                   *runState
-	AnalyticsSession        *analytics_util.AnalyticsSession
-	OverrideWarned          bool
 	ExcludeDirs             []string
 	PackageCacheEnabled     bool
 	WorktreeParentRoot      string
 	WorktreeCurrentUpdateID string
-}
-
-// runState holds per-invocation accumulators that must be shared by an X and
-// every copy of it, so that failures and cleanups recorded on a derived X
-// (e.g. a re-rooted copy for a worktree's parent checkout) aren't lost.
-type runState struct {
-	failures atomic.Uint32
-
-	mu           sync.Mutex
-	cleanupFuncs []func()
-}
-
-// runStateMu guards lazy initialization of X.state for X values that weren't
-// created by newX (e.g. struct literals in tests). Struct copies only share
-// state with their original if the original was initialized first, which is
-// why Clone initializes it before copying.
-var runStateMu sync.Mutex
-
-func (x *X) runState() *runState {
-	runStateMu.Lock()
-	defer runStateMu.Unlock()
-	if x.state == nil {
-		x.state = &runState{}
-	}
-	return x.state
-}
-
-// IncrementFailures records a failure that should make the command exit
-// non-zero once it finishes.
-func (x *X) IncrementFailures() {
-	x.runState().failures.Add(1)
-}
-
-// Failures returns the number of failures recorded by IncrementFailures.
-func (x *X) Failures() uint32 {
-	return x.runState().failures.Load()
-}
-
-// AddCleanupFunc registers a function to be run by RunCleanup.
-func (x *X) AddCleanupFunc(cleanup func()) {
-	s := x.runState()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.cleanupFuncs = append(s.cleanupFuncs, cleanup)
-}
-
-// RunCleanup executes all the cleanups added in LIFO order.
-func (x *X) RunCleanup() {
-	s := x.runState()
-	// Pop one cleanup at a time instead of holding the lock while they run,
-	// so a cleanup that calls AddCleanupFunc doesn't deadlock and the cleanup
-	// it adds still runs.
-	for {
-		s.mu.Lock()
-		n := len(s.cleanupFuncs)
-		if n == 0 {
-			s.mu.Unlock()
-			return
-		}
-		fn := s.cleanupFuncs[n-1]
-		s.cleanupFuncs = s.cleanupFuncs[:n-1]
-		s.mu.Unlock()
-		fn()
-	}
 }
 
 func (jirix *X) PartialCloneFilter(remote string) string {
@@ -310,19 +232,12 @@ func newX(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*X, erro
 	}
 
 	x := &X{
-		env:                 envvar.CopyMap(env.Vars),
-		stdin:               env.Stdin,
-		stdout:              env.Stdout,
-		stderr:              env.Stderr,
-		timer:               env.Timer,
 		Cwd:                 cwd,
 		Root:                root,
-		Usage:               env.UsageErrorf,
 		Jobs:                flags.Jobs,
 		Attempts:            1,
 		PackageCacheEnabled: true,
 		config:              &Config{},
-		state:               &runState{},
 	}
 
 	if root != "" {
@@ -398,24 +313,9 @@ func newX(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*X, erro
 		if err != nil {
 			return nil, err
 		}
-		if x.env[PreservePathEnv] == "" {
-			// Prepend .jiri_root/bin to the PATH, so execing a binary will
-			// invoke the one in that directory, if it exists.  This is crucial for jiri
-			// subcommands, where we want to invoke the binary that jiri installed, not
-			// whatever is in the user's PATH.
-			//
-			// Note that we must modify the actual os env variable with os.SetEnv and
-			// also x.env, so that execing a binary through the os/exec package
-			// with or without x.Env() both have the correct behavior.
-			newPath := envvar.PrependUniqueToken(x.env["PATH"], string(os.PathListSeparator), x.BinDir())
-			x.env["PATH"] = newPath
-			if err := os.Setenv("PATH", newPath); err != nil {
-				return nil, err
-			}
-		}
 		setupAnalytics(ctx, x, env)
 	}
-	x.AddCleanupFunc(func() {
+	AddCleanup(ctx, func() {
 		// When an error interrupts program execution, there may be lingering progress messages.
 		// During cleanup, call the DisableProgress function to clear them in case they are present.
 		log.FromContext(ctx).DisableProgress()
@@ -482,101 +382,6 @@ func FindRoot(flags TopLevelFlags, timer *timing.Timer) (string, error) {
 	}
 
 	return "", fmt.Errorf("cannot find %v", RootMetaDir)
-}
-
-// Clone returns a copy of the environment, with any non-nil fields of opts
-// overriding the corresponding settings. The copy shares the original's
-// failure count and cleanup functions, and also its env map unless opts.Env
-// is set, so mutating Env() on a clone affects the original.
-func (x *X) Clone(opts ContextOpts) *X {
-	x.runState()
-	// Copy all fields of x first, then apply any overrides from opts.
-	c := *x
-	if opts.Env != nil {
-		c.env = opts.Env
-	}
-	if opts.Stdin != nil {
-		c.stdin = opts.Stdin
-	}
-	if opts.Stdout != nil {
-		c.stdout = opts.Stdout
-	}
-	if opts.Stderr != nil {
-		c.stderr = opts.Stderr
-	}
-	if opts.Timer != nil {
-		c.timer = opts.Timer
-	}
-	return &c
-}
-
-// ContextOpts holds overrides for an X's environment variables, standard I/O
-// streams, and timer.
-type ContextOpts struct {
-	Env    map[string]string
-	Stdin  io.Reader
-	Stdout io.Writer
-	Stderr io.Writer
-	Timer  *timing.Timer
-}
-
-// Env returns the environment variables that subprocesses should run with.
-func (x *X) Env() map[string]string {
-	return x.env
-}
-
-// Stdin returns the standard input stream.
-func (x *X) Stdin() io.Reader {
-	if x.stdin == nil {
-		return os.Stdin
-	}
-	return x.stdin
-}
-
-// Stdout returns the standard output stream.
-func (x *X) Stdout() io.Writer {
-	if x.stdout == nil {
-		return os.Stdout
-	}
-	return x.stdout
-}
-
-// Stderr returns the standard error stream.
-func (x *X) Stderr() io.Writer {
-	if x.stderr == nil {
-		return os.Stderr
-	}
-	return x.stderr
-}
-
-// Timer returns the timer used to record how long operations take, which may
-// be nil.
-func (x *X) Timer() *timing.Timer {
-	return x.timer
-}
-
-// TimerPush calls x.Timer().Push(name), only if the Timer is non-nil.
-func (x *X) TimerPush(name string) {
-	if x.timer != nil {
-		x.timer.Push(name)
-	}
-}
-
-// TimerPop calls x.Timer().Pop(), only if the Timer is non-nil.
-func (x *X) TimerPop() {
-	if x.timer != nil {
-		x.timer.Pop()
-	}
-}
-
-// UsageErrorf prints the error message represented by the printf-style format
-// and args, followed by the usage output.  The implementation typically calls
-// cmdline.Env.UsageErrorf.
-func (x *X) UsageErrorf(format string, args ...any) error {
-	if x.Usage != nil {
-		return x.Usage(format, args...)
-	}
-	return fmt.Errorf(format, args...)
 }
 
 // RootMetaDir returns the path to the root metadata directory.
@@ -670,10 +475,10 @@ func setupAnalytics(ctx context.Context, x *X, env *cmdline.Env) {
 		}
 	}
 	as := analytics_util.NewAnalyticsSession(enabledAnalytics, "UA-101128147-1", userID)
-	x.AnalyticsSession = as
+	setAnalyticsSession(ctx, as)
 	id := as.AddCommand(env.CommandName, env.CommandFlags)
 
-	x.AddCleanupFunc(func() {
+	AddCleanup(ctx, func() {
 		if enabledAnalytics {
 			log.Tracef(ctx, "Finalizing analytics session")
 		}

@@ -93,18 +93,17 @@ func (c *patchCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subco
 }
 
 func (c *patchCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
 	if expected, got := 1, len(args); expected != got {
-		return jirix.UsageErrorf("unexpected number of arguments: expected %v, got %v", expected, got)
+		return jiri.UsageErrorf(ctx, "unexpected number of arguments: expected %v, got %v", expected, got)
 	}
 	arg := args[0]
 
 	if c.project != "" && c.topic {
-		return jirix.UsageErrorf("-topic and -project flags cannot be used together")
+		return jiri.UsageErrorf(ctx, "-topic and -project flags cannot be used together")
 	}
 
 	if c.rebaseRevision != "" && (!c.rebase || c.project == "") {
-		return jirix.UsageErrorf("-rebase-revision should only be used with -rebase and -project flag")
+		return jiri.UsageErrorf(ctx, "-rebase-revision should only be used with -rebase and -project flag")
 	}
 
 	var cl int
@@ -299,19 +298,19 @@ func (c *patchCmd) run(ctx context.Context, args []string) error {
 				if _, err := c.patchProject(ctx, *projectToPatch, ref, branch, change.Branch); err != nil {
 					return err
 				}
-				fmt.Fprintln(jirix.Stdout())
+				fmt.Fprintln(jiri.Stdout(ctx))
 			} else {
 				log.Errorf(ctx, "Cannot find project to patch CL %s\n", g.GetChangeURL(change.Number))
-				jirix.IncrementFailures()
-				fmt.Fprintln(jirix.Stdout())
+				jiri.IncrementFailures(ctx)
+				fmt.Fprintln(jiri.Stdout(ctx))
 			}
 		}
 	}
 	// In the case where jiri is called programatically by a recipe,
 	// we want to make it clear to the recipe if all failures were rebase errors.
-	if c.rebaseFailures != 0 && c.rebaseFailures == jirix.Failures() {
+	if c.rebaseFailures != 0 && c.rebaseFailures == jiri.Failures(ctx) {
 		return rebaseFailedErr
-	} else if jirix.Failures() != 0 {
+	} else if jiri.Failures(ctx) != 0 {
 		return fmt.Errorf("Patch failed")
 	}
 	return nil
@@ -319,7 +318,6 @@ func (c *patchCmd) run(ctx context.Context, args []string) error {
 
 // patchProject checks out the given change.
 func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref, branch, remote string) (bool, error) {
-	jirix := jiri.FromContext(ctx)
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(local.Path))
 	if !c.detachedHead {
 		if branch == "" {
@@ -347,12 +345,12 @@ func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref,
 				}
 				if err := scm.DeleteBranch(branch, gitutil.ForceOpt(c.force)); err != nil {
 					log.Errorf(ctx, "Cannot delete branch %q: %s", branch, err)
-					jirix.IncrementFailures()
+					jiri.IncrementFailures(ctx)
 					return false, nil
 				}
 			} else {
 				log.Errorf(ctx, "Branch %q already exists in project %q", branch, local.Name)
-				jirix.IncrementFailures()
+				jiri.IncrementFailures(ctx)
 				return false, nil
 			}
 		}
@@ -416,7 +414,7 @@ func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref,
 	if c.cherryPick {
 		if err := scm.CherryPick("FETCH_HEAD"); err != nil {
 			log.Errorf(ctx, "Error: %s\n", err)
-			jirix.IncrementFailures()
+			jiri.IncrementFailures(ctx)
 
 			log.Infof(ctx, "Aborting and checking out last ref: %s\n", lastRef)
 
@@ -445,7 +443,6 @@ func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref,
 
 // rebaseProject rebases one branch of a project on top of a remote branch.
 func (c *patchCmd) rebaseProject(ctx context.Context, project project.Project, branch, remoteBranch string) error {
-	jirix := jiri.FromContext(ctx)
 	log.Infof(ctx, "Rebasing branch %s in project %s(%s)\n", branch, project.Name, project.Path)
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
 	name, email, err := scm.UserInfoForCommit("HEAD")
@@ -456,7 +453,7 @@ func (c *patchCmd) rebaseProject(ctx context.Context, project project.Project, b
 	scm = gitutil.New(ctx, gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
 	if err := scm.FetchRefspec("origin", remoteBranch); err != nil {
 		log.Errorf(ctx, "Not able to fetch branch %q: %s", remoteBranch, err)
-		jirix.IncrementFailures()
+		jiri.IncrementFailures(ctx)
 		return nil
 	}
 	if err := scm.RebaseBranch(branch, "remotes/origin/"+remoteBranch, gitutil.RebaseMerges(true)); err != nil {
@@ -464,7 +461,7 @@ func (c *patchCmd) rebaseProject(ctx context.Context, project project.Project, b
 			return err2
 		}
 		log.Errorf(ctx, "Cannot rebase the change: %s", err)
-		jirix.IncrementFailures()
+		jiri.IncrementFailures(ctx)
 		atomic.AddUint32(&c.rebaseFailures, 1)
 		return nil
 	}
@@ -474,7 +471,6 @@ func (c *patchCmd) rebaseProject(ctx context.Context, project project.Project, b
 
 // rebaseProjectWRevision rebases one branch of a project on top of a revision.
 func (c *patchCmd) rebaseProjectWRevision(ctx context.Context, project project.Project, branch, revision string) error {
-	jirix := jiri.FromContext(ctx)
 	log.Infof(ctx, "Rebasing branch %s in project %s(%s)\n", branch, project.Name, project.Path)
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
 	name, email, err := scm.UserInfoForCommit("HEAD")
@@ -484,12 +480,12 @@ func (c *patchCmd) rebaseProjectWRevision(ctx context.Context, project project.P
 	scm = gitutil.New(ctx, gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
 	if err := scm.Fetch("origin", gitutil.PruneOpt(true)); err != nil {
 		log.Errorf(ctx, "Not able to fetch origin: %v", err)
-		jirix.IncrementFailures()
+		jiri.IncrementFailures(ctx)
 		return nil
 	}
 	if err := scm.FetchRefspec("origin", revision); err != nil {
 		log.Errorf(ctx, "Not able to fetch revision %q: %s", revision, err)
-		jirix.IncrementFailures()
+		jiri.IncrementFailures(ctx)
 		return nil
 	}
 	if err := scm.RebaseBranch(branch, revision, gitutil.RebaseMerges(true)); err != nil {
@@ -497,7 +493,7 @@ func (c *patchCmd) rebaseProjectWRevision(ctx context.Context, project project.P
 			return err2
 		}
 		log.Errorf(ctx, "Cannot rebase the change: %s", err)
-		jirix.IncrementFailures()
+		jiri.IncrementFailures(ctx)
 		atomic.AddUint32(&c.rebaseFailures, 1)
 		return nil
 	}

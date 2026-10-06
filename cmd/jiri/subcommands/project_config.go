@@ -79,9 +79,8 @@ func setBoolVar(value string, b *bool, flagName string) error {
 }
 
 func displayConfig(ctx context.Context, lc project.LocalConfig) {
-	jirix := jiri.FromContext(ctx)
-	fmt.Fprintf(jirix.Stdout(), "Config:\n")
-	fmt.Fprintf(jirix.Stdout(), "ignore: %t\n", lc.Ignore)
-	fmt.Fprintf(jirix.Stdout(), "no-update: %t\n", lc.NoUpdate)
-	fmt.Fprintf(jirix.Stdout(), "no-rebase: %t\n", lc.NoRebase)
+	fmt.Fprintf(jiri.Stdout(ctx), "Config:\n")
+	fmt.Fprintf(jiri.Stdout(ctx), "ignore: %t\n", lc.Ignore)
+	fmt.Fprintf(jiri.Stdout(ctx), "no-update: %t\n", lc.NoUpdate)
+	fmt.Fprintf(jiri.Stdout(ctx), "no-rebase: %t\n", lc.NoRebase)
 }

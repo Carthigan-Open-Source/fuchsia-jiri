@@ -60,16 +60,15 @@ func (c *branchCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subc
 }
 
 func (c *branchCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
 	branch := ""
 	if len(args) > 1 {
-		return jirix.UsageErrorf("Please provide only one branch")
+		return jiri.UsageErrorf(ctx, "Please provide only one branch")
 	} else if len(args) == 1 {
 		branch = args[0]
 	}
 	if c.delete || c.forceDelete {
 		if branch == "" {
-			return jirix.UsageErrorf("Please provide branch to delete")
+			return jiri.UsageErrorf(ctx, "Please provide branch to delete")
 		}
 		return c.deleteBranches(ctx, branch)
 	}
@@ -88,13 +87,13 @@ func (c *branchCmd) displayProjects(ctx context.Context, branch string) error {
 	if err != nil {
 		return err
 	}
-	jirix.TimerPush("Get states")
+	jiri.TimerPush(ctx, "Get states")
 	states, err := project.GetProjectStates(ctx, localProjects, false)
 	if err != nil {
 		return err
 	}
 
-	jirix.TimerPop()
+	jiri.TimerPop(ctx)
 	cDir := jirix.Cwd
 	var keys project.ProjectKeys
 	for key := range states {
@@ -125,19 +124,19 @@ func (c *branchCmd) displayProjects(ctx context.Context, branch string) error {
 				if main != "" {
 					branches = append(branches, main)
 				}
-				fmt.Fprintf(jirix.Stdout(), "%s: %s(%s)\n", color.FromContext(ctx).Yellow("Project"), state.Project.Name, relativePath)
-				fmt.Fprintf(jirix.Stdout(), "%s: %s\n\n", color.FromContext(ctx).Yellow("Branch(es)"), strings.Join(branches, ", "))
+				fmt.Fprintf(jiri.Stdout(ctx), "%s: %s(%s)\n", color.FromContext(ctx).Yellow("Project"), state.Project.Name, relativePath)
+				fmt.Fprintf(jiri.Stdout(ctx), "%s: %s\n\n", color.FromContext(ctx).Yellow("Branch(es)"), strings.Join(branches, ", "))
 			}
 		} else {
 			for _, b := range state.Branches {
 				if b.Name == branch {
-					fmt.Fprintf(jirix.Stdout(), "%s(%s)\n", state.Project.Name, relativePath)
+					fmt.Fprintf(jiri.Stdout(ctx), "%s(%s)\n", state.Project.Name, relativePath)
 					break
 				}
 			}
 		}
 	}
-	jirix.TimerPop()
+	jiri.TimerPop(ctx)
 	return nil
 }
 
@@ -154,19 +153,19 @@ func (c *branchCmd) deleteMergedBranches(ctx context.Context, branchToDelete str
 
 	cDir := jirix.Cwd
 
-	jirix.TimerPush("Get states")
+	jiri.TimerPush(ctx, "Get states")
 	states, err := project.GetProjectStates(ctx, localProjects, false)
 	if err != nil {
 		return err
 	}
-	jirix.TimerPop()
+	jiri.TimerPop(ctx)
 
 	remoteProjects, _, _, err := project.LoadManifestFile(ctx, jirix.JiriManifestFile(), localProjects, nil)
 	if err != nil {
 		return err
 	}
 
-	jirix.TimerPush("Process")
+	jiri.TimerPush(ctx, "Process")
 	processProject := func(key project.ProjectKey) {
 		state := states[key]
 		remote, ok := remoteProjects[key]
@@ -206,7 +205,7 @@ func (c *branchCmd) deleteMergedBranches(ctx context.Context, branchToDelete str
 				}
 			}
 			if multiErr != nil {
-				jirix.IncrementFailures()
+				jiri.IncrementFailures(ctx)
 				buf = buf + fmt.Sprintf("%s\n", multiErr)
 				log.Errorf(ctx, "%s\n", buf)
 			} else {
@@ -233,9 +232,9 @@ func (c *branchCmd) deleteMergedBranches(ctx context.Context, branchToDelete str
 	}
 
 	wg.Wait()
-	jirix.TimerPop()
+	jiri.TimerPop(ctx)
 
-	if jirix.Failures() != 0 {
+	if jiri.Failures(ctx) != 0 {
 		return fmt.Errorf("Branch deletion completed with non-fatal errors.")
 	}
 	return nil
@@ -465,7 +464,7 @@ func (c *branchCmd) deleteBranches(ctx context.Context, branchToDelete string) e
 		return err
 	}
 
-	jirix.TimerPush("Process")
+	jiri.TimerPush(ctx, "Process")
 	errors := false
 	projectFound := false
 	var keys project.ProjectKeys
@@ -487,31 +486,31 @@ func (c *branchCmd) deleteBranches(ctx context.Context, branchToDelete string) e
 					log.Warningf(ctx, "Project %s(%s): branch %q won't be deleted due to its local-config. Use '-override-pc' flag\n\n", localProject.Name, localProject.Path, branchToDelete)
 					break
 				}
-				fmt.Fprintf(jirix.Stdout(), "Project %s(%s): ", localProject.Name, relativePath)
+				fmt.Fprintf(jiri.Stdout(ctx), "Project %s(%s): ", localProject.Name, relativePath)
 				scm := gitutil.New(ctx, gitutil.RootDirOpt(localProject.Path))
 
 				if err := scm.DeleteBranch(branchToDelete, gitutil.ForceOpt(c.forceDelete)); err != nil {
 					errors = true
-					fmt.Fprintf(jirix.Stdout(), "%s", color.FromContext(ctx).Red("Error while deleting branch: %s\n", err))
+					fmt.Fprintf(jiri.Stdout(ctx), "%s", color.FromContext(ctx).Red("Error while deleting branch: %s\n", err))
 				} else {
 					shortHash, err := scm.ShortHash(branch.Revision)
 					if err != nil {
 						return err
 					}
-					fmt.Fprintf(jirix.Stdout(), "%s (was %s)\n", color.FromContext(ctx).Green("Deleted Branch %s", branchToDelete), color.FromContext(ctx).Yellow(shortHash))
+					fmt.Fprintf(jiri.Stdout(ctx), "%s (was %s)\n", color.FromContext(ctx).Green("Deleted Branch %s", branchToDelete), color.FromContext(ctx).Yellow(shortHash))
 				}
 				break
 			}
 		}
 	}
-	jirix.TimerPop()
+	jiri.TimerPop(ctx)
 
 	if !projectFound {
-		fmt.Fprintf(jirix.Stdout(), "Cannot find any project with branch %q\n", branchToDelete)
+		fmt.Fprintf(jiri.Stdout(ctx), "Cannot find any project with branch %q\n", branchToDelete)
 		return nil
 	}
 	if errors {
-		fmt.Fprintln(jirix.Stdout(), color.FromContext(ctx).Yellow("Please check errors above"))
+		fmt.Fprintln(jiri.Stdout(ctx), color.FromContext(ctx).Yellow("Please check errors above"))
 	}
 	return nil
 }

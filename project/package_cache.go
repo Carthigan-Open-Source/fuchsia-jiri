@@ -99,8 +99,8 @@ func (c *PackageCache) Sync(ctx context.Context, ensureFile *CIPDEnsureFile, tim
 	}
 	defer os.Remove(masterEnsurePath)
 
-	jirix.TimerPush("cipd package cache sync")
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "cipd package cache sync")
+	defer jiri.TimerPop(ctx)
 
 	return cipd.Ensure(ctx, masterEnsurePath, c.root, timeout)
 }

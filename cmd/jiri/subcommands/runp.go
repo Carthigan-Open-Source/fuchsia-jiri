@@ -106,7 +106,10 @@ func projectKeys(mapInputs map[project.ProjectKey]*mapInput) []string {
 }
 
 type runner struct {
-	jirix                *jiri.X
+	env                  map[string]string
+	stdin                io.Reader
+	stdout               io.Writer
+	stderr               io.Writer
 	args                 []string
 	serializedWriterLock sync.Mutex
 	collatedOutputLock   sync.Mutex
@@ -159,23 +162,22 @@ func (r *runner) Map(mr *simplemr.MR, key string, val any) error {
 	output := &mapOutput{
 		key: key,
 		mi:  mi}
-	jirix := r.jirix
 	path := os.Getenv("SHELL")
 	if path == "" {
 		path = "sh"
 	}
 	var wg sync.WaitGroup
 	cmd := exec.Command(path, "-c", strings.Join(r.args, " "))
-	cmd.Env = envvar.MapToSlice(jirix.Env())
+	cmd.Env = envvar.MapToSlice(r.env)
 	cmd.Dir = mi.Project.Path
-	cmd.Stdin = jirix.Stdin()
+	cmd.Stdin = r.stdin
 	var stdoutCloser, stderrCloser io.Closer
 	if r.interactive {
-		cmd.Stdout = jirix.Stdout()
-		cmd.Stderr = jirix.Stdout()
+		cmd.Stdout = r.stdout
+		cmd.Stderr = r.stdout
 	} else {
 		var stdout io.Writer
-		stderr := r.serializedWriter(jirix.Stderr())
+		stderr := r.serializedWriter(r.stderr)
 		var cleanup func()
 		if r.collateOutput {
 			// Write standard output to a file, stderr
@@ -194,7 +196,7 @@ func (r *runner) Map(mr *simplemr.MR, key string, val any) error {
 			// here.
 			defer f.Close()
 		} else {
-			stdout = r.serializedWriter(jirix.Stdout())
+			stdout = r.serializedWriter(r.stdout)
 			cleanup = func() {}
 		}
 		if !r.showNamePrefix && !r.showKeyPrefix && !r.showPathPrefix {
@@ -263,7 +265,7 @@ func (r *runner) Reduce(mr *simplemr.MR, key string, values []any) error {
 	for _, v := range values {
 		mo := v.(*mapOutput)
 		if mo.err != nil {
-			fmt.Fprintf(r.jirix.Stdout(), "FAILED: %v: %s %v\n", mo.key, strings.Join(r.args, " "), mo.err)
+			fmt.Fprintf(r.stdout, "FAILED: %v: %s %v\n", mo.key, strings.Join(r.args, " "), mo.err)
 			return nil
 		} else {
 			if r.collateOutput {
@@ -271,7 +273,7 @@ func (r *runner) Reduce(mr *simplemr.MR, key string, values []any) error {
 				defer r.collatedOutputLock.Unlock()
 				defer os.Remove(mo.outputFilename)
 				if fi, err := os.Open(mo.outputFilename); err == nil {
-					io.Copy(r.jirix.Stdout(), fi)
+					io.Copy(r.stdout, fi)
 					fi.Close()
 				} else {
 					return err
@@ -318,7 +320,7 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 	}
 
 	if (c.showKeyPrefix || c.showNamePrefix || c.showPathPrefix) && c.interactive {
-		fmt.Fprintf(jirix.Stderr(), "WARNING: interactive mode being disabled because show-key-prefix or show-name-prefix or show-path-prefix was set\n")
+		fmt.Fprintf(jiri.Stderr(ctx), "WARNING: interactive mode being disabled because show-key-prefix or show-name-prefix or show-path-prefix was set\n")
 		c.interactive = false
 		c.collateOutput = true
 	}
@@ -392,12 +394,15 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 	}
 
 	if c.topLevelFlags.DebugVerbose {
-		fmt.Fprintf(jirix.Stdout(), "Project Names: %s\n", strings.Join(projectNames(mapInputs), " "))
-		fmt.Fprintf(jirix.Stdout(), "Project Keys: %s\n", strings.Join(projectKeys(mapInputs), " "))
+		fmt.Fprintf(jiri.Stdout(ctx), "Project Names: %s\n", strings.Join(projectNames(mapInputs), " "))
+		fmt.Fprintf(jiri.Stdout(ctx), "Project Keys: %s\n", strings.Join(projectKeys(mapInputs), " "))
 	}
 
 	runner := &runner{
-		jirix:          jirix,
+		env:            jiri.EnvVars(ctx),
+		stdin:          jiri.Stdin(ctx),
+		stdout:         jiri.Stdout(ctx),
+		stderr:         jiri.Stderr(ctx),
 		args:           args,
 		interactive:    c.interactive,
 		collateOutput:  c.collateOutput,
@@ -417,7 +422,7 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 	in, out := make(chan *simplemr.Record, len(mapInputs)), make(chan *simplemr.Record, len(mapInputs))
 	sigch := make(chan os.Signal, 1)
 	signal.Notify(sigch, os.Interrupt)
-	jirix.TimerPush("Map and Reduce")
+	jiri.TimerPush(ctx, "Map and Reduce")
 	go func() { <-sigch; mr.Cancel() }()
 	go mr.Run(in, out, runner, runner)
 	for _, key := range keys {
@@ -425,6 +430,6 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 	}
 	close(in)
 	<-out
-	jirix.TimerPop()
+	jiri.TimerPop(ctx)
 	return mr.Error()
 }

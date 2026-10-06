@@ -99,15 +99,14 @@ func (c *diffCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subcom
 }
 
 func (c *diffCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
 	if len(args) != 2 {
-		return jirix.UsageErrorf("Please provide two snapshots to diff")
+		return jiri.UsageErrorf(ctx, "Please provide two snapshots to diff")
 	}
 	d, err := c.getDiff(ctx, args[0], args[1])
 	if err != nil {
 		return err
 	}
-	e := json.NewEncoder(jirix.Stdout())
+	e := json.NewEncoder(jiri.Stdout(ctx))
 	if c.indentOutput {
 		e.SetIndent("", " ")
 	}

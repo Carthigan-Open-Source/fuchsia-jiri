@@ -88,7 +88,7 @@ func TestSnapshot(t *testing.T) {
 
 	// Create a snapshot.
 	var stdout bytes.Buffer
-	fake.X = fake.X.Clone(jiri.ContextOpts{Stdout: &stdout})
+	ctx := jiri.WithStdout(fake.Context(), &stdout)
 
 	tmpfile, err := os.CreateTemp("", "jiri-snapshot-")
 	if err != nil {
@@ -96,7 +96,7 @@ func TestSnapshot(t *testing.T) {
 	}
 	defer os.Remove(tmpfile.Name())
 
-	if err := (&snapshotCmd{}).run(fake.Context(), []string{tmpfile.Name()}); err != nil {
+	if err := (&snapshotCmd{}).run(ctx, []string{tmpfile.Name()}); err != nil {
 		t.Fatalf("%v", err)
 	}
 
@@ -141,7 +141,7 @@ func TestCipdSnapshot(t *testing.T) {
 
 	// Create a snapshot.
 	var stdout bytes.Buffer
-	fake.X = fake.X.Clone(jiri.ContextOpts{Stdout: &stdout})
+	ctx := jiri.WithStdout(fake.Context(), &stdout)
 
 	tmpfile, err := os.CreateTemp("", "jiri-snapshot-")
 	if err != nil {
@@ -149,7 +149,7 @@ func TestCipdSnapshot(t *testing.T) {
 	}
 	defer os.Remove(tmpfile.Name())
 
-	if err := project.CreateSnapshot(fake.Context(), tmpfile.Name(), nil, nil, true /*cipdEnsureFlag*/, nil); err != nil {
+	if err := project.CreateSnapshot(ctx, tmpfile.Name(), nil, nil, true /*cipdEnsureFlag*/, nil); err != nil {
 		t.Fatalf("%v", err)
 	}
 	pathExists := func(pkgPath string) bool {

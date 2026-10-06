@@ -59,6 +59,7 @@ func (ge GitError) Error() string {
 type Git struct {
 	jirix     *jiri.X
 	logger    *log.Logger
+	environ   map[string]string
 	opts      map[string]string
 	rootDir   string
 	userName  string
@@ -137,6 +138,7 @@ func New(ctx context.Context, opts ...gitOpt) *Git {
 	return &Git{
 		jirix:     jirix,
 		logger:    log.FromContext(ctx),
+		environ:   jiri.EnvVars(ctx),
 		opts:      env,
 		rootDir:   rootDir,
 		userName:  userName,
@@ -1594,7 +1596,7 @@ func (g *Git) runGit(stdout, stderr io.Writer, args ...string) error {
 	command.Stdin = os.Stdin
 	command.Stdout = io.MultiWriter(stdout, &outbuf)
 	command.Stderr = io.MultiWriter(stderr, &errbuf)
-	env := envvar.MergeMaps(g.opts, g.jirix.Env())
+	env := envvar.MergeMaps(g.opts, g.environ)
 	// Make sure not to apply config overrides for the "git config" command so
 	// we read/write the actual configuration files instead of seeing the
 	// overridden values.

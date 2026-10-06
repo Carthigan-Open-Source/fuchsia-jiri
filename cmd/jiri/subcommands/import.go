@@ -77,22 +77,22 @@ func (c *importCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subc
 func (c *importCmd) run(ctx context.Context, args []string) error {
 	jirix := jiri.FromContext(ctx)
 	if c.delete && c.overwrite {
-		return jirix.UsageErrorf("cannot use -delete and -overwrite together")
+		return jiri.UsageErrorf(ctx, "cannot use -delete and -overwrite together")
 	}
 	if c.list && c.overwrite {
-		return jirix.UsageErrorf("cannot use -list and -overwrite together")
+		return jiri.UsageErrorf(ctx, "cannot use -list and -overwrite together")
 	}
 	if c.delete && c.list {
-		return jirix.UsageErrorf("cannot use -delete and -list together")
+		return jiri.UsageErrorf(ctx, "cannot use -delete and -list together")
 	}
 
 	if c.list && len(args) != 0 {
-		return jirix.UsageErrorf("wrong number of arguments with list flag: %v", len(args))
+		return jiri.UsageErrorf(ctx, "wrong number of arguments with list flag: %v", len(args))
 	}
 	if c.delete && len(args) != 1 && len(args) != 2 {
-		return jirix.UsageErrorf("wrong number of arguments with delete flag")
+		return jiri.UsageErrorf(ctx, "wrong number of arguments with delete flag")
 	} else if !c.delete && !c.list && len(args) != 2 {
-		return jirix.UsageErrorf("wrong number of arguments")
+		return jiri.UsageErrorf(ctx, "wrong number of arguments")
 	}
 
 	// Initialize manifest.
@@ -116,7 +116,7 @@ func (c *importCmd) run(ctx context.Context, args []string) error {
 		imports := getListObject(manifest.Imports)
 		if c.jsonOutput == "" {
 			for _, i := range imports {
-				fmt.Fprint(jirix.Stdout(),
+				fmt.Fprint(jiri.Stdout(ctx),
 					fmt.Sprintf("* import\t%s\n", i.Name)+
 						fmt.Sprintf("  Manifest:\t%s\n", i.Manifest)+
 						fmt.Sprintf("  Remote:\t%s\n", i.Remote)+
@@ -197,7 +197,7 @@ func (c *importCmd) run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		_, err = jirix.Stdout().Write(bytes)
+		_, err = jiri.Stdout(ctx).Write(bytes)
 		return err
 	}
 	return manifest.ToFile(ctx, outFile)

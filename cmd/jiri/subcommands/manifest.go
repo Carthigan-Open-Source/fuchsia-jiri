@@ -69,9 +69,8 @@ func (c *manifestCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) su
 }
 
 func (c *manifestCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
 	if len(args) != 1 {
-		return jirix.UsageErrorf("Wrong number of args")
+		return jiri.UsageErrorf(ctx, "Wrong number of args")
 	}
 	manifestPath := args[0]
 
@@ -92,7 +91,6 @@ func (c *manifestCmd) run(ctx context.Context, args []string) error {
 }
 
 func (c *manifestCmd) readManifest(ctx context.Context, manifestPath string, tmpl *template.Template) error {
-	jirix := jiri.FromContext(ctx)
 	manifest, err := project.ManifestFromFile(ctx, manifestPath)
 	if err != nil {
 		return err
@@ -103,21 +101,21 @@ func (c *manifestCmd) readManifest(ctx context.Context, manifestPath string, tmp
 	// Check if any <project> elements match the given element name.
 	for _, project := range manifest.Projects {
 		if strings.ToLower(project.Name) == elementName {
-			return tmpl.Execute(jirix.Stdout(), &project)
+			return tmpl.Execute(jiri.Stdout(ctx), &project)
 		}
 	}
 
 	// Check if any <import> elements match the given element name.
 	for _, imprt := range manifest.Imports {
 		if strings.ToLower(imprt.Name) == elementName {
-			return tmpl.Execute(jirix.Stdout(), &imprt)
+			return tmpl.Execute(jiri.Stdout(ctx), &imprt)
 		}
 	}
 
 	// Check if any <package> elements match the given element name.
 	for _, pkg := range manifest.Packages {
 		if strings.ToLower(pkg.Name) == elementName {
-			return tmpl.Execute(jirix.Stdout(), &pkg)
+			return tmpl.Execute(jiri.Stdout(ctx), &pkg)
 		}
 	}
 

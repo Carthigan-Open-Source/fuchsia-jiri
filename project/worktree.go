@@ -261,9 +261,8 @@ func runProjectsParallelWithDepth(ctx context.Context, projects []Project, rootP
 }
 
 func createWorktrees(ctx context.Context, projects []Project, parentRoot, wtRoot string) error {
-	jirix := jiri.FromContext(ctx)
-	jirix.TimerPush("create worktrees")
-	defer jirix.TimerPop()
+	jiri.TimerPush(ctx, "create worktrees")
+	defer jiri.TimerPop(ctx)
 	return runProjectsParallelWithDepth(ctx, projects, parentRoot, false /*reverse*/, func(p Project) error {
 		return createWorktree(ctx, p, parentRoot, wtRoot)
 	})
@@ -584,8 +583,8 @@ func WorktreeRemove(ctx context.Context, wtRoot string, force bool) error {
 	// Safety checks
 	if !force {
 		err := func() error {
-			jirix.TimerPush("safety checks")
-			defer jirix.TimerPop()
+			jiri.TimerPush(ctx, "safety checks")
+			defer jiri.TimerPop(ctx)
 			allWtsToCheck := append([]Project{}, otherProjects...)
 			if rootProj != nil {
 				allWtsToCheck = append(allWtsToCheck, *rootProj)
@@ -615,11 +614,11 @@ func WorktreeRemove(ctx context.Context, wtRoot string, force bool) error {
 	}
 
 	if len(otherProjects) > 0 {
-		jirix.TimerPush("remove project worktrees")
+		jiri.TimerPush(ctx, "remove project worktrees")
 		err := runProjectsParallelWithDepth(ctx, otherProjects, wtJirix.Root, true /*reverse*/, func(p Project) error {
 			return removeProjectWorktree(ctx, p, parentProjects, force)
 		})
-		jirix.TimerPop()
+		jiri.TimerPop(ctx)
 		if err != nil {
 			return err
 		}
@@ -628,9 +627,9 @@ func WorktreeRemove(ctx context.Context, wtRoot string, force bool) error {
 	// Remove root project worktree last.
 	if rootProj != nil {
 		cleanupJiriMetadata(ctx, wtJirix.Root, pkgPaths)
-		jirix.TimerPush("remove root worktree")
+		jiri.TimerPush(ctx, "remove root worktree")
 		err := removeProjectWorktree(ctx, *rootProj, parentProjects, force)
-		jirix.TimerPop()
+		jiri.TimerPop(ctx)
 		if err != nil {
 			return err
 		}

@@ -83,7 +83,7 @@ func TestSourceManifest(t *testing.T) {
 	}
 
 	var stdout bytes.Buffer
-	fake.X = fake.X.Clone(jiri.ContextOpts{Stdout: &stdout})
+	ctx := jiri.WithStdout(fake.Context(), &stdout)
 
 	smTmpfile, err := os.CreateTemp("", "jiri-sm-")
 	if err != nil {
@@ -91,7 +91,7 @@ func TestSourceManifest(t *testing.T) {
 	}
 	defer os.Remove(smTmpfile.Name())
 
-	if err := (&sourceManifestCmd{}).run(fake.Context(), []string{smTmpfile.Name()}); err != nil {
+	if err := (&sourceManifestCmd{}).run(ctx, []string{smTmpfile.Name()}); err != nil {
 		t.Fatalf("%s", err)
 	}
 

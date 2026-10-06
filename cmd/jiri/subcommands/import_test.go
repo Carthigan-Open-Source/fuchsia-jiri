@@ -5,6 +5,7 @@
 package subcommands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/cmdline"
 	"go.fuchsia.dev/jiri/jiritest/xtest"
 )
 
@@ -376,12 +378,18 @@ func testImport(t *testing.T, test importTestCase) error {
 			test.Flags.name = "manifest"
 		}
 
-		stdout, _, err := collectStdio(ctx, test.Args, test.Flags.run)
+		stdout, stderr, err := collectStdio(ctx, test.Args, test.Flags.run)
 		if err != nil {
 			if test.WantErr == "" {
 				return err
 			}
-			if got, want := err.Error(), test.WantErr; got != want {
+			// Usage errors are printed to stderr and reported as ErrUsage, so
+			// the message has to be checked there.
+			got := err.Error()
+			if errors.Is(err, cmdline.ErrUsage) {
+				got = stderr
+			}
+			if want := test.WantErr; !strings.Contains(got, want) {
 				return fmt.Errorf("got err %q, want substr %q", got, want)
 			}
 		}

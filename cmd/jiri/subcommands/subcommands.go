@@ -99,7 +99,7 @@ func executeWrapper(ctx context.Context, f func(ctx context.Context, args []stri
 		if err != nil {
 			return err
 		}
-		defer jiri.FromContext(ctx).RunCleanup()
+		defer jiri.RunCleanup(ctx)
 		return f(ctx, args)
 	}()
 	return errToExitStatus(ctx, err)
@@ -116,7 +116,7 @@ func executeWithoutRootWrapper(ctx context.Context, f func(ctx context.Context, 
 		if err != nil {
 			return err
 		}
-		defer jiri.FromContext(ctx).RunCleanup()
+		defer jiri.RunCleanup(ctx)
 		return f(ctx, args)
 	}()
 	return errToExitStatus(ctx, err)
