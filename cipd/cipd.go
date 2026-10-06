@@ -32,6 +32,7 @@ import (
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cmdline"
 	"go.fuchsia.dev/jiri/log"
+	"go.fuchsia.dev/jiri/osutil"
 	"go.fuchsia.dev/jiri/retry"
 	"go.fuchsia.dev/jiri/version"
 )
@@ -207,7 +208,7 @@ func fetchDigest(platform string) (digest, method string, err error) {
 func selfUpdate(ctx context.Context, cipdPath, cipdVersion string) error {
 	args := []string{"selfupdate", "-version", cipdVersion, "-service-url", cipdBackend}
 	return runCommandWithRetry(ctx, func() *exec.Cmd {
-		return exec.Command(cipdPath, args...)
+		return osutil.CommandContext(ctx, cipdPath, args...)
 	})
 }
 
@@ -305,7 +306,7 @@ func checkPackageACL(ctx context.Context, cipdPath, jsonDir string, c chan<- pac
 	if err := runCommandWithRetry(ctx, func() *exec.Cmd {
 		stdoutBuf.Reset()
 		stderrBuf.Reset()
-		command := exec.Command(checkout.CIPDPath(), args...)
+		command := osutil.CommandContext(ctx, checkout.CIPDPath(), args...)
 		command.Stdout = &stdoutBuf
 		command.Stderr = &stderrBuf
 		return command
@@ -389,7 +390,7 @@ func CheckLoggedIn(ctx context.Context) (bool, error) {
 	if err := runCommandWithRetry(ctx, func() *exec.Cmd {
 		stdoutBuf.Reset()
 		stderrBuf.Reset()
-		command := exec.Command(checkout.CIPDPath(), args...)
+		command := osutil.CommandContext(ctx, checkout.CIPDPath(), args...)
 		command.Stdout = &stdoutBuf
 		command.Stderr = &stderrBuf
 		return command
@@ -443,14 +444,19 @@ func Ensure(ctx context.Context, file, projectRoot string, timeout uint) error {
 
 	// Construct arguments and invoke cipd for ensure file
 	err := runCommandWithRetry(ctx, func() *exec.Cmd {
-		command := exec.CommandContext(cmdCtx, checkout.CIPDPath(), args...)
+		command := osutil.CommandContext(cmdCtx, checkout.CIPDPath(), args...)
+		// Give it a chance to clean up when interrupted, but still kill it if it
+		// doesn't exit, since the timeout should bound how long it runs.
+		command.WaitDelay = 10 * time.Second
 		command.Env = env
 		command.Stdin = os.Stdin
 		command.Stdout = os.Stdout
 		command.Stderr = os.Stderr
 		return command
 	})
-	if cmdCtx.Err() == context.DeadlineExceeded {
+	// The command may exit cleanly when interrupted, which must
+	// not count as success.
+	if cmdCtx.Err() != nil {
 		err = cmdCtx.Err()
 	}
 	return err
@@ -484,7 +490,7 @@ func EnsureFileVerify(ctx context.Context, file string) error {
 	if err := runCommandWithRetry(ctx, func() *exec.Cmd {
 		stdoutBuf.Reset()
 		stderrBuf.Reset()
-		command := exec.Command(checkout.CIPDPath(), args...)
+		command := osutil.CommandContext(ctx, checkout.CIPDPath(), args...)
 		// Add User-Agent info for cipd
 		command.Env = append(os.Environ(), "CIPD_HTTP_USER_AGENT_PREFIX="+getUserAgent())
 		command.Stdin = os.Stdin
@@ -521,7 +527,10 @@ func CheckInstalled(ctx context.Context, file, projectRoot string) bool {
 	cmdCtx, cancel := context.WithTimeout(ctx, 1*time.Minute)
 	defer cancel()
 
-	cmd := exec.CommandContext(cmdCtx, checkout.CIPDPath(), args...)
+	cmd := osutil.CommandContext(cmdCtx, checkout.CIPDPath(), args...)
+	// Give it a chance to clean up when interrupted, but still kill it if it
+	// doesn't exit, since the timeout should bound how long it runs.
+	cmd.WaitDelay = 10 * time.Second
 	cmd.Env = env
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
@@ -563,7 +572,7 @@ func ResolveEnsureFile(ctx context.Context, file string) ([]PackageInstance, err
 	if err := runCommandWithRetry(ctx, func() *exec.Cmd {
 		stdoutBuf.Reset()
 		stderrBuf.Reset()
-		command := exec.Command(checkout.CIPDPath(), args...)
+		command := osutil.CommandContext(ctx, checkout.CIPDPath(), args...)
 		command.Env = append(os.Environ(), "CIPD_HTTP_USER_AGENT_PREFIX="+getUserAgent())
 		command.Stdin = os.Stdin
 		command.Stdout = &stdoutBuf

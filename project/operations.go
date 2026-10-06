@@ -93,27 +93,27 @@ func (op createOperation) checkoutProject(ctx context.Context, cache string) err
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(op.project.Path))
 	// Hack to make fuchsia.git happen
 	if op.destination == checkout.Root {
-		if err = scm.Init(op.destination); err != nil {
+		if err = scm.Init(ctx, op.destination); err != nil {
 			return err
 		}
-		if err = scm.AddOrReplaceRemote("origin", remote); err != nil {
+		if err = scm.AddOrReplaceRemote(ctx, "origin", remote); err != nil {
 			return err
 		}
 		// This appears to be set to 0 via some quirk of `git init`.
-		if err := scm.Config("core.repositoryformatversion", "1"); err != nil {
+		if err := scm.Config(ctx, "core.repositoryformatversion", "1"); err != nil {
 			return err
 		}
 		if filter := checkout.PartialCloneFilter(op.project.Remote); filter != "" {
-			if err := scm.Config("extensions.partialClone", "origin"); err != nil {
+			if err := scm.Config(ctx, "extensions.partialClone", "origin"); err != nil {
 				return err
 			}
-			if err := scm.AddOrReplacePartialRemote("origin", remote, filter); err != nil {
+			if err := scm.AddOrReplacePartialRemote(ctx, "origin", remote, filter); err != nil {
 				return err
 			}
 		}
 		// We must specify a refspec here in order for patch to be able to set
 		// upstream to 'origin/main'.
-		if err := scm.Config("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
+		if err := scm.Config(ctx, "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
 			return err
 		}
 		if cache != "" {
@@ -138,7 +138,7 @@ func (op createOperation) checkoutProject(ctx context.Context, cache string) err
 			// https://github.com/git/git/blob/main/builtin/clone.c#L1399 for
 			// more details.
 			opts := []gitutil.RepackOpt{gitutil.RepackAllOpt(true), gitutil.RemoveRedundantOpt(true)}
-			if err := gitutil.New(ctx).Repack(opts...); err != nil {
+			if err := gitutil.New(ctx).Repack(ctx, opts...); err != nil {
 				return err
 			}
 			if err := os.Remove(filepath.Join(op.destination, ".git/objects/info/alternates")); err != nil {
@@ -150,7 +150,7 @@ func (op createOperation) checkoutProject(ctx context.Context, cache string) err
 		if cache != "" {
 			r = cache
 			defer func() {
-				if err := scm.AddOrReplaceRemote("origin", remote); err != nil {
+				if err := scm.AddOrReplaceRemote(ctx, "origin", remote); err != nil {
 					log.Errorf(ctx, "failed to set remote back to %v for project %+v", remote, op.project)
 				}
 			}()
@@ -188,12 +188,12 @@ func (op createOperation) checkoutProject(ctx context.Context, cache string) err
 		return err
 	}
 	// Delete initial branch(es)
-	if branches, _, err := scm.GetBranches(); err != nil {
+	if branches, _, err := scm.GetBranches(ctx); err != nil {
 		log.Warningf(ctx, "not able to get branches for newly created project %s(%s)\n\n", op.project.Name, op.project.Path)
 	} else {
 		scm := gitutil.New(ctx, gitutil.RootDirOpt(op.project.Path))
 		for _, b := range branches {
-			if err := scm.DeleteBranch(b); err != nil {
+			if err := scm.DeleteBranch(ctx, b); err != nil {
 				log.Warningf(ctx, "not able to delete branch %s for project %s(%s)\n\n", b, op.project.Name, op.project.Path)
 			}
 		}
@@ -278,11 +278,11 @@ func (op deleteOperation) Run(ctx context.Context) error {
 	// Never delete projects with non-main branches, uncommitted work,
 	// untracked content, or active worktrees.
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(op.project.Path))
-	branches, _, err := scm.GetBranches()
+	branches, _, err := scm.GetBranches(ctx)
 	if err != nil {
 		return fmt.Errorf("Cannot get branches for project %q: %s", op.Project().Name, err)
 	}
-	dirty, err := scm.IsDirty()
+	dirty, err := scm.IsDirty(ctx)
 	if err != nil {
 		return fmt.Errorf("Cannot check if project %q is dirty: %s", op.Project().Name, err)
 	}
@@ -376,7 +376,7 @@ func hasWorktrees(ctx context.Context, proj Project) (bool, error) {
 	// active worktrees, allowing Jiri to correctly GC the parent repository
 	// when all worktrees are gone.
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(proj.Path))
-	if err := scm.WorktreePrune(); err != nil {
+	if err := scm.WorktreePrune(ctx); err != nil {
 		return false, err
 	}
 	wtDir := filepath.Join(gitDir, "worktrees")
@@ -509,10 +509,10 @@ func (op changeRemoteOperation) Run(ctx context.Context) error {
 	git := gitutil.New(ctx, gitutil.RootDirOpt(op.project.Path))
 	tempRemote := "new-remote-origin"
 	remote := rewriteRemote(ctx, op.project.Remote)
-	if err := git.AddRemote(tempRemote, remote); err != nil {
+	if err := git.AddRemote(ctx, tempRemote, remote); err != nil {
 		return err
 	}
-	defer git.DeleteRemote(tempRemote)
+	defer git.DeleteRemote(ctx, tempRemote)
 
 	if err := fetch(ctx, op.project.Path, tempRemote); err != nil {
 		return err
@@ -520,7 +520,7 @@ func (op changeRemoteOperation) Run(ctx context.Context) error {
 
 	// Check for all leaf commits in new remote
 	for _, branch := range op.state.Branches {
-		if containingBranches, err := git.GetRemoteBranchesContaining(branch.Revision); err != nil {
+		if containingBranches, err := git.GetRemoteBranchesContaining(ctx, branch.Revision); err != nil {
 			return err
 		} else {
 			foundBranch := false
@@ -541,7 +541,7 @@ func (op changeRemoteOperation) Run(ctx context.Context) error {
 	}
 
 	// Everything ok, change the remote url
-	if err := git.SetRemoteUrl("origin", remote); err != nil {
+	if err := git.SetRemoteUrl(ctx, "origin", remote); err != nil {
 		return err
 	}
 

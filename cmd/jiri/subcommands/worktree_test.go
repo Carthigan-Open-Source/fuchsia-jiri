@@ -88,7 +88,7 @@ func TestWorktreeAdd(t *testing.T) {
 
 	// Verify we can run git commands in worktree project.
 	gWt := gitutil.New(fake.Context(), gitutil.RootDirOpt(wtProjPath))
-	if _, err := gWt.CurrentRevision(); err != nil {
+	if _, err := gWt.CurrentRevision(t.Context()); err != nil {
 		t.Errorf("Failed to run git command in worktree: %v", err)
 	}
 }
@@ -121,14 +121,14 @@ func TestWorktreeSync(t *testing.T) {
 	}
 
 	gMain := gitutil.New(fake.Context(), gitutil.RootDirOpt(localProjects[0].Path))
-	parentRev, err := gMain.CurrentRevision()
+	parentRev, err := gMain.CurrentRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	wtProjPath := filepath.Join(wtDir, "path-0")
 	gWt := gitutil.New(fake.Context(), gitutil.RootDirOpt(wtProjPath))
-	wtRevBefore, err := gWt.CurrentRevision()
+	wtRevBefore, err := gWt.CurrentRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestWorktreeSync(t *testing.T) {
 		t.Fatalf("worktree sync failed: %v", err)
 	}
 
-	wtRevAfter, err := gWt.CurrentRevision()
+	wtRevAfter, err := gWt.CurrentRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -277,10 +277,10 @@ func createWorktree(ctx context.Context, proj Project, parentRoot, wtRoot string
 	wtProjPath := filepath.Join(wtRoot, relPath)
 
 	parentProjGit := gitutil.New(ctx, gitutil.RootDirOpt(proj.Path))
-	if err := parentProjGit.WorktreePrune(); err != nil {
+	if err := parentProjGit.WorktreePrune(ctx); err != nil {
 		return err
 	}
-	rev, err := parentProjGit.CurrentRevision()
+	rev, err := parentProjGit.CurrentRevision(ctx)
 	if err != nil {
 		return err
 	}
@@ -290,7 +290,7 @@ func createWorktree(ctx context.Context, proj Project, parentRoot, wtRoot string
 	}
 
 	isRootProject := relPath == "."
-	if err := parentProjGit.WorktreeAdd(wtProjPath, rev, gitutil.ForceOpt(isRootProject), gitutil.DetachOpt(true)); err != nil {
+	if err := parentProjGit.WorktreeAdd(ctx, wtProjPath, rev, gitutil.ForceOpt(isRootProject), gitutil.DetachOpt(true)); err != nil {
 		return fmt.Errorf("git worktree add failed for %s: %v", proj.Name, err)
 	}
 
@@ -450,7 +450,7 @@ func checkoutProjects(ctx context.Context, worktreeProjects, parentProjects Proj
 	return runProjectsParallel(ctx, projs, func(wp Project) error {
 		parentProj := parentProjects[wp.Key()]
 		scm := gitutil.New(ctx, gitutil.RootDirOpt(wp.Path))
-		currentRev, err := scm.CurrentRevision()
+		currentRev, err := scm.CurrentRevision(ctx)
 		if err != nil {
 			return err
 		}
@@ -464,12 +464,12 @@ func checkoutProjects(ctx context.Context, worktreeProjects, parentProjects Proj
 			}
 		}
 
-		resolvedTargetRev, err := scm.CurrentRevisionForRef(targetRev)
+		resolvedTargetRev, err := scm.CurrentRevisionForRef(ctx, targetRev)
 		if err != nil {
-			if err := scm.Fetch("origin"); err != nil {
+			if err := scm.Fetch(ctx, "origin"); err != nil {
 				return fmt.Errorf("failed to fetch for %s: %v", wp.Name, err)
 			}
-			resolvedTargetRev, err = scm.CurrentRevisionForRef(targetRev)
+			resolvedTargetRev, err = scm.CurrentRevisionForRef(ctx, targetRev)
 			if err != nil {
 				return fmt.Errorf("failed to resolve %s after fetch for %s: %v", targetRev, wp.Name, err)
 			}
@@ -479,7 +479,7 @@ func checkoutProjects(ctx context.Context, worktreeProjects, parentProjects Proj
 			return nil
 		}
 
-		if err := scm.Checkout(resolvedTargetRev, gitutil.DetachOpt(true)); err != nil {
+		if err := scm.Checkout(ctx, resolvedTargetRev, gitutil.DetachOpt(true)); err != nil {
 			return fmt.Errorf("failed to checkout %s to %s: %v", wp.Name, resolvedTargetRev, err)
 		}
 		return nil
@@ -513,7 +513,7 @@ func WorktreePrune(ctx context.Context) error {
 	for _, proj := range manifestProjects {
 		if parentProj, ok := parentProjects[proj.Key()]; ok {
 			git := gitutil.New(ctx, gitutil.RootDirOpt(parentProj.Path))
-			if err := git.WorktreePrune(); err != nil {
+			if err := git.WorktreePrune(ctx); err != nil {
 				multiErr = errors.Join(multiErr, fmt.Errorf("failed to prune worktrees in %s: %v", parentProj.Name, err))
 			}
 		}
@@ -658,7 +658,7 @@ func removeProjectWorktree(ctx context.Context, wtProj Project, parentProjects P
 
 	parentProjGit := gitutil.New(ctx, gitutil.RootDirOpt(parentProj.Path))
 
-	if err := parentProjGit.WorktreeRemove(wtProj.Path, gitutil.ForceOpt(force)); err != nil {
+	if err := parentProjGit.WorktreeRemove(ctx, wtProj.Path, gitutil.ForceOpt(force)); err != nil {
 		if force {
 			log.Warningf(ctx, "git worktree remove failed for %s (%v); proceeding with directory cleanup", wtProj.Name, err)
 			if err := os.RemoveAll(wtProj.Path); err != nil && !os.IsNotExist(err) {
@@ -932,7 +932,7 @@ func cleanupJiriMetadata(ctx context.Context, wtRoot string, pkgPaths []string) 
 
 func getDirtyFiles(ctx context.Context, wtProj Project, allProjects Projects, pkgPaths []string) ([]string, error) {
 	wtGit := gitutil.New(ctx, gitutil.RootDirOpt(wtProj.Path))
-	items, err := wtGit.Status()
+	items, err := wtGit.Status(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -253,7 +253,7 @@ func (c *branchCmd) deleteProjectMergedClsBranches(ctx context.Context, local pr
 	}
 	gerrit := gerrit.New(hostURL)
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(local.Path))
-	branches, err := scm.GetAllBranchesInfo()
+	branches, err := scm.GetAllBranchesInfo(ctx)
 	if err != nil {
 		retErr = errors.Join(retErr, err)
 		return nil, retErr
@@ -268,12 +268,12 @@ func (c *branchCmd) deleteProjectMergedClsBranches(ctx context.Context, local pr
 			return nil, nil
 		}
 		if b.IsHead {
-			untracked, err := scm.HasUntrackedFiles()
+			untracked, err := scm.HasUntrackedFiles(ctx)
 			if err != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("Not deleting current branch %q as can't get changes: %s\n", b.Name, err))
 				continue
 			}
-			uncommitted, err := scm.HasUncommittedChanges()
+			uncommitted, err := scm.HasUncommittedChanges(ctx)
 			if err != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("Not deleting current branch %q as can't get changes: %s\n", b.Name, err))
 				continue
@@ -295,7 +295,7 @@ func (c *branchCmd) deleteProjectMergedClsBranches(ctx context.Context, local pr
 			trackingBranch = b.Tracking.Name
 		}
 
-		extraCommits, err := scm.ExtraCommits(b.Name, trackingBranch)
+		extraCommits, err := scm.ExtraCommits(ctx, b.Name, trackingBranch)
 		if err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("Not deleting branch %q as can't get extra commits: %s\n", b.Name, err))
 			continue
@@ -309,7 +309,7 @@ func (c *branchCmd) deleteProjectMergedClsBranches(ctx context.Context, local pr
 		deleteBranch := true
 		for _, c := range extraCommits {
 			deleteBranch = false
-			log, err := scm.CommitMsg(c)
+			log, err := scm.CommitMsg(ctx, c)
 			if err != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("Not deleting branch %q as can't get log for rev %q: %s\n", b.Name, c, err))
 				break
@@ -340,21 +340,21 @@ func (c *branchCmd) deleteProjectMergedClsBranches(ctx context.Context, local pr
 				retErr = errors.Join(retErr, fmt.Errorf("Not deleting current branch %q as can't get head revision: %s\n", b.Name, err))
 				continue
 			}
-			if err := scm.Checkout(revision, gitutil.DetachOpt(true)); err != nil {
+			if err := scm.Checkout(ctx, revision, gitutil.DetachOpt(true)); err != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("Not deleting current branch %q as can't checkout JIRI_HEAD: %s\n", b.Name, err))
 				continue
 			}
 		}
 
-		shortHash, err := scm.ShortHash(b.Revision)
+		shortHash, err := scm.ShortHash(ctx, b.Revision)
 		if err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("Not deleting current branch %q as can't short hash: %s\n", b.Name, err))
 			continue
 		}
-		if err := scm.DeleteBranch(b.Name, gitutil.ForceOpt(true)); err != nil {
+		if err := scm.DeleteBranch(ctx, b.Name, gitutil.ForceOpt(true)); err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("Cannot delete branch %q: %s\n", b.Name, err))
 			if b.IsHead {
-				if err := scm.Checkout(b.Name); err != nil {
+				if err := scm.Checkout(ctx, b.Name); err != nil {
 					retErr = errors.Join(retErr, fmt.Errorf("Not able to put project back on branch %q: %s\n", b.Name, err))
 				}
 			}
@@ -370,7 +370,7 @@ func (c *branchCmd) deleteProjectMergedBranches(ctx context.Context, local proje
 	var retErr error
 	var mergedBranches map[string]bool
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(local.Path))
-	branches, err := scm.GetAllBranchesInfo()
+	branches, err := scm.GetAllBranchesInfo(ctx)
 	if err != nil {
 		retErr = errors.Join(retErr, err)
 		return nil, retErr
@@ -390,7 +390,7 @@ func (c *branchCmd) deleteProjectMergedBranches(ctx context.Context, local proje
 				if rb == "" {
 					rb = "main"
 				}
-				if mbs, err := scm.MergedBranches("remotes/origin/" + rb); err != nil {
+				if mbs, err := scm.MergedBranches(ctx, "remotes/origin/"+rb); err != nil {
 					retErr = errors.Join(retErr, fmt.Errorf("Not able to get merged un-tracked branches: %s\n", err))
 					continue
 				} else {
@@ -406,12 +406,12 @@ func (c *branchCmd) deleteProjectMergedBranches(ctx context.Context, local proje
 		}
 
 		if b.IsHead {
-			untracked, err := scm.HasUntrackedFiles()
+			untracked, err := scm.HasUntrackedFiles(ctx)
 			if err != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("Not deleting current branch %q as can't get changes: %s\n", b.Name, err))
 				continue
 			}
-			uncommitted, err := scm.HasUncommittedChanges()
+			uncommitted, err := scm.HasUncommittedChanges(ctx)
 			if err != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("Not deleting current branch %q as can't get changes: %s\n", b.Name, err))
 				continue
@@ -425,23 +425,23 @@ func (c *branchCmd) deleteProjectMergedBranches(ctx context.Context, local proje
 				retErr = errors.Join(retErr, fmt.Errorf("Not deleting current branch %q as can't get head revision: %s\n", b.Name, err))
 				continue
 			}
-			if err := scm.Checkout(revision, gitutil.DetachOpt(true)); err != nil {
+			if err := scm.Checkout(ctx, revision, gitutil.DetachOpt(true)); err != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("Not deleting current branch %q as can't checkout JIRI_HEAD: %s\n", b.Name, err))
 				continue
 			}
 		}
 
-		shortHash, err := scm.ShortHash(b.Revision)
+		shortHash, err := scm.ShortHash(ctx, b.Revision)
 		if err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("Not deleting current branch %q as can't short hash: %s\n", b.Name, err))
 			continue
 		}
-		if err := scm.DeleteBranch(b.Name, gitutil.ForceOpt(deleteForced)); err != nil {
+		if err := scm.DeleteBranch(ctx, b.Name, gitutil.ForceOpt(deleteForced)); err != nil {
 			if deleteForced {
 				retErr = errors.Join(retErr, fmt.Errorf("Cannot delete branch %q: %s\n", b.Name, err))
 			}
 			if b.IsHead {
-				if err := scm.Checkout(b.Name); err != nil {
+				if err := scm.Checkout(ctx, b.Name); err != nil {
 					retErr = errors.Join(retErr, fmt.Errorf("Not able to put project back on branch %q: %s\n", b.Name, err))
 				}
 			}
@@ -489,11 +489,11 @@ func (c *branchCmd) deleteBranches(ctx context.Context, branchToDelete string) e
 				fmt.Fprintf(jiri.Stdout(ctx), "Project %s(%s): ", localProject.Name, relativePath)
 				scm := gitutil.New(ctx, gitutil.RootDirOpt(localProject.Path))
 
-				if err := scm.DeleteBranch(branchToDelete, gitutil.ForceOpt(c.forceDelete)); err != nil {
+				if err := scm.DeleteBranch(ctx, branchToDelete, gitutil.ForceOpt(c.forceDelete)); err != nil {
 					errors = true
 					fmt.Fprintf(jiri.Stdout(ctx), "%s", color.FromContext(ctx).Red("Error while deleting branch: %s\n", err))
 				} else {
-					shortHash, err := scm.ShortHash(branch.Revision)
+					shortHash, err := scm.ShortHash(ctx, branch.Revision)
 					if err != nil {
 						return err
 					}

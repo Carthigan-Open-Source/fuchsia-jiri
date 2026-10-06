@@ -30,19 +30,19 @@ func TestGetCurrentCommit(t *testing.T) {
 	repoDir := t.TempDir()
 
 	g := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
-	if err := g.Init(repoDir); err != nil {
+	if err := g.Init(ctx, repoDir); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Config("user.email", "alice@example.com"); err != nil {
+	if err := g.Config(ctx, "user.email", "alice@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Config("user.name", "Alice"); err != nil {
+	if err := g.Config(ctx, "user.name", "Alice"); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.CommitWithMessage("initial commit"); err != nil {
+	if err := g.CommitWithMessage(ctx, "initial commit"); err != nil {
 		t.Fatal(err)
 	}
-	want, err := g.CurrentRevision()
+	want, err := g.CurrentRevision(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

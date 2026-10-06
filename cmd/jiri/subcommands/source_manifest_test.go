@@ -34,7 +34,7 @@ func TestSourceManifest(t *testing.T) {
 		if i == 2 {
 			rb = "test-branch"
 			g := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Projects[remoteProjectName(i)]))
-			if err := g.CreateAndCheckoutBranch(rb); err != nil {
+			if err := g.CreateAndCheckoutBranch(t.Context(), rb); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -74,7 +74,7 @@ func TestSourceManifest(t *testing.T) {
 	revMap := make(map[string]string)
 	for _, path := range paths {
 		scm := gitutil.New(fake.Context(), gitutil.RootDirOpt(filepath.Join(fake.Checkout.Root, path)))
-		if rev, err := scm.CurrentRevision(); err != nil {
+		if rev, err := scm.CurrentRevision(t.Context()); err != nil {
 			t.Fatal(err)
 		} else {
 			revMap[path] = rev

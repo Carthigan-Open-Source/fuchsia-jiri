@@ -124,7 +124,7 @@ func NewSourceManifest(ctx context.Context, projects Projects) (*SourceManifest,
 			RepoUrl: rewriteRemote(ctx, proj.Remote),
 		}
 		scm := gitutil.New(ctx, gitutil.RootDirOpt(filepath.Join(checkout.Root, proj.Path)))
-		if rev, err := scm.CurrentRevision(); err != nil {
+		if rev, err := scm.CurrentRevision(ctx); err != nil {
 			return err
 		} else {
 			gc.Revision = rev
@@ -132,7 +132,7 @@ func NewSourceManifest(ctx context.Context, projects Projects) (*SourceManifest,
 		if proj.RemoteBranch == "" {
 			proj.RemoteBranch = "main"
 		}
-		branchMap, err := scm.ListRemoteBranchesContainingRef(gc.Revision)
+		branchMap, err := scm.ListRemoteBranchesContainingRef(ctx, gc.Revision)
 		if err != nil {
 			return err
 		}

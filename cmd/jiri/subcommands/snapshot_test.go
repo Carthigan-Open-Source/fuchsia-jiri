@@ -45,7 +45,7 @@ func writeReadme(t *testing.T, ctx context.Context, projectDir string, message s
 	if err := os.WriteFile(path, []byte(message), perm); err != nil {
 		t.Fatalf("%s", err)
 	}
-	if err := gitutil.New(ctx, gitutil.RootDirOpt(projectDir), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com")).CommitFile(path, "creating README"); err != nil {
+	if err := gitutil.New(ctx, gitutil.RootDirOpt(projectDir), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com")).CommitFile(ctx, path, "creating README"); err != nil {
 		t.Fatalf("%s", err)
 	}
 }

@@ -561,7 +561,7 @@ func loginRequired(cookie *http.Cookie) bool {
 }
 
 func getCookiePath(ctx context.Context) (string, error) {
-	if cookieFilePath, err := gitutil.New(ctx).ConfigGetKey("http.cookiefile"); err == nil {
+	if cookieFilePath, err := gitutil.New(ctx).ConfigGetKey(ctx, "http.cookiefile"); err == nil {
 		cookieFilePath = strings.TrimSpace(cookieFilePath)
 		if _, err := os.Stat(cookieFilePath); err != nil {
 			if os.IsNotExist(err) {

@@ -33,7 +33,7 @@ type ProjectState struct {
 func setProjectState(ctx context.Context, state *ProjectState, checkDirty bool, ch chan<- error) {
 	var err error
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(state.Project.Path))
-	branches, err := scm.GetAllBranchesInfo()
+	branches, err := scm.GetAllBranchesInfo(ctx)
 	if err != nil {
 		ch <- err
 		return
@@ -64,18 +64,18 @@ func setProjectState(ctx context.Context, state *ProjectState, checkDirty bool, 
 		}
 	}
 	if state.CurrentBranch.Name == "" {
-		if state.CurrentBranch.Revision, err = scm.CurrentRevision(); err != nil {
+		if state.CurrentBranch.Revision, err = scm.CurrentRevision(ctx); err != nil {
 			ch <- err
 			return
 		}
 	}
 	if checkDirty {
-		state.HasUncommitted, err = scm.HasUncommittedChanges()
+		state.HasUncommitted, err = scm.HasUncommittedChanges(ctx)
 		if err != nil {
 			ch <- fmt.Errorf("Cannot get uncommitted changes for project %q: %v", state.Project.Name, err)
 			return
 		}
-		state.HasUntracked, err = scm.HasUntrackedFiles()
+		state.HasUntracked, err = scm.HasUntrackedFiles(ctx)
 		if err != nil {
 			ch <- fmt.Errorf("Cannot get untracked changes for project %q: %v", state.Project.Name, err)
 			return

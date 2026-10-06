@@ -107,7 +107,7 @@ func clone(ctx context.Context, repo, path string, opts ...gitutil.CloneOpt) err
 	t := log.FromContext(ctx).TrackTime("%s", msg)
 	defer t.Done()
 	return retry.Function(ctx, func() error {
-		return gitutil.New(ctx).Clone(repo, path, opts...)
+		return gitutil.New(ctx).Clone(ctx, repo, path, opts...)
 	}, msg, retry.AttemptsOpt(checkout.Attempts))
 }
 
@@ -118,6 +118,6 @@ func fetch(ctx context.Context, path, remote string, opts ...gitutil.FetchOpt) e
 	t := log.FromContext(ctx).TrackTime("%s", msg)
 	defer t.Done()
 	return retry.Function(ctx, func() error {
-		return gitutil.New(ctx, gitutil.RootDirOpt(path)).Fetch(remote, opts...)
+		return gitutil.New(ctx, gitutil.RootDirOpt(path)).Fetch(ctx, remote, opts...)
 	}, msg, retry.AttemptsOpt(checkout.Attempts))
 }

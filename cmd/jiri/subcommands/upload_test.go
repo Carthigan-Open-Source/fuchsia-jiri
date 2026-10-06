@@ -68,7 +68,7 @@ func assertUploadPushedFilesToRef(t *testing.T, ctx context.Context, gerritPath 
 	t.Helper()
 
 	git := gitutil.New(ctx, gitutil.RootDirOpt(gerritPath))
-	if err := git.Checkout(pushedRef); err != nil {
+	if err := git.Checkout(ctx, pushedRef); err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range files {
@@ -78,7 +78,7 @@ func assertUploadPushedFilesToRef(t *testing.T, ctx context.Context, gerritPath 
 			}
 			t.Fatalf("%v", err)
 		}
-		if !git.IsFileCommitted(file) {
+		if !git.IsFileCommitted(ctx, file) {
 			t.Fatalf("expected file %v to be committed but it is not", file)
 		}
 	}
@@ -88,7 +88,7 @@ func assertUploadFilesNotPushedToRef(t *testing.T, ctx context.Context, gerritPa
 	t.Helper()
 
 	git := gitutil.New(ctx, gitutil.RootDirOpt(gerritPath))
-	if err := git.Checkout(pushedRef); err != nil {
+	if err := git.Checkout(ctx, pushedRef); err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range files {
@@ -119,10 +119,10 @@ func TestUpload(t *testing.T) {
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
-	if err := git.CreateBranchWithUpstream(branch, "origin/main"); err != nil {
+	if err := git.CreateBranchWithUpstream(t.Context(), branch, "origin/main"); err != nil {
 		t.Fatal(err)
 	}
-	if err := git.Checkout(branch); err != nil {
+	if err := git.Checkout(t.Context(), branch); err != nil {
 		t.Fatal(err)
 	}
 	files := []string{"file1"}
@@ -159,10 +159,10 @@ func TestUploadRef(t *testing.T) {
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
-	if err := git.CreateBranchWithUpstream(branch, "origin/main"); err != nil {
+	if err := git.CreateBranchWithUpstream(t.Context(), branch, "origin/main"); err != nil {
 		t.Fatal(err)
 	}
-	if err := git.Checkout(branch); err != nil {
+	if err := git.Checkout(t.Context(), branch); err != nil {
 		t.Fatal(err)
 	}
 	files := []string{"file1", "file2"}
@@ -228,10 +228,10 @@ func TestUploadMultipart(t *testing.T) {
 			gitutil.RootDirOpt(localProjects[i].Path),
 			gitutil.UserNameOpt("John Doe"),
 			gitutil.UserEmailOpt("john.doe@example.com"))
-		if err := git.CreateBranchWithUpstream(branch, "origin/main"); err != nil {
+		if err := git.CreateBranchWithUpstream(t.Context(), branch, "origin/main"); err != nil {
 			t.Fatal(err)
 		}
-		if err := git.Checkout(branch); err != nil {
+		if err := git.Checkout(t.Context(), branch); err != nil {
 			t.Fatal(err)
 		}
 		commitFiles(t, git, []string{"file-1" + strconv.Itoa(i)})
@@ -273,10 +273,10 @@ func TestUploadMultipartWithBranchFlagSimple(t *testing.T) {
 			gitutil.RootDirOpt(localProjects[i].Path),
 			gitutil.UserNameOpt("John Doe"),
 			gitutil.UserEmailOpt("john.doe@example.com"))
-		if err := git.CreateBranchWithUpstream(branch, "origin/main"); err != nil {
+		if err := git.CreateBranchWithUpstream(t.Context(), branch, "origin/main"); err != nil {
 			t.Fatalf("%v", err)
 		}
-		if err := git.Checkout(branch); err != nil {
+		if err := git.Checkout(t.Context(), branch); err != nil {
 			t.Fatalf("%v", err)
 		}
 		commitFiles(t, git, []string{"file-1" + strconv.Itoa(i)})
@@ -314,16 +314,16 @@ func TestUploadRebase(t *testing.T) {
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
-	if err := git.Config("user.email", "john.doe@example.com"); err != nil {
+	if err := git.Config(t.Context(), "user.email", "john.doe@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if err := git.Config("user.name", "John Doe"); err != nil {
+	if err := git.Config(t.Context(), "user.name", "John Doe"); err != nil {
 		t.Fatal(err)
 	}
-	if err := git.CreateBranchWithUpstream(branch, "origin/main"); err != nil {
+	if err := git.CreateBranchWithUpstream(t.Context(), branch, "origin/main"); err != nil {
 		t.Fatal(err)
 	}
-	if err := git.Checkout(branch); err != nil {
+	if err := git.Checkout(t.Context(), branch); err != nil {
 		t.Fatal(err)
 	}
 	localFiles := []string{"file1"}
@@ -355,10 +355,10 @@ func TestUploadMultipleCommits(t *testing.T) {
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
-	if err := git.CreateBranchWithUpstream(branch, "origin/main"); err != nil {
+	if err := git.CreateBranchWithUpstream(t.Context(), branch, "origin/main"); err != nil {
 		t.Fatal(err)
 	}
-	if err := git.Checkout(branch); err != nil {
+	if err := git.Checkout(t.Context(), branch); err != nil {
 		t.Fatal(err)
 	}
 	files1 := []string{"file1"}
@@ -387,7 +387,7 @@ func TestUploadUntrackedBranch(t *testing.T) {
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
-	if err := git.CreateAndCheckoutBranch(branch); err != nil {
+	if err := git.CreateAndCheckoutBranch(t.Context(), branch); err != nil {
 		t.Fatal(err)
 	}
 	files := []string{"file1"}
@@ -450,7 +450,7 @@ func commitFile(t *testing.T, git *gitutil.Git, filename string, content string)
 		t.Fatalf("%v", err)
 	}
 	commitMessage := "Commit " + filename
-	if err := git.CommitFile(filename, commitMessage); err != nil {
+	if err := git.CommitFile(t.Context(), filename, commitMessage); err != nil {
 		t.Fatalf("%v", err)
 	}
 }

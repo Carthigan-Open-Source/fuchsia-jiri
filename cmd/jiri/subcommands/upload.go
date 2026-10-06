@@ -130,7 +130,7 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 		currentBranch = c.branch
 	} else {
 		scm := gitutil.New(ctx, gitutil.RootDirOpt(p.Path))
-		if !scm.IsOnBranch() {
+		if !scm.IsOnBranch(ctx) {
 			if c.multipart {
 				return fmt.Errorf("Current project is not on any branch. Multipart uploads require project to be on a branch.")
 			}
@@ -139,7 +139,7 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 			}
 		} else {
 			var err error
-			currentBranch, err = scm.CurrentBranchName()
+			currentBranch, err = scm.CurrentBranchName(ctx)
 			if err != nil {
 				return err
 			}
@@ -159,8 +159,8 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 	if c.multipart {
 		for _, project := range localProjects {
 			scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
-			if scm.IsOnBranch() {
-				branch, err := scm.CurrentBranchName()
+			if scm.IsOnBranch(ctx) {
+				branch, err := scm.CurrentBranchName(ctx)
 				if err != nil {
 					return err
 				}
@@ -194,7 +194,7 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 			relativePath = project.Path
 		}
 		if c.rebase {
-			if changes, err := gitutil.New(ctx, gitutil.RootDirOpt(project.Path)).HasUncommittedChanges(); err != nil {
+			if changes, err := gitutil.New(ctx, gitutil.RootDirOpt(project.Path)).HasUncommittedChanges(ctx); err != nil {
 				return err
 			} else if changes {
 				return fmt.Errorf("Project %s(%s) has uncommitted changes, please commit them or stash them. Cannot rebase before pushing.", project.Name, relativePath)
@@ -202,7 +202,7 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 		}
 		remoteBranch := c.remoteBranch
 		if remoteBranch == "" && currentBranch != "" {
-			remoteBranch, err = scm.RemoteBranchName()
+			remoteBranch, err = scm.RemoteBranchName(ctx)
 			if err != nil {
 				return err
 			}
@@ -239,12 +239,12 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 	if c.rebase {
 		for _, gerritPushOption := range gerritPushOptions {
 			scm := gitutil.New(ctx, gitutil.RootDirOpt(gerritPushOption.Project.Path))
-			if err := scm.Fetch("origin"); err != nil {
+			if err := scm.Fetch(ctx, "origin"); err != nil {
 				return err
 			}
 			remoteBranch := "remotes/origin/" + gerritPushOption.CLOpts.RemoteBranch
-			if err = scm.Rebase(remoteBranch); err != nil {
-				if err2 := scm.RebaseAbort(); err2 != nil {
+			if err = scm.Rebase(ctx, remoteBranch); err != nil {
+				if err2 := scm.RebaseAbort(ctx); err2 != nil {
 					return err2
 				}
 				return fmt.Errorf("For project %s(%s), not able to rebase the branch to %s, please rebase manually: %s", gerritPushOption.Project.Name, gerritPushOption.relativePath, remoteBranch, err)

@@ -141,7 +141,7 @@ func (c *grepCmd) doGrep(ctx context.Context, args []string) ([]string, error) {
 			return nil, err
 		}
 		git := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
-		lines, err := git.Grep(query, pathSpecs, flags...)
+		lines, err := git.Grep(ctx, query, pathSpecs, flags...)
 		if err != nil {
 			continue
 		}

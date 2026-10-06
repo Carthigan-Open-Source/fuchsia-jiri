@@ -82,7 +82,7 @@ func setup(t *testing.T, fake *jiritest.FakeJiriRoot) {
 			t.Fatal(err)
 		}
 		git := gitutil.New(fake.Context(), gitutil.RootDirOpt(project.Path))
-		if err := git.Add(path); err != nil {
+		if err := git.Add(t.Context(), path); err != nil {
 			t.Fatal(err)
 		}
 	}

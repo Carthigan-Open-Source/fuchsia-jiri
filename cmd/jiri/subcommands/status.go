@@ -130,7 +130,7 @@ func (c *statusCmd) run(ctx context.Context, args []string) error {
 		}
 		revisionMessage := ""
 		git := gitutil.New(ctx, gitutil.RootDirOpt(state.Project.Path))
-		currentLog, err := git.OneLineLog(state.CurrentBranch.Revision)
+		currentLog, err := git.OneLineLog(ctx, state.CurrentBranch.Revision)
 		if err != nil {
 			log.Errorf(ctx, "%s :%s\n\n", errorMsg, err)
 			jiri.IncrementFailures(ctx)
@@ -139,7 +139,7 @@ func (c *statusCmd) run(ctx context.Context, args []string) error {
 		currentLog = colorFormatGitLog(ctx, currentLog)
 		if c.checkHead {
 			if headRev != state.CurrentBranch.Revision {
-				headLog, err := git.OneLineLog(headRev)
+				headLog, err := git.OneLineLog(ctx, headRev)
 				if err != nil {
 					log.Errorf(ctx, "%s :%s\n\n", errorMsg, err)
 					jiri.IncrementFailures(ctx)
@@ -191,21 +191,21 @@ func (c *statusCmd) getStatus(ctx context.Context, local project.Project, remote
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(local.Path))
 	var err error
 	if c.changes {
-		changes, err = scm.ShortStatus()
+		changes, err = scm.ShortStatus(ctx)
 		if err != nil {
 			return "", "", nil, err
 		}
 	}
 	if c.checkHead && remote.Name != "" {
 		// try getting JIRI_HEAD first
-		if r, err := scm.CurrentRevisionForRef("JIRI_HEAD"); err == nil {
+		if r, err := scm.CurrentRevisionForRef(ctx, "JIRI_HEAD"); err == nil {
 			headRev = r
 		} else {
 			headRev, err = project.GetHeadRevision(remote)
 			if err != nil {
 				return "", "", nil, err
 			}
-			if r, err := scm.CurrentRevisionForRef(headRev); err != nil {
+			if r, err := scm.CurrentRevisionForRef(ctx, headRev); err != nil {
 				return "", "", nil, fmt.Errorf("Cannot find revision for ref %q for project %q: %s", headRev, local.Name, err)
 			} else {
 				headRev = r
@@ -218,12 +218,12 @@ func (c *statusCmd) getStatus(ctx context.Context, local project.Project, remote
 		if currentBranch.Tracking != nil {
 			remoteBranch = currentBranch.Tracking.Name
 		}
-		commits, err := scm.ExtraCommits(currentBranch.Name, remoteBranch)
+		commits, err := scm.ExtraCommits(ctx, currentBranch.Name, remoteBranch)
 		if err != nil {
 			return "", "", nil, err
 		}
 		for _, commit := range commits {
-			log, err := scm.OneLineLog(commit)
+			log, err := scm.OneLineLog(ctx, commit)
 			if err != nil {
 				return "", "", nil, err
 			}

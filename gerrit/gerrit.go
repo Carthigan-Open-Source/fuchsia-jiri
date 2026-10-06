@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -25,6 +24,7 @@ import (
 	"go.fuchsia.dev/jiri/collect"
 	"go.fuchsia.dev/jiri/envvar"
 	"go.fuchsia.dev/jiri/log"
+	"go.fuchsia.dev/jiri/osutil"
 )
 
 var (
@@ -594,7 +594,7 @@ func Push(ctx context.Context, dir string, clOpts CLOpts) error {
 		args = append(args, strings.Fields(clOpts.GitOptions)...)
 	}
 	var stdout, stderr bytes.Buffer
-	command := exec.Command("git", args...)
+	command := osutil.CommandContext(ctx, "git", args...)
 	command.Dir = dir
 	command.Stdin = os.Stdin
 	command.Stdout = &stdout

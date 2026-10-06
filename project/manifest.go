@@ -16,7 +16,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
@@ -31,6 +30,7 @@ import (
 	"go.fuchsia.dev/jiri/gerrit"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/log"
+	"go.fuchsia.dev/jiri/osutil"
 	"go.fuchsia.dev/jiri/retry"
 	"golang.org/x/net/publicsuffix"
 )
@@ -1250,7 +1250,10 @@ func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
 			err = retry.Function(ctx, func() error {
 				cmdCtx, cancel := context.WithTimeout(ctx, time.Duration(runHookTimeout)*time.Minute)
 				defer cancel()
-				command := exec.CommandContext(cmdCtx, cmdLine)
+				command := osutil.CommandContext(cmdCtx, cmdLine)
+				// Give it a chance to clean up when interrupted, but still kill it if it
+				// doesn't exit, since the timeout should bound how long it runs.
+				command.WaitDelay = 10 * time.Second
 				command.Dir = hook.ActionPath
 				command.Stdin = os.Stdin
 				command.Stdout = outFile
@@ -1259,11 +1262,13 @@ func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
 				command.Env = envvar.MapToSlice(env)
 				log.Tracef(ctx, "Run: %q", cmdLine)
 				err = command.Run()
-				if cmdCtx.Err() == context.DeadlineExceeded {
+				// The command may exit cleanly when interrupted, which must
+				// not count as success.
+				if cmdCtx.Err() != nil {
 					err = cmdCtx.Err()
 				}
 				scm := gitutil.New(ctx, gitutil.RootDirOpt(filepath.Dir(filepath.Dir(cmdLine))))
-				revision, err2 := scm.CurrentRevisionOfBranch("HEAD")
+				revision, err2 := scm.CurrentRevisionOfBranch(ctx, "HEAD")
 				if err2 == nil {
 					log.Debugf(ctx, "  Invoked hook(%v) for project %q on revision %q", hook.Name, hook.ProjectName, revision)
 				}
@@ -1395,13 +1400,13 @@ func applyGitHooks(ctx context.Context, ops []operation) error {
 		}
 		// Dynamically find githook directory.
 		scm := gitutil.New(ctx, gitutil.RootDirOpt(op.Project().Path))
-		gitHooksDstDir, err := scm.CurrentGitHooksPath()
+		gitHooksDstDir, err := scm.CurrentGitHooksPath(ctx)
 		if err != nil {
 			return err
 		}
 		// Check if directory is a valid git repo. E.g. third_party/rpc.
 		// If git top level repo does not match operation path, then it's no longer a project, skip hooks.
-		topLevel, err := scm.TopLevel()
+		topLevel, err := scm.TopLevel(ctx)
 		if err != nil {
 			return err
 		}

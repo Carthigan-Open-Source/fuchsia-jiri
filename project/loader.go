@@ -363,10 +363,10 @@ func (ld *loader) cloneManifestRepo(ctx context.Context, remote *Import, cacheDi
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(p.Path))
 	if filter := checkout.PartialCloneFilter(p.Remote); filter != "" && cacheDirPath != "" {
 		// Set Cache Remote
-		if err := scm.Config("extensions.partialClone", "origin"); err != nil {
+		if err := scm.Config(ctx, "extensions.partialClone", "origin"); err != nil {
 			return err
 		}
-		if err := scm.AddOrReplacePartialRemote("cache", cacheDirPath, filter); err != nil {
+		if err := scm.AddOrReplacePartialRemote(ctx, "cache", cacheDirPath, filter); err != nil {
 			return err
 		}
 	}
@@ -402,7 +402,7 @@ func (ld *loader) loadLockFile(ctx context.Context, repoPath, dir, lockFileName,
 
 	var data []byte
 	if repoPath != "" {
-		s, err := gitutil.New(ctx, gitutil.RootDirOpt(repoPath)).Show(ref, lockfile)
+		s, err := gitutil.New(ctx, gitutil.RootDirOpt(repoPath)).Show(ctx, ref, lockfile)
 		if err != nil {
 			// It's fine if jiri.lock cannot be find, skip this jiri.lock
 			log.Debugf(ctx, "Could not find %q in repository %q for ref %q", lockfile, repoPath, ref)
@@ -493,7 +493,7 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 			return m, err
 		}
 		// repoPath != ""
-		s, err := gitutil.New(ctx, gitutil.RootDirOpt(repoPath)).Show(ref, file)
+		s, err := gitutil.New(ctx, gitutil.RootDirOpt(repoPath)).Show(ctx, ref, file)
 		if err != nil {
 			return nil, fmt.Errorf("Unable to get manifest file for %s %s:%s:error(%s)", repoPath, ref, file, err)
 		}
@@ -735,7 +735,7 @@ func (ld *loader) loadImport(ctx context.Context, root string, imp Import, cache
 				// local git as we anyways update all the projects later.
 				fetch := true
 				if project.Revision != "" && project.Revision != "HEAD" {
-					if _, err := gitutil.New(ctx, gitutil.RootDirOpt(project.Path)).Show(project.Revision, ""); err == nil {
+					if _, err := gitutil.New(ctx, gitutil.RootDirOpt(project.Path)).Show(ctx, project.Revision, ""); err == nil {
 						fetch = false
 					}
 				}
@@ -756,7 +756,7 @@ func (ld *loader) loadImport(ctx context.Context, root string, imp Import, cache
 				}
 			} else {
 				// If not updating then try to get file from JIRI_HEAD
-				if _, err := gitutil.New(ctx, gitutil.RootDirOpt(project.Path)).Show("JIRI_HEAD", ""); err == nil {
+				if _, err := gitutil.New(ctx, gitutil.RootDirOpt(project.Path)).Show(ctx, "JIRI_HEAD", ""); err == nil {
 					// JIRI_HEAD available, set ref
 					ref = "JIRI_HEAD"
 				}

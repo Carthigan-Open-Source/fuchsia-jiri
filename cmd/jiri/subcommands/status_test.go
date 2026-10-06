@@ -36,17 +36,17 @@ func createCommits(t *testing.T, fake *jiritest.FakeJiriRoot, localProjects []pr
 		setDummyUser(t, fake.Context(), fake.Projects[localProject.Name])
 		gitRemote := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Projects[localProject.Name]))
 		writeFile(t, fake.Context(), fake.Projects[localProject.Name], "file1"+strconv.Itoa(i), "file1"+strconv.Itoa(i))
-		gitRemote.CreateAndCheckoutBranch("file-1")
-		gitRemote.Checkout("main")
-		file1CommitRev, _ := gitRemote.CurrentRevision()
+		gitRemote.CreateAndCheckoutBranch(t.Context(), "file-1")
+		gitRemote.Checkout(t.Context(), "main")
+		file1CommitRev, _ := gitRemote.CurrentRevision(t.Context())
 		file1CommitRevs = append(file1CommitRevs, file1CommitRev)
-		gitRemote.CreateAndCheckoutBranch("file-2")
-		gitRemote.Checkout("main")
+		gitRemote.CreateAndCheckoutBranch(t.Context(), "file-2")
+		gitRemote.Checkout(t.Context(), "main")
 		writeFile(t, fake.Context(), fake.Projects[localProject.Name], "file2"+strconv.Itoa(i), "file2"+strconv.Itoa(i))
-		file2CommitRev, _ := gitRemote.CurrentRevision()
+		file2CommitRev, _ := gitRemote.CurrentRevision(t.Context())
 		file2CommitRevs = append(file2CommitRevs, file2CommitRev)
 		writeFile(t, fake.Context(), fake.Projects[localProject.Name], "file3"+strconv.Itoa(i), "file3"+strconv.Itoa(i))
-		file3CommitRev, _ := gitRemote.CurrentRevision()
+		file3CommitRev, _ := gitRemote.CurrentRevision(t.Context())
 		latestCommitRevs = append(latestCommitRevs, file3CommitRev)
 		relativePath, _ := filepath.Rel(fake.Checkout.Cwd, localProject.Path)
 		relativePaths = append(relativePaths, relativePath)
@@ -86,13 +86,13 @@ func expectedOutput(t *testing.T, fake *jiritest.FakeJiriRoot, cmd *statusCmd, l
 			(cmd.branch != "" && cmd.branch == currentBranch[i])
 		if includeProject {
 			gitLocal := gitutil.New(fake.Context(), gitutil.RootDirOpt(localProject.Path))
-			currentLog, err := gitLocal.OneLineLog(currentCommits[i])
+			currentLog, err := gitLocal.OneLineLog(t.Context(), currentCommits[i])
 			if err != nil {
 				t.Error(err)
 			}
 			want = fmt.Sprintf("%s%s: ", want, relativePaths[i])
 			if currentCommits[i] != latestCommitRevs[i] && cmd.checkHead {
-				log, err := gitLocal.OneLineLog(latestCommitRevs[i])
+				log, err := gitLocal.OneLineLog(t.Context(), latestCommitRevs[i])
 				if err != nil {
 					t.Error(err)
 				}
@@ -148,9 +148,9 @@ func TestStatus(t *testing.T) {
 
 	// Test when HEAD is on different revsion
 	gitLocal := gitutil.New(fake.Context(), gitutil.RootDirOpt(localProjects[1].Path))
-	gitLocal.Checkout("HEAD~1")
+	gitLocal.Checkout(t.Context(), "HEAD~1")
 	gitLocal = gitutil.New(fake.Context(), gitutil.RootDirOpt(localProjects[2].Path))
-	gitLocal.Checkout("file-2")
+	gitLocal.Checkout(t.Context(), "file-2")
 	got = executeStatus(t, fake, cmd, "")
 	currentCommits := []string{latestCommitRevs[0], file2CommitRevs[1], file1CommitRevs[2]}
 	currentBranch := []string{"", "", "file-2"}
@@ -164,7 +164,7 @@ func TestStatus(t *testing.T) {
 	newfile(t, localProjects[0].Path, "untracked1")
 	newfile(t, localProjects[0].Path, "untracked2")
 	newfile(t, localProjects[2].Path, "uncommitted.go")
-	if err := gitLocal.Add("uncommitted.go"); err != nil {
+	if err := gitLocal.Add(t.Context(), "uncommitted.go"); err != nil {
 		t.Error(err)
 	}
 	got = executeStatus(t, fake, cmd, "")
@@ -193,7 +193,7 @@ func TestStatusWhenUserUpdatesGitTree(t *testing.T) {
 	writeFile(t, fake.Context(), fake.Projects[localProjects[0].Name], "file", "file")
 	// git fetch
 	gitLocal := gitutil.New(fake.Context(), gitutil.RootDirOpt(localProjects[0].Path))
-	if err := gitLocal.Fetch("origin"); err != nil {
+	if err := gitLocal.Fetch(t.Context(), "origin"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -267,23 +267,23 @@ func statusFlagsTest(t *testing.T, cmd *statusCmd) {
 		gitLocals[i] = gitLocal
 	}
 
-	gitLocals[0].Checkout("HEAD~1")
-	gitLocals[1].Checkout("file-2")
-	gitLocals[3].Checkout("HEAD~2")
-	gitLocals[4].Checkout("main")
-	gitLocals[5].Checkout("main")
+	gitLocals[0].Checkout(t.Context(), "HEAD~1")
+	gitLocals[1].Checkout(t.Context(), "file-2")
+	gitLocals[3].Checkout(t.Context(), "HEAD~2")
+	gitLocals[4].Checkout(t.Context(), "main")
+	gitLocals[5].Checkout(t.Context(), "main")
 
 	newfile(t, localProjects[0].Path, "untracked1")
 	newfile(t, localProjects[0].Path, "untracked2")
 
 	newfile(t, localProjects[1].Path, "uncommitted.go")
-	if err := gitLocals[1].Add("uncommitted.go"); err != nil {
+	if err := gitLocals[1].Add(t.Context(), "uncommitted.go"); err != nil {
 		t.Error(err)
 	}
 
 	newfile(t, localProjects[2].Path, "untracked1")
 	newfile(t, localProjects[2].Path, "uncommitted.go")
-	if err := gitLocals[2].Add("uncommitted.go"); err != nil {
+	if err := gitLocals[2].Add(t.Context(), "uncommitted.go"); err != nil {
 		t.Error(err)
 	}
 
@@ -291,14 +291,14 @@ func statusFlagsTest(t *testing.T, cmd *statusCmd) {
 	for i := 0; i < 2; i++ {
 		file := fmt.Sprintf("extrafile%d", i)
 		writeFile(t, fake.Context(), localProjects[5].Path, file, file+"log")
-		log, err := gitLocals[5].OneLineLog("HEAD")
+		log, err := gitLocals[5].OneLineLog(t.Context(), "HEAD")
 		if err != nil {
 			t.Error(err)
 		}
 		extraCommits5 = append([]string{log}, extraCommits5...)
 	}
 	gl5 := gitutil.New(fake.Context(), gitutil.RootDirOpt(localProjects[5].Path))
-	currentCommit5, err := gl5.CurrentRevision()
+	currentCommit5, err := gl5.CurrentRevision(t.Context())
 	if err != nil {
 		t.Error(err)
 	}
@@ -416,7 +416,7 @@ func writeFile(t *testing.T, ctx context.Context, projectDir string, fileName st
 	}
 	if err := gitutil.New(ctx, gitutil.RootDirOpt(projectDir),
 		gitutil.UserNameOpt("John Doe"),
-		gitutil.UserEmailOpt("john.doe@example.com")).CommitFile(path,
+		gitutil.UserEmailOpt("john.doe@example.com")).CommitFile(ctx, path,
 		message); err != nil {
 		t.Fatal(err)
 	}
@@ -424,10 +424,10 @@ func writeFile(t *testing.T, ctx context.Context, projectDir string, fileName st
 
 func setDummyUser(t *testing.T, ctx context.Context, projectDir string) {
 	git := gitutil.New(ctx, gitutil.RootDirOpt(projectDir))
-	if err := git.Config("user.email", "john.doe@example.com"); err != nil {
+	if err := git.Config(ctx, "user.email", "john.doe@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if err := git.Config("user.name", "John Doe"); err != nil {
+	if err := git.Config(ctx, "user.name", "John Doe"); err != nil {
 		t.Fatal(err)
 	}
 }

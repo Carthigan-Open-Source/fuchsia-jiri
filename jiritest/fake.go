@@ -148,7 +148,7 @@ func (fake FakeJiriRoot) AddPackage(pkg project.Package) error {
 // repository.
 func (fake FakeJiriRoot) DisableRemoteManifestPush() error {
 	dir := gitutil.RootDirOpt(filepath.Join(fake.remote, ManifestProjectPath))
-	return gitutil.New(fake.Context(), dir).Checkout("main")
+	return gitutil.New(fake.Context(), dir).Checkout(fake.Context(), "main")
 }
 
 // EnableRemoteManifestPush enables pushes to the remote manifest
@@ -156,14 +156,14 @@ func (fake FakeJiriRoot) DisableRemoteManifestPush() error {
 func (fake FakeJiriRoot) EnableRemoteManifestPush() error {
 	dir := filepath.Join(fake.remote, ManifestProjectPath)
 	scm := gitutil.New(fake.Context(), gitutil.RootDirOpt(dir))
-	if ok, err := scm.BranchExists("non-main"); ok && err == nil {
-		if err := scm.CreateBranch("non-main"); err != nil {
+	if ok, err := scm.BranchExists(fake.Context(), "non-main"); ok && err == nil {
+		if err := scm.CreateBranch(fake.Context(), "non-main"); err != nil {
 			return err
 		}
 	} else if err != nil {
 		return err
 	}
-	return scm.Checkout("non-main")
+	return scm.Checkout(fake.Context(), "non-main")
 }
 
 // CreateRemoteProject creates a new remote project.
@@ -172,22 +172,22 @@ func (fake FakeJiriRoot) CreateRemoteProject(name string) error {
 	if err := os.MkdirAll(projectDir, os.FileMode(0700)); err != nil {
 		return err
 	}
-	if err := gitutil.New(fake.Context()).Init(projectDir); err != nil {
+	if err := gitutil.New(fake.Context()).Init(fake.Context(), projectDir); err != nil {
 		return err
 	}
 	git := gitutil.New(fake.Context(), gitutil.RootDirOpt(projectDir))
-	if err := git.Config("user.email", "john.doe@example.com"); err != nil {
+	if err := git.Config(fake.Context(), "user.email", "john.doe@example.com"); err != nil {
 		return err
 	}
-	if err := git.Config("user.name", "John Doe"); err != nil {
-		return err
-	}
-
-	if err := git.CommitWithMessage("initial commit"); err != nil {
+	if err := git.Config(fake.Context(), "user.name", "John Doe"); err != nil {
 		return err
 	}
 
-	hash, err := git.CurrentRevisionOfBranch("HEAD")
+	if err := git.CommitWithMessage(fake.Context(), "initial commit"); err != nil {
+		return err
+	}
+
+	hash, err := git.CurrentRevisionOfBranch(fake.Context(), "HEAD")
 	if err != nil {
 		return err
 	}
@@ -237,13 +237,13 @@ func (fake FakeJiriRoot) writeManifest(manifest *project.Manifest, dir, path str
 	if err := manifest.ToFile(fake.Context(), path); err != nil {
 		return err
 	}
-	if err := git.Add(path); err != nil {
+	if err := git.Add(fake.Context(), path); err != nil {
 		return err
 	}
-	if err := git.Commit(); err != nil {
+	if err := git.Commit(fake.Context()); err != nil {
 		return err
 	}
-	hash, err := git.CurrentRevisionOfBranch("HEAD")
+	hash, err := git.CurrentRevisionOfBranch(fake.Context(), "HEAD")
 	if err != nil {
 		return err
 	}

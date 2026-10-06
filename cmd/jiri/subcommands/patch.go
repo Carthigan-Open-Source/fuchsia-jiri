@@ -328,22 +328,22 @@ func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref,
 			branch = fmt.Sprintf("change/%v/%v", cl, ps)
 		}
 		log.Infof(ctx, "Patching project %s(%s) on branch %q to ref %q\n", local.Name, local.Path, branch, ref)
-		branchExists, err := scm.BranchExists(branch)
+		branchExists, err := scm.BranchExists(ctx, branch)
 		if err != nil {
 			return false, err
 		}
 		if branchExists {
 			if c.delete {
-				_, currentBranch, err := scm.GetBranches()
+				_, currentBranch, err := scm.GetBranches(ctx)
 				if err != nil {
 					return false, err
 				}
 				if currentBranch == branch {
-					if err := scm.Checkout("remotes/origin/"+remote, gitutil.DetachOpt(true)); err != nil {
+					if err := scm.Checkout(ctx, "remotes/origin/"+remote, gitutil.DetachOpt(true)); err != nil {
 						return false, err
 					}
 				}
-				if err := scm.DeleteBranch(branch, gitutil.ForceOpt(c.force)); err != nil {
+				if err := scm.DeleteBranch(ctx, branch, gitutil.ForceOpt(c.force)); err != nil {
 					log.Errorf(ctx, "Cannot delete branch %q: %s", branch, err)
 					jiri.IncrementFailures(ctx)
 					return false, nil
@@ -357,7 +357,7 @@ func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref,
 	} else {
 		log.Infof(ctx, "Patching project %s(%s) to ref %q\n", local.Name, local.Path, ref)
 	}
-	if err := scm.FetchRefspec("origin", ref); err != nil {
+	if err := scm.FetchRefspec(ctx, "origin", ref); err != nil {
 		return false, err
 	}
 	branchBase := "FETCH_HEAD"
@@ -374,12 +374,12 @@ func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref,
 		branchBase = "HEAD"
 	}
 	if !c.detachedHead {
-		if err := scm.CreateBranchFromRef(branch, branchBase); err != nil {
+		if err := scm.CreateBranchFromRef(ctx, branch, branchBase); err != nil {
 			return false, err
 		}
 		// Fetch the remote branch before trying to set it as upstream, in case
 		// it hasn't yet been fetched.
-		if err := scm.FetchRefspec("origin", remote); err != nil {
+		if err := scm.FetchRefspec(ctx, "origin", remote); err != nil {
 			return false, fmt.Errorf("failed to fetch 'origin/%s': %s", remote, err)
 		}
 		branchBase = branch
@@ -402,37 +402,37 @@ func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref,
 		// FETCH_HEAD. This will not be true after a rebase, as the rebase
 		// functions perform fetches of their own.
 		if c.cherryPick {
-			if err := scm.FetchRefspec("origin", ref); err != nil {
+			if err := scm.FetchRefspec(ctx, "origin", ref); err != nil {
 				return false, err
 			}
 		}
 	}
 
-	if err := scm.Checkout(branchBase); err != nil {
+	if err := scm.Checkout(ctx, branchBase); err != nil {
 		return false, err
 	}
 	if c.cherryPick {
-		if err := scm.CherryPick("FETCH_HEAD"); err != nil {
+		if err := scm.CherryPick(ctx, "FETCH_HEAD"); err != nil {
 			log.Errorf(ctx, "Error: %s\n", err)
 			jiri.IncrementFailures(ctx)
 
 			log.Infof(ctx, "Aborting and checking out last ref: %s\n", lastRef)
 
 			// abort cherry-pick
-			if err := scm.CherryPickAbort(); err != nil {
+			if err := scm.CherryPickAbort(ctx); err != nil {
 				log.Errorf(ctx, "Cherry-pick abort failed. Error:%s\nPlease do it manually:'%s'\n\n", err,
 					color.FromContext(ctx).Yellow("git -C %q cherry-pick --abort && git -C %q checkout %s", local.Path, local.Path, lastRef))
 				return false, nil
 			}
 
 			// checkout last ref
-			if err := scm.Checkout(lastRef); err != nil {
+			if err := scm.Checkout(ctx, lastRef); err != nil {
 				log.Errorf(ctx, "Not able to checkout last ref. Error:%s\nPlease do it manually:'%s'\n\n", err,
 					color.FromContext(ctx).Yellow("git -C %q checkout %s", local.Path, lastRef))
 				return false, nil
 			}
 
-			scm.DeleteBranch(branch, gitutil.ForceOpt(true))
+			scm.DeleteBranch(ctx, branch, gitutil.ForceOpt(true))
 
 			return false, nil
 		}
@@ -445,19 +445,19 @@ func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref,
 func (c *patchCmd) rebaseProject(ctx context.Context, project project.Project, branch, remoteBranch string) error {
 	log.Infof(ctx, "Rebasing branch %s in project %s(%s)\n", branch, project.Name, project.Path)
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
-	name, email, err := scm.UserInfoForCommit("HEAD")
+	name, email, err := scm.UserInfoForCommit(ctx, "HEAD")
 	if err != nil {
 		return fmt.Errorf("Rebase: cannot get user info for HEAD: %s", err)
 	}
 	// TODO: provide a way to set username and email
 	scm = gitutil.New(ctx, gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
-	if err := scm.FetchRefspec("origin", remoteBranch); err != nil {
+	if err := scm.FetchRefspec(ctx, "origin", remoteBranch); err != nil {
 		log.Errorf(ctx, "Not able to fetch branch %q: %s", remoteBranch, err)
 		jiri.IncrementFailures(ctx)
 		return nil
 	}
-	if err := scm.RebaseBranch(branch, "remotes/origin/"+remoteBranch, gitutil.RebaseMerges(true)); err != nil {
-		if err2 := scm.RebaseAbort(); err2 != nil {
+	if err := scm.RebaseBranch(ctx, branch, "remotes/origin/"+remoteBranch, gitutil.RebaseMerges(true)); err != nil {
+		if err2 := scm.RebaseAbort(ctx); err2 != nil {
 			return err2
 		}
 		log.Errorf(ctx, "Cannot rebase the change: %s", err)
@@ -473,23 +473,23 @@ func (c *patchCmd) rebaseProject(ctx context.Context, project project.Project, b
 func (c *patchCmd) rebaseProjectWRevision(ctx context.Context, project project.Project, branch, revision string) error {
 	log.Infof(ctx, "Rebasing branch %s in project %s(%s)\n", branch, project.Name, project.Path)
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
-	name, email, err := scm.UserInfoForCommit("HEAD")
+	name, email, err := scm.UserInfoForCommit(ctx, "HEAD")
 	if err != nil {
 		return fmt.Errorf("Rebase: cannot get user info for HEAD: %s", err)
 	}
 	scm = gitutil.New(ctx, gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
-	if err := scm.Fetch("origin", gitutil.PruneOpt(true)); err != nil {
+	if err := scm.Fetch(ctx, "origin", gitutil.PruneOpt(true)); err != nil {
 		log.Errorf(ctx, "Not able to fetch origin: %v", err)
 		jiri.IncrementFailures(ctx)
 		return nil
 	}
-	if err := scm.FetchRefspec("origin", revision); err != nil {
+	if err := scm.FetchRefspec(ctx, "origin", revision); err != nil {
 		log.Errorf(ctx, "Not able to fetch revision %q: %s", revision, err)
 		jiri.IncrementFailures(ctx)
 		return nil
 	}
-	if err := scm.RebaseBranch(branch, revision, gitutil.RebaseMerges(true)); err != nil {
-		if err2 := scm.RebaseAbort(); err2 != nil {
+	if err := scm.RebaseBranch(ctx, branch, revision, gitutil.RebaseMerges(true)); err != nil {
+		if err2 := scm.RebaseAbort(ctx); err2 != nil {
 			return err2
 		}
 		log.Errorf(ctx, "Cannot rebase the change: %s", err)

@@ -174,7 +174,7 @@ func TestRunP(t *testing.T) {
 
 	newfile(rc, "uncommitted.go")
 
-	if err := git(rc).Add("uncommitted.go"); err != nil {
+	if err := git(rc).Add(t.Context(), "uncommitted.go"); err != nil {
 		t.Error(err)
 	}
 
@@ -211,10 +211,10 @@ func TestRunP(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 
-	git(rb).CreateAndCheckoutBranch("a1")
-	git(rb).CreateAndCheckoutBranch("b2")
-	git(rc).CreateAndCheckoutBranch("b2")
-	git(t1).CreateAndCheckoutBranch("a1")
+	git(rb).CreateAndCheckoutBranch(t.Context(), "a1")
+	git(rb).CreateAndCheckoutBranch(t.Context(), "b2")
+	git(rc).CreateAndCheckoutBranch(t.Context(), "b2")
+	git(t1).CreateAndCheckoutBranch(t.Context(), "a1")
 
 	fake.Checkout.Cwd = rc
 

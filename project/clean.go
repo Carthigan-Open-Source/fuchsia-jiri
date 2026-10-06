@@ -41,32 +41,32 @@ func Clean(ctx context.Context, root string) error {
 
 		git := gitutil.New(ctx, gitutil.RootDirOpt(proj.Path))
 
-		dirty, err := git.IsDirty()
+		dirty, err := git.IsDirty(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to check status for %s: %v", proj.Name, err)
 		}
 
 		if dirty {
 			// Refresh the Git index stat cache before checking status again.
-			if err := git.RefreshIndex(); err != nil {
+			if err := git.RefreshIndex(ctx); err != nil {
 				return fmt.Errorf("git refresh index failed for %s: %v", proj.Name, err)
 			}
-			dirty, err = git.IsDirty()
+			dirty, err = git.IsDirty(ctx)
 			if err != nil {
 				return fmt.Errorf("failed to check status after refresh for %s: %v", proj.Name, err)
 			}
 		}
 
-		isOnBranch := git.IsOnBranch()
+		isOnBranch := git.IsOnBranch(ctx)
 
 		if dirty {
-			if err := git.Reset("HEAD"); err != nil {
+			if err := git.Reset(ctx, "HEAD"); err != nil {
 				return fmt.Errorf("git reset failed for %s: %v", proj.Name, err)
 			}
 		}
 
 		if isOnBranch {
-			if err := git.Checkout("HEAD", gitutil.DetachOpt(true)); err != nil {
+			if err := git.Checkout(ctx, "HEAD", gitutil.DetachOpt(true)); err != nil {
 				return fmt.Errorf("git checkout detach failed for %s: %v", proj.Name, err)
 			}
 		}
@@ -77,11 +77,11 @@ func Clean(ctx context.Context, root string) error {
 				jiri.RootMetaDir,
 			}
 			excludes = append(excludes, checkout.ExcludeDirs...)
-			if err := git.Clean(excludes, gitutil.ForceOpt(true), gitutil.DirsOpt(true)); err != nil {
+			if err := git.Clean(ctx, excludes, gitutil.ForceOpt(true), gitutil.DirsOpt(true)); err != nil {
 				return fmt.Errorf("git clean failed for root project: %v", err)
 			}
 		} else {
-			if err := git.Clean(nil, gitutil.ForceOpt(true), gitutil.DirsOpt(true)); err != nil {
+			if err := git.Clean(ctx, nil, gitutil.ForceOpt(true), gitutil.DirsOpt(true)); err != nil {
 				return fmt.Errorf("git clean failed for %s: %v", proj.Name, err)
 			}
 		}

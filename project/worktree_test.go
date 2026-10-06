@@ -98,7 +98,7 @@ func TestWorktreeSync(t *testing.T) {
 	parentProjPath := filepath.Join(fake.Checkout.Root, "path-0")
 	parentGit := gitutil.New(fake.Context(), gitutil.RootDirOpt(parentProjPath))
 
-	baseRev, err := parentGit.CurrentRevision()
+	baseRev, err := parentGit.CurrentRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,14 +107,14 @@ func TestWorktreeSync(t *testing.T) {
 	if err := os.WriteFile(tmpFile, []byte("parent change"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := parentGit.Add(tmpFile); err != nil {
+	if err := parentGit.Add(t.Context(), tmpFile); err != nil {
 		t.Fatal(err)
 	}
-	if err := parentGit.CommitWithMessage("parent commit"); err != nil {
+	if err := parentGit.CommitWithMessage(t.Context(), "parent commit"); err != nil {
 		t.Fatal(err)
 	}
 
-	parentRev, err := parentGit.CurrentRevision()
+	parentRev, err := parentGit.CurrentRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestWorktreeSync(t *testing.T) {
 
 	wtProjPath := filepath.Join(wtRoot, "path-0")
 	wtGit := gitutil.New(fake.Context(), gitutil.RootDirOpt(wtProjPath))
-	wtRev, err := wtGit.CurrentRevision()
+	wtRev, err := wtGit.CurrentRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestWorktreeSync(t *testing.T) {
 		t.Fatalf("WorktreeSync failed: %v", err)
 	}
 
-	wtRev, err = wtGit.CurrentRevision()
+	wtRev, err = wtGit.CurrentRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestWorktreeRootProject(t *testing.T) {
 
 	// Modify root project in parent repository.
 	gitParent := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Checkout.Root))
-	baseRev, err := gitParent.CurrentRevision()
+	baseRev, err := gitParent.CurrentRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,13 +237,13 @@ func TestWorktreeRootProject(t *testing.T) {
 	if err := os.WriteFile(tmpFile, []byte("root change"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := gitParent.Add(tmpFile); err != nil {
+	if err := gitParent.Add(t.Context(), tmpFile); err != nil {
 		t.Fatal(err)
 	}
-	if err := gitParent.CommitWithMessage("root commit"); err != nil {
+	if err := gitParent.CommitWithMessage(t.Context(), "root commit"); err != nil {
 		t.Fatal(err)
 	}
-	parentRev, err := gitParent.CurrentRevision()
+	parentRev, err := gitParent.CurrentRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestWorktreeRootProject(t *testing.T) {
 	}
 
 	gitWt := gitutil.New(fake.Context(), gitutil.RootDirOpt(wtRoot))
-	wtRev, err := gitWt.CurrentRevision()
+	wtRev, err := gitWt.CurrentRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func TestWorktreeRootProject(t *testing.T) {
 		t.Fatalf("WorktreeSync failed: %v", err)
 	}
 
-	wtRev, err = gitWt.CurrentRevision()
+	wtRev, err = gitWt.CurrentRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

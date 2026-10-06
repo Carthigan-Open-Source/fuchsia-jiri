@@ -85,46 +85,46 @@ func TestBranch(t *testing.T) {
 	}
 	// current branch is not testBranch
 	i := 0
-	gitLocals[i].CreateBranch(testBranch)
-	gitLocals[i].Checkout("main")
+	gitLocals[i].CreateBranch(t.Context(), testBranch)
+	gitLocals[i].Checkout(t.Context(), "main")
 	defaultWant += fmt.Sprintf("Project: %s(%s)\n", localProjects[i].Name, relativePath[i])
 	defaultWant += fmt.Sprintf("Branch(es): %s, *main\n\n", testBranch)
 	branchWant += fmt.Sprintf("%s(%s)\n", localProjects[i].Name, relativePath[i])
 
 	i = 2
-	gitLocals[i].CreateBranch(testBranch)
-	gitLocals[i].CreateBranch(testBranch2)
+	gitLocals[i].CreateBranch(t.Context(), testBranch)
+	gitLocals[i].CreateBranch(t.Context(), testBranch2)
 	defaultWant += fmt.Sprintf("Project: %s(%s)\n", localProjects[i].Name, relativePath[i])
 	defaultWant += fmt.Sprintf("Branch(es): %s, %s\n\n", testBranch, testBranch2)
 	branchWant += fmt.Sprintf("%s(%s)\n", localProjects[i].Name, relativePath[i])
 
 	i = 3
-	gitLocals[i].CreateBranch(testBranch)
+	gitLocals[i].CreateBranch(t.Context(), testBranch)
 	defaultWant += fmt.Sprintf("Project: %s(%s)\n", localProjects[i].Name, relativePath[i])
 	defaultWant += fmt.Sprintf("Branch(es): %s\n\n", testBranch)
 	branchWant += fmt.Sprintf("%s(%s)\n", localProjects[i].Name, relativePath[i])
 
 	// current branch is test branch
 	i = 1
-	gitLocals[i].CreateBranch(testBranch)
-	gitLocals[i].Checkout(testBranch)
-	gitLocals[i].CreateBranch(testBranch2)
+	gitLocals[i].CreateBranch(t.Context(), testBranch)
+	gitLocals[i].Checkout(t.Context(), testBranch)
+	gitLocals[i].CreateBranch(t.Context(), testBranch2)
 	defaultWant += fmt.Sprintf("Project: %s(%s)\n", localProjects[i].Name, relativePath[i])
 	defaultWant += fmt.Sprintf("Branch(es): *%s, %s\n\n", testBranch, testBranch2)
 	branchWant += fmt.Sprintf("%s(%s)\n", localProjects[i].Name, relativePath[i])
 
 	i = 6
-	gitLocals[i].CreateBranch(testBranch)
-	gitLocals[i].CreateBranch("main")
-	gitLocals[i].Checkout(testBranch)
+	gitLocals[i].CreateBranch(t.Context(), testBranch)
+	gitLocals[i].CreateBranch(t.Context(), "main")
+	gitLocals[i].Checkout(t.Context(), testBranch)
 	defaultWant += fmt.Sprintf("Project: %s(%s)\n", localProjects[i].Name, relativePath[i])
 	defaultWant += fmt.Sprintf("Branch(es): *%s, main\n\n", testBranch)
 	branchWant += fmt.Sprintf("%s(%s)\n", localProjects[i].Name, relativePath[i])
 
 	i = 4
-	gitLocals[i].CreateBranch(testBranch)
-	gitLocals[i].Checkout(testBranch)
-	gitLocals[i].CreateBranch(testBranch2)
+	gitLocals[i].CreateBranch(t.Context(), testBranch)
+	gitLocals[i].Checkout(t.Context(), testBranch)
+	gitLocals[i].CreateBranch(t.Context(), testBranch2)
 	defaultWant += fmt.Sprintf("Project: %s(%s)\n", localProjects[i].Name, relativePath[i])
 	defaultWant += fmt.Sprintf("Branch(es): *%s, %s\n\n", testBranch, testBranch2)
 	branchWant += fmt.Sprintf("%s(%s)\n", localProjects[i].Name, relativePath[i])
@@ -171,21 +171,21 @@ func testDeleteBranchWithProjectConfig(t *testing.T, overridePC bool) {
 
 	// Test case when new test branch is on HEAD
 	i := 0
-	gitLocals[i].CreateBranch(testBranch)
+	gitLocals[i].CreateBranch(t.Context(), testBranch)
 	lc := project.LocalConfig{NoUpdate: true}
 	project.WriteLocalConfig(fake.Context(), localProjects[i], lc)
 
 	// Test when git branch -d fails
 	i = 1
-	gitLocals[i].CreateBranch(testBranch)
-	gitLocals[i].Checkout(testBranch)
+	gitLocals[i].CreateBranch(t.Context(), testBranch)
+	gitLocals[i].Checkout(t.Context(), testBranch)
 	writeFile(t, fake.Context(), localProjects[i].Path, "extrafile", "extrafile")
-	gitLocals[i].Checkout("main")
+	gitLocals[i].Checkout(t.Context(), "main")
 
 	// Test when current branch is test branch
 	i = 2
-	gitLocals[i].CreateBranch(testBranch)
-	gitLocals[i].Checkout(testBranch)
+	gitLocals[i].CreateBranch(t.Context(), testBranch)
+	gitLocals[i].Checkout(t.Context(), testBranch)
 
 	// project-3 has no test branch
 
@@ -250,19 +250,19 @@ func TestDeleteBranch(t *testing.T) {
 
 	// Test case when new test branch is on HEAD
 	i := 0
-	gitLocals[i].CreateBranch(testBranch)
+	gitLocals[i].CreateBranch(t.Context(), testBranch)
 
 	// Test when git branch -d fails
 	i = 1
-	gitLocals[i].CreateBranch(testBranch)
-	gitLocals[i].Checkout(testBranch)
+	gitLocals[i].CreateBranch(t.Context(), testBranch)
+	gitLocals[i].Checkout(t.Context(), testBranch)
 	writeFile(t, fake.Context(), localProjects[i].Path, "extrafile", "extrafile")
-	gitLocals[i].Checkout("main")
+	gitLocals[i].Checkout(t.Context(), "main")
 
 	// Test when current branch is test branch
 	i = 2
-	gitLocals[i].CreateBranch(testBranch)
-	gitLocals[i].Checkout(testBranch)
+	gitLocals[i].CreateBranch(t.Context(), testBranch)
+	gitLocals[i].Checkout(t.Context(), testBranch)
 
 	// project-3 has no test branch
 
@@ -447,46 +447,46 @@ func TestDeleteMergedClsBranch(t *testing.T) {
 	changeIdPrefix := "Change-Id: "
 
 	i := 0
-	gitLocals[i].CreateBranch(branchToDelete1)
-	gitLocals[i].Checkout(branchToDelete1)
+	gitLocals[i].CreateBranch(t.Context(), branchToDelete1)
+	gitLocals[i].Checkout(t.Context(), branchToDelete1)
 	for j := 0; j < 2; j++ {
 		writeFile(t, fake.Context(), localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+mergedIds[j])
 	}
-	gitLocals[i].CreateBranchWithUpstream(branchToDelete2, "origin/main")
-	gitLocals[i].Checkout(branchToDelete2)
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchToDelete2, "origin/main")
+	gitLocals[i].Checkout(t.Context(), branchToDelete2)
 	for j := 0; j < 2; j++ {
 		writeFile(t, fake.Context(), localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+mergedIds[j])
 	}
 
 	i = 1
-	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
-	gitLocals[i].Checkout(branchToDelete1)
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchToDelete1, "origin/main")
+	gitLocals[i].Checkout(t.Context(), branchToDelete1)
 	for j := 0; j < 2; j++ {
 		writeFile(t, fake.Context(), localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+mergedIds[j])
 	}
-	gitLocals[i].CreateAndCheckoutBranch(branchNotToDelete)
+	gitLocals[i].CreateAndCheckoutBranch(t.Context(), branchNotToDelete)
 	writeFile(t, fake.Context(), localProjects[i].Path, "extrafile", "extrafile"+changeIdPrefix+localIds[0])
 
 	i = 2
-	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
-	gitLocals[i].CreateBranchWithUpstream(branchNotToDelete, "origin/main")
-	gitLocals[i].Checkout(branchNotToDelete)
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchToDelete1, "origin/main")
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchNotToDelete, "origin/main")
+	gitLocals[i].Checkout(t.Context(), branchNotToDelete)
 	writeFile(t, fake.Context(), localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+unmergedIds[0])
 
 	// project-3 has no branch
 
 	// Don't delete current branch with changes
 	i = 4
-	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
-	gitLocals[i].CreateBranchWithUpstream(branchNotToDelete, "origin/main")
-	gitLocals[i].Checkout(branchNotToDelete)
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchToDelete1, "origin/main")
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchNotToDelete, "origin/main")
+	gitLocals[i].Checkout(t.Context(), branchNotToDelete)
 	writeFile(t, fake.Context(), localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+mergedIds[0])
 	newfile(t, localProjects[i].Path, "uncommitted.go")
 
 	// Don't delete branch when it has local commits
 	i = 5
-	gitLocals[i].CreateBranchWithUpstream(branchNotToDelete, "origin/main")
-	gitLocals[i].Checkout(branchNotToDelete)
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchNotToDelete, "origin/main")
+	gitLocals[i].Checkout(t.Context(), branchNotToDelete)
 	writeFile(t, fake.Context(), localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+localIds[0])
 	writeFile(t, fake.Context(), localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+mergedIds[0])
 
@@ -555,26 +555,26 @@ func testDeleteMergedBranch(t *testing.T, overridePC bool) {
 	branchNotToDelete := "branchNotToDelete"
 
 	i := 0
-	gitLocals[i].CreateBranch(branchToDelete1)
-	gitLocals[i].CreateBranchWithUpstream(branchToDelete2, "origin/main")
+	gitLocals[i].CreateBranch(t.Context(), branchToDelete1)
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchToDelete2, "origin/main")
 
 	i = 1
-	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
-	gitLocals[i].Checkout(branchNotToDelete)
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchToDelete1, "origin/main")
+	gitLocals[i].Checkout(t.Context(), branchNotToDelete)
 	writeFile(t, fake.Context(), localProjects[i].Path, "extrafile", "extrafile")
 
 	i = 2
-	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
-	gitLocals[i].CreateBranchWithUpstream(branchNotToDelete, "origin/main")
-	gitLocals[i].Checkout(branchNotToDelete)
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchToDelete1, "origin/main")
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchNotToDelete, "origin/main")
+	gitLocals[i].Checkout(t.Context(), branchNotToDelete)
 	writeFile(t, fake.Context(), localProjects[i].Path, "extrafile", "extrafile")
 
 	// project-3 has no branch
 
 	i = 4
-	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
-	gitLocals[i].CreateBranch(branchToDelete2)
-	gitLocals[i].Checkout(branchNotToDelete)
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchToDelete1, "origin/main")
+	gitLocals[i].CreateBranch(t.Context(), branchToDelete2)
+	gitLocals[i].Checkout(t.Context(), branchNotToDelete)
 	writeFile(t, fake.Context(), localProjects[i].Path, "extrafile", "extrafile")
 	lc := project.LocalConfig{NoUpdate: true}
 	project.WriteLocalConfig(fake.Context(), localProjects[i], lc)
@@ -582,16 +582,16 @@ func testDeleteMergedBranch(t *testing.T, overridePC bool) {
 
 	// Don't delete current branch with changes
 	i = 5
-	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
-	gitLocals[i].CreateBranchWithUpstream(branchNotToDelete, "origin/main")
-	gitLocals[i].Checkout(branchNotToDelete)
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchToDelete1, "origin/main")
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchNotToDelete, "origin/main")
+	gitLocals[i].Checkout(t.Context(), branchNotToDelete)
 	newfile(t, localProjects[i].Path, "uncommitted.go")
 
 	// Don't delete current branch with changes
 	i = 6
-	gitLocals[i].CreateBranch(branchToDelete1)
-	gitLocals[i].CreateBranch(branchNotToDelete)
-	gitLocals[i].Checkout(branchNotToDelete)
+	gitLocals[i].CreateBranch(t.Context(), branchToDelete1)
+	gitLocals[i].CreateBranch(t.Context(), branchNotToDelete)
+	gitLocals[i].Checkout(t.Context(), branchNotToDelete)
 	newfile(t, localProjects[i].Path, "uncommitted.go")
 
 	projects := make(project.Projects)
@@ -635,29 +635,29 @@ func testDeleteMergedBranch(t *testing.T, overridePC bool) {
 
 	// Test that if <branch> is passed only that branch is deleted
 	i = 0
-	gitLocals[i].CreateBranch(branchToDelete1)
-	gitLocals[i].DeleteBranch(branchNotToDelete, gitutil.ForceOpt(true))
-	gitLocals[i].CreateBranchWithUpstream(branchNotToDelete, "origin/main")
+	gitLocals[i].CreateBranch(t.Context(), branchToDelete1)
+	gitLocals[i].DeleteBranch(t.Context(), branchNotToDelete, gitutil.ForceOpt(true))
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchNotToDelete, "origin/main")
 
 	i = 1
-	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
-	gitLocals[i].DeleteBranch(branchNotToDelete, gitutil.ForceOpt(true))
-	gitLocals[i].CreateBranchWithUpstream(branchNotToDelete, "origin/main")
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchToDelete1, "origin/main")
+	gitLocals[i].DeleteBranch(t.Context(), branchNotToDelete, gitutil.ForceOpt(true))
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchNotToDelete, "origin/main")
 
 	i = 2
-	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
-	gitLocals[i].DeleteBranch(branchNotToDelete, gitutil.ForceOpt(true))
-	gitLocals[i].CreateBranch(branchNotToDelete)
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchToDelete1, "origin/main")
+	gitLocals[i].DeleteBranch(t.Context(), branchNotToDelete, gitutil.ForceOpt(true))
+	gitLocals[i].CreateBranch(t.Context(), branchNotToDelete)
 
 	i = 3
-	gitLocals[i].CreateBranch(branchToDelete1)
-	gitLocals[i].DeleteBranch(branchNotToDelete, gitutil.ForceOpt(true))
-	gitLocals[i].CreateBranch(branchNotToDelete)
+	gitLocals[i].CreateBranch(t.Context(), branchToDelete1)
+	gitLocals[i].DeleteBranch(t.Context(), branchNotToDelete, gitutil.ForceOpt(true))
+	gitLocals[i].CreateBranch(t.Context(), branchNotToDelete)
 
 	i = 4
-	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
-	gitLocals[i].DeleteBranch(branchNotToDelete, gitutil.ForceOpt(true))
-	gitLocals[i].CreateBranch(branchNotToDelete)
+	gitLocals[i].CreateBranchWithUpstream(t.Context(), branchToDelete1, "origin/main")
+	gitLocals[i].DeleteBranch(t.Context(), branchNotToDelete, gitutil.ForceOpt(true))
+	gitLocals[i].CreateBranch(t.Context(), branchNotToDelete)
 	lc = project.LocalConfig{NoUpdate: true}
 	project.WriteLocalConfig(fake.Context(), localProjects[i], lc)
 	localProjects[i].LocalConfig = lc
