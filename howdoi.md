@@ -66,9 +66,6 @@ Run `jiri branch -delete-merged-cl`. This will check gerrit and delete all those
 
 `jiri branch`
 
-### find difference between two snapshots
-Run `jiri diff <old_snapshot> <new_snapshot>`. *old_snapshot* and *new_snapshot* can be file paths or urls.
-
 ### download whole gerrit topic
 
 `jiri patch -topic <topic>`
