@@ -17,8 +17,8 @@ import (
 	"go.fuchsia.dev/jiri/cipd"
 	"go.fuchsia.dev/jiri/cmdline"
 	"go.fuchsia.dev/jiri/color"
+	"go.fuchsia.dev/jiri/envvar"
 	"go.fuchsia.dev/jiri/log"
-	"go.fuchsia.dev/jiri/tool"
 )
 
 var (
@@ -33,15 +33,13 @@ func NewX(t *testing.T) *jiri.X {
 	// noise.
 	env.Stdout = io.Discard
 	env.Stderr = io.Discard
-	ctx := tool.NewContextFromEnv(env)
 	color := color.NewColor(color.ColorNever)
 	logger := log.NewLogger(log.InfoLevel, color, false, 0, time.Second*100, env.Stdout, env.Stderr)
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, jiri.RootMetaDir), 0o700); err != nil {
 		t.Fatalf("TempDir() failed: %v", err)
 	}
-	jirix := &jiri.X{
-		Context:         ctx,
+	jirix := (&jiri.X{
 		Root:            root,
 		Cwd:             root,
 		Jobs:            jiri.DefaultJobs,
@@ -49,7 +47,13 @@ func NewX(t *testing.T) *jiri.X {
 		Logger:          logger,
 		Attempts:        1,
 		LockfileEnabled: false,
-	}
+	}).Clone(jiri.ContextOpts{
+		Env:    envvar.CopyMap(env.Vars),
+		Stdin:  env.Stdin,
+		Stdout: env.Stdout,
+		Stderr: env.Stderr,
+		Timer:  env.Timer,
+	})
 
 	downloadCIPDOnce.Do(func() {
 		binaryPath := filepath.Join(t.TempDir(), "cipd")

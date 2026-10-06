@@ -12,10 +12,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/project"
-	"go.fuchsia.dev/jiri/tool"
 )
 
 // TestSourceManifest tests creation of source manifest.
@@ -83,7 +83,7 @@ func TestSourceManifest(t *testing.T) {
 	}
 
 	var stdout bytes.Buffer
-	fake.X.Context = tool.NewContext(tool.ContextOpts{Stdout: &stdout, Env: fake.X.Context.Env()})
+	fake.X = fake.X.Clone(jiri.ContextOpts{Stdout: &stdout})
 
 	smTmpfile, err := os.CreateTemp("", "jiri-sm-")
 	if err != nil {

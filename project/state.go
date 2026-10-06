@@ -9,7 +9,6 @@ import (
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
-	"go.fuchsia.dev/jiri/tool"
 )
 
 type ReferenceState struct {
@@ -95,7 +94,7 @@ func GetProjectStates(jirix *jiri.X, projects Projects, checkDirty bool) (map[Pr
 		}
 		states[key] = state
 		// jirix is not threadsafe, so we make a clone for each goroutine.
-		go setProjectState(jirix.Clone(tool.ContextOpts{}), state, checkDirty, sem)
+		go setProjectState(jirix.Clone(jiri.ContextOpts{}), state, checkDirty, sem)
 	}
 	for range projects {
 		err := <-sem

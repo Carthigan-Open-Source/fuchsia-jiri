@@ -23,7 +23,6 @@ import (
 	"go.fuchsia.dev/jiri/envvar"
 	"go.fuchsia.dev/jiri/project"
 	"go.fuchsia.dev/jiri/simplemr"
-	"go.fuchsia.dev/jiri/tool"
 )
 
 type runpCmd struct {
@@ -93,7 +92,7 @@ func newmapInput(jirix *jiri.X, project project.Project, key project.ProjectKey,
 	return &mapInput{
 		Project: project,
 		key:     key,
-		jirix:   jirix.Clone(tool.ContextOpts{}),
+		jirix:   jirix.Clone(jiri.ContextOpts{}),
 		index:   index,
 		total:   total,
 	}

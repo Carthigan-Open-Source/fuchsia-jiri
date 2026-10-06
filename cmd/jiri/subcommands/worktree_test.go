@@ -15,7 +15,6 @@ import (
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
-	"go.fuchsia.dev/jiri/tool"
 )
 
 func TestWorktreeAdd(t *testing.T) {
@@ -229,7 +228,7 @@ func TestWorktreeList(t *testing.T) {
 	expectedPaths := []string{wtDir1, wtDir2}
 
 	var stdout bytes.Buffer
-	jirix := fake.X.Clone(tool.ContextOpts{Stdout: &stdout})
+	jirix := fake.X.Clone(jiri.ContextOpts{Stdout: &stdout})
 
 	listCmd := &worktreeListCmd{}
 	if err := listCmd.run(jirix, []string{}); err != nil {
@@ -264,7 +263,7 @@ func TestWorktreeListStatus(t *testing.T) {
 	}
 
 	var stdout bytes.Buffer
-	jirix := fake.X.Clone(tool.ContextOpts{Stdout: &stdout})
+	jirix := fake.X.Clone(jiri.ContextOpts{Stdout: &stdout})
 
 	wtDir := filepath.Join(t.TempDir(), "wt")
 

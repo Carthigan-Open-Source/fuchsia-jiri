@@ -10,12 +10,11 @@ import (
 	"strings"
 
 	"go.fuchsia.dev/jiri"
-	"go.fuchsia.dev/jiri/tool"
 )
 
 func collectStdio(jirix *jiri.X, args []string, f func(*jiri.X, []string) error) (string, string, error) {
 	var stdout, stderr strings.Builder
-	jirix = jirix.Clone(tool.ContextOpts{
+	jirix = jirix.Clone(jiri.ContextOpts{
 		Stdout: &stdout,
 		Stderr: &stderr,
 	})

@@ -12,12 +12,14 @@ import (
 	"encoding/xml"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,7 +29,6 @@ import (
 	"go.fuchsia.dev/jiri/envvar"
 	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/timing"
-	"go.fuchsia.dev/jiri/tool"
 )
 
 const (
@@ -135,7 +136,12 @@ func GitGetConfig(key string) (string, error) {
 // TODO(toddw): Other jiri state should be transitioned to this struct,
 // including the manifest and related operations.
 type X struct {
-	*tool.Context
+	env    map[string]string
+	stdin  io.Reader
+	stdout io.Writer
+	stderr io.Writer
+	timer  *timing.Timer
+
 	Root                    string
 	Cwd                     string
 	Usage                   func(format string, args ...any) error
@@ -162,9 +168,8 @@ type X struct {
 	IgnoreLockConflicts     bool
 	Color                   color.Color
 	Logger                  *log.Logger
-	failures                uint32
 	Attempts                uint
-	cleanupFuncs            []func()
+	state                   *runState
 	AnalyticsSession        *analytics_util.AnalyticsSession
 	OverrideWarned          bool
 	ExcludeDirs             []string
@@ -173,24 +178,67 @@ type X struct {
 	WorktreeCurrentUpdateID string
 }
 
-func (jirix *X) IncrementFailures() {
-	atomic.AddUint32(&jirix.failures, 1)
+// runState holds per-invocation accumulators that must be shared by an X and
+// every copy of it, so that failures and cleanups recorded on a derived X
+// (e.g. a re-rooted copy for a worktree's parent checkout) aren't lost.
+type runState struct {
+	failures atomic.Uint32
+
+	mu           sync.Mutex
+	cleanupFuncs []func()
 }
 
-func (jirix *X) Failures() uint32 {
-	return atomic.LoadUint32(&jirix.failures)
+// runStateMu guards lazy initialization of X.state for X values that weren't
+// created by newX (e.g. struct literals in tests). Struct copies only share
+// state with their original if the original was initialized first, which is
+// why Clone initializes it before copying.
+var runStateMu sync.Mutex
+
+func (x *X) runState() *runState {
+	runStateMu.Lock()
+	defer runStateMu.Unlock()
+	if x.state == nil {
+		x.state = &runState{}
+	}
+	return x.state
 }
 
-// This is not thread safe
-func (jirix *X) AddCleanupFunc(cleanup func()) {
-	jirix.cleanupFuncs = append(jirix.cleanupFuncs, cleanup)
+// IncrementFailures records a failure that should make the command exit
+// non-zero once it finishes.
+func (x *X) IncrementFailures() {
+	x.runState().failures.Add(1)
 }
 
-// Executes all the cleanups added in LIFO order
-func (jirix *X) RunCleanup() {
-	for _, fn := range jirix.cleanupFuncs {
-		// defer so that cleanups are executed in LIFO order
-		defer fn()
+// Failures returns the number of failures recorded by IncrementFailures.
+func (x *X) Failures() uint32 {
+	return x.runState().failures.Load()
+}
+
+// AddCleanupFunc registers a function to be run by RunCleanup.
+func (x *X) AddCleanupFunc(cleanup func()) {
+	s := x.runState()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cleanupFuncs = append(s.cleanupFuncs, cleanup)
+}
+
+// RunCleanup executes all the cleanups added in LIFO order.
+func (x *X) RunCleanup() {
+	s := x.runState()
+	// Pop one cleanup at a time instead of holding the lock while they run,
+	// so a cleanup that calls AddCleanupFunc doesn't deadlock and the cleanup
+	// it adds still runs.
+	for {
+		s.mu.Lock()
+		n := len(s.cleanupFuncs)
+		if n == 0 {
+			s.mu.Unlock()
+			return
+		}
+		fn := s.cleanupFuncs[n-1]
+		s.cleanupFuncs = s.cleanupFuncs[:n-1]
+		s.mu.Unlock()
+		fn()
 	}
 }
 
@@ -285,7 +333,6 @@ func newX(env *cmdline.Env, flags TopLevelFlags, requiresRoot bool) (*X, error) 
 	}
 	logger := log.NewLogger(loggerLevel, color, flags.ShowProgress, flags.ProgressWindowSize, flags.TimeLogThreshold, env.Stdout, env.Stderr)
 
-	ctx := tool.NewContextFromEnv(env)
 	if flags.Jobs == 0 {
 		return nil, fmt.Errorf("No of concurrent jobs should be more than zero")
 	}
@@ -293,7 +340,7 @@ func newX(env *cmdline.Env, flags TopLevelFlags, requiresRoot bool) (*X, error) 
 	var root string
 	if requiresRoot {
 		var err error
-		root, err = FindRoot(flags, ctx.Timer())
+		root, err = FindRoot(flags, env.Timer)
 		if err != nil {
 			return nil, err
 		}
@@ -305,7 +352,11 @@ func newX(env *cmdline.Env, flags TopLevelFlags, requiresRoot bool) (*X, error) 
 	}
 
 	x := &X{
-		Context:             ctx,
+		env:                 envvar.CopyMap(env.Vars),
+		stdin:               env.Stdin,
+		stdout:              env.Stdout,
+		stderr:              env.Stderr,
+		timer:               env.Timer,
 		Cwd:                 cwd,
 		Root:                root,
 		Usage:               env.UsageErrorf,
@@ -315,6 +366,7 @@ func newX(env *cmdline.Env, flags TopLevelFlags, requiresRoot bool) (*X, error) 
 		Attempts:            1,
 		PackageCacheEnabled: true,
 		config:              &Config{},
+		state:               &runState{},
 	}
 
 	if root != "" {
@@ -390,17 +442,17 @@ func newX(env *cmdline.Env, flags TopLevelFlags, requiresRoot bool) (*X, error) 
 		if err != nil {
 			return nil, err
 		}
-		if x.Context.Env()[PreservePathEnv] == "" {
+		if x.env[PreservePathEnv] == "" {
 			// Prepend .jiri_root/bin to the PATH, so execing a binary will
 			// invoke the one in that directory, if it exists.  This is crucial for jiri
 			// subcommands, where we want to invoke the binary that jiri installed, not
 			// whatever is in the user's PATH.
 			//
 			// Note that we must modify the actual os env variable with os.SetEnv and
-			// also the ctx.env, so that execing a binary through the os/exec package
-			// and with ctx.Run both have the correct behavior.
-			newPath := envvar.PrependUniqueToken(x.Context.Env()["PATH"], string(os.PathListSeparator), x.BinDir())
-			x.Context.Env()["PATH"] = newPath
+			// also x.env, so that execing a binary through the os/exec package
+			// with or without x.Env() both have the correct behavior.
+			newPath := envvar.PrependUniqueToken(x.env["PATH"], string(os.PathListSeparator), x.BinDir())
+			x.env["PATH"] = newPath
 			if err := os.Setenv("PATH", newPath); err != nil {
 				return nil, err
 			}
@@ -476,25 +528,88 @@ func FindRoot(flags TopLevelFlags, timer *timing.Timer) (string, error) {
 	return "", fmt.Errorf("cannot find %v", RootMetaDir)
 }
 
-// Clone returns a clone of the environment.
-func (x *X) Clone(opts tool.ContextOpts) *X {
-	return &X{
-		Context:                 x.Context.Clone(opts),
-		Root:                    x.Root,
-		Cwd:                     x.Cwd,
-		Usage:                   x.Usage,
-		Jobs:                    x.Jobs,
-		Cache:                   x.Cache,
-		Color:                   x.Color,
-		RewriteSsoToHttps:       x.RewriteSsoToHttps,
-		Logger:                  x.Logger,
-		failures:                x.failures,
-		Attempts:                x.Attempts,
-		cleanupFuncs:            x.cleanupFuncs,
-		AnalyticsSession:        x.AnalyticsSession,
-		PackageCacheEnabled:     x.PackageCacheEnabled,
-		WorktreeParentRoot:      x.WorktreeParentRoot,
-		WorktreeCurrentUpdateID: x.WorktreeCurrentUpdateID,
+// Clone returns a copy of the environment, with any non-nil fields of opts
+// overriding the corresponding settings. The copy shares the original's
+// failure count and cleanup functions, and also its env map unless opts.Env
+// is set, so mutating Env() on a clone affects the original.
+func (x *X) Clone(opts ContextOpts) *X {
+	x.runState()
+	// Copy all fields of x first, then apply any overrides from opts.
+	c := *x
+	if opts.Env != nil {
+		c.env = opts.Env
+	}
+	if opts.Stdin != nil {
+		c.stdin = opts.Stdin
+	}
+	if opts.Stdout != nil {
+		c.stdout = opts.Stdout
+	}
+	if opts.Stderr != nil {
+		c.stderr = opts.Stderr
+	}
+	if opts.Timer != nil {
+		c.timer = opts.Timer
+	}
+	return &c
+}
+
+// ContextOpts holds overrides for an X's environment variables, standard I/O
+// streams, and timer.
+type ContextOpts struct {
+	Env    map[string]string
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+	Timer  *timing.Timer
+}
+
+// Env returns the environment variables that subprocesses should run with.
+func (x *X) Env() map[string]string {
+	return x.env
+}
+
+// Stdin returns the standard input stream.
+func (x *X) Stdin() io.Reader {
+	if x.stdin == nil {
+		return os.Stdin
+	}
+	return x.stdin
+}
+
+// Stdout returns the standard output stream.
+func (x *X) Stdout() io.Writer {
+	if x.stdout == nil {
+		return os.Stdout
+	}
+	return x.stdout
+}
+
+// Stderr returns the standard error stream.
+func (x *X) Stderr() io.Writer {
+	if x.stderr == nil {
+		return os.Stderr
+	}
+	return x.stderr
+}
+
+// Timer returns the timer used to record how long operations take, which may
+// be nil.
+func (x *X) Timer() *timing.Timer {
+	return x.timer
+}
+
+// TimerPush calls x.Timer().Push(name), only if the Timer is non-nil.
+func (x *X) TimerPush(name string) {
+	if x.timer != nil {
+		x.timer.Push(name)
+	}
+}
+
+// TimerPop calls x.Timer().Pop(), only if the Timer is non-nil.
+func (x *X) TimerPop() {
+	if x.timer != nil {
+		x.timer.Pop()
 	}
 }
 

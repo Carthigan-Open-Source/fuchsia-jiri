@@ -15,7 +15,6 @@ import (
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/project"
-	"go.fuchsia.dev/jiri/tool"
 )
 
 func checkReadme(t *testing.T, project, message string) {
@@ -88,7 +87,7 @@ func TestSnapshot(t *testing.T) {
 
 	// Create a snapshot.
 	var stdout bytes.Buffer
-	fake.X.Context = tool.NewContext(tool.ContextOpts{Stdout: &stdout, Env: fake.X.Context.Env()})
+	fake.X = fake.X.Clone(jiri.ContextOpts{Stdout: &stdout})
 
 	tmpfile, err := os.CreateTemp("", "jiri-snapshot-")
 	if err != nil {
@@ -141,7 +140,7 @@ func TestCipdSnapshot(t *testing.T) {
 
 	// Create a snapshot.
 	var stdout bytes.Buffer
-	fake.X.Context = tool.NewContext(tool.ContextOpts{Stdout: &stdout, Env: fake.X.Context.Env()})
+	fake.X = fake.X.Clone(jiri.ContextOpts{Stdout: &stdout})
 
 	tmpfile, err := os.CreateTemp("", "jiri-snapshot-")
 	if err != nil {
