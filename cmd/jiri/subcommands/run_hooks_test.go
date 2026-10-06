@@ -28,7 +28,7 @@ func createRunHookProjects(t *testing.T, fake *jiritest.FakeJiriRoot, numProject
 		}
 		p := project.Project{
 			Name:   name,
-			Path:   filepath.Join(fake.X.Root, path),
+			Path:   filepath.Join(fake.Checkout.Root, path),
 			Remote: fake.Projects[name],
 		}
 		localProjects = append(localProjects, p)
@@ -84,7 +84,7 @@ func TestRunHookLocalManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest.Hooks[0].Action = "action1.sh"
-	manifest.ToFile(fake.Context(), filepath.Join(fake.X.Root, jiritest.ManifestProjectPath, jiritest.ManifestFileName))
+	manifest.ToFile(fake.Context(), filepath.Join(fake.Checkout.Root, jiritest.ManifestProjectPath, jiritest.ManifestFileName))
 	buf := bytes.NewBufferString("")
 	ctx := fake.Context()
 	ctx = log.WithLogger(ctx, log.NewLogger(log.FromContext(ctx).LoggerLevel, color.FromContext(ctx), false, 0, 100, nil, buf))

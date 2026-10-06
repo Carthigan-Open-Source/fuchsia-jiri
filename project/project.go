@@ -175,7 +175,7 @@ func (pks ProjectKeys) Swap(i, j int)      { pks[i], pks[j] = pks[j], pks[i] }
 // ProjectFromFile returns a project parsed from the contents of filename,
 // with defaults filled in and all paths absolute.
 func ProjectFromFile(ctx context.Context, filename string) (*Project, error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	data, err := os.ReadFile(filename)
 	if err != nil {
 		return nil, fmtError(err)
@@ -188,20 +188,20 @@ func ProjectFromFile(ctx context.Context, filename string) (*Project, error) {
 	if err := p.fillDefaults(); err != nil {
 		return nil, err
 	}
-	p.absolutizePaths(jirix.Root)
+	p.absolutizePaths(checkout.Root)
 	return p, nil
 }
 
 // ToFile writes the project p to a file with the given filename, with defaults
 // unfilled and all paths relative to the jiri root.
 func (p Project) ToFile(ctx context.Context, filename string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	if err := p.unfillDefaults(); err != nil {
 		return err
 	}
 	// Replace absolute paths with relative paths to make it possible to move
 	// the root directory locally.
-	if err := p.relativizePaths(jirix.Root); err != nil {
+	if err := p.relativizePaths(checkout.Root); err != nil {
 		return err
 	}
 	data, err := xml.Marshal(p)
@@ -311,7 +311,7 @@ func (p *Project) update(other *Project) {
 // WriteProjectFlags write flag files into project directory using in "flag"
 // attribute from projects.
 func WriteProjectFlags(ctx context.Context, projects Projects) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	// The flag attribute has a format of $FILE_NAME|$FLAG_SUCCESSFUL|$FLAG_FAILED
 	// When a package is successfully downloaded, jiri will write $FLAG_SUCCESSFUL
 	// to $FILE_NAME. If the package is not downloaded due to access reasons,
@@ -349,7 +349,7 @@ func WriteProjectFlags(ctx context.Context, projects Projects) error {
 
 	var writeErrorBuf bytes.Buffer
 	for k, v := range flagMap {
-		flagPath := filepath.Join(jirix.Root, k)
+		flagPath := filepath.Join(checkout.Root, k)
 		if err := SafeWriteFile(ctx, flagPath, []byte(v)); err != nil {
 			writeErrorBuf.WriteString(fmt.Sprintf("write project flag %q to file %q failed: %v\n", v, k, err))
 		}
@@ -671,16 +671,16 @@ func overrideImport(remote Import, projectOverrides map[string]Project, importOv
 }
 
 func cacheDirPathFromRemote(ctx context.Context, remote string) (string, error) {
-	jirix := jiri.FromContext(ctx)
-	if jirix.Cache != "" {
+	checkout := jiri.CheckoutFromContext(ctx)
+	if checkout.Cache != "" {
 		url, err := url.Parse(remote)
 		if err != nil {
 			return "", err
 		}
 		dirname := url.Host + strings.Replace(strings.Replace(url.Path, "-", "--", -1), "/", "-", -1)
-		referenceDir := filepath.Join(jirix.Cache, dirname)
-		if jirix.PartialCloneFilter(remote) != "" {
-			referenceDir = filepath.Join(jirix.Cache, "partial", dirname)
+		referenceDir := filepath.Join(checkout.Cache, dirname)
+		if checkout.PartialCloneFilter(remote) != "" {
+			referenceDir = filepath.Join(checkout.Cache, "partial", dirname)
 		}
 		return referenceDir, nil
 	}
@@ -853,7 +853,7 @@ func (sm ScanMode) String() string {
 // if hooks are not passed, jiri will read JiriManifestFile and get hooks from there,
 // so always pass hooks incase updating from a snapshot
 func CreateSnapshot(ctx context.Context, file string, hooks Hooks, pkgs Packages, cipdEnsure bool, localManifestProjects []string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	jiri.TimerPush(ctx, "create snapshot")
 	defer jiri.TimerPop(ctx)
 
@@ -861,7 +861,7 @@ func CreateSnapshot(ctx context.Context, file string, hooks Hooks, pkgs Packages
 	// pinned to each snapshot
 	manifest := Manifest{
 		Version:    ManifestVersion,
-		Attributes: jirix.FetchingAttrs,
+		Attributes: checkout.FetchingAttrs,
 	}
 
 	// Add all local projects to manifest.
@@ -875,7 +875,7 @@ func CreateSnapshot(ctx context.Context, file string, hooks Hooks, pkgs Packages
 	}
 
 	if hooks == nil || pkgs == nil {
-		_, tmpHooks, tmpPkgs, err := LoadManifestFile(ctx, jirix.JiriManifestFile(), localProjects, localManifestProjects)
+		_, tmpHooks, tmpPkgs, err := LoadManifestFile(ctx, checkout.JiriManifestFile(), localProjects, localManifestProjects)
 		if err != nil {
 			return err
 		}
@@ -922,8 +922,11 @@ func CreateSnapshot(ctx context.Context, file string, hooks Hooks, pkgs Packages
 // CheckoutSnapshot updates project state to the state specified in the given
 // snapshot file.  Note that the snapshot file must not contain remote imports.
 func CheckoutSnapshot(ctx context.Context, snapshot string, gc, runHooks, fetchPkgs bool, runHookTimeout, fetchTimeout uint, pkgsToSkip []string) error {
-	jirix := jiri.FromContext(ctx)
-	jirix.UsingSnapshot = true
+	// Use a copy rather than mutating the caller's Checkout, so that the
+	// snapshot mode doesn't leak into unrelated work that shares it.
+	snapshotCheckout := *jiri.CheckoutFromContext(ctx)
+	snapshotCheckout.UsingSnapshot = true
+	ctx = jiri.WithCheckout(ctx, &snapshotCheckout)
 	// Find all local projects.
 	scanMode := FastScan
 	if gc {
@@ -951,13 +954,13 @@ func CheckoutSnapshot(ctx context.Context, snapshot string, gc, runHooks, fetchP
 // LoadSnapshotFile loads the specified snapshot manifest.  If the snapshot
 // manifest contains a remote import, an error will be returned.
 func LoadSnapshotFile(ctx context.Context, snapshot string) (Projects, Hooks, Packages, error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	// Snapshot files already have pinned Project revisions and Package instance IDs.
 	// They will cause conflicts with current lockfiles. Disable the lockfile for now.
-	enableLockfile := jirix.LockfileEnabled
-	jirix.LockfileEnabled = false
+	enableLockfile := checkout.LockfileEnabled
+	checkout.LockfileEnabled = false
 	defer func() {
-		jirix.LockfileEnabled = enableLockfile
+		checkout.LockfileEnabled = enableLockfile
 	}()
 	if _, err := os.Stat(snapshot); err != nil {
 		if !os.IsNotExist(err) {
@@ -1022,11 +1025,11 @@ func CurrentProject(ctx context.Context) (*Project, error) {
 // setProjectRevisions sets the current project revision for
 // each project as found on the filesystem
 func setProjectRevisions(ctx context.Context, projects Projects) (Projects, error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	jiri.TimerPush(ctx, "set revisions")
 	defer jiri.TimerPop(ctx)
 
-	limit := make(chan struct{}, jirix.Jobs)
+	limit := make(chan struct{}, checkout.Jobs)
 	var g errgroup.Group
 	// Create a new map to store results and avoid concurrent map iteration/write
 	results := Projects{}
@@ -1067,8 +1070,8 @@ func rewriteHTTPSToSSO(remote string) string {
 }
 
 func rewriteRemote(ctx context.Context, remote string) string {
-	jirix := jiri.FromContext(ctx)
-	if !jirix.RewriteSsoToHttps {
+	checkout := jiri.CheckoutFromContext(ctx)
+	if !checkout.RewriteSsoToHttps {
 		return remote
 	}
 	if strings.HasPrefix(remote, "sso://") {
@@ -1097,11 +1100,11 @@ func rewriteAndNormalizeRemote(remote string) string {
 // full scan of the filesystem will take place, and all found projects will be
 // returned.
 func LocalProjects(ctx context.Context, scanMode ScanMode) (Projects, error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	jiri.TimerPush(ctx, "local projects")
 	defer jiri.TimerPop(ctx)
 
-	latestSnapshot := jirix.UpdateHistoryLatestLink()
+	latestSnapshot := checkout.UpdateHistoryLatestLink()
 	latestSnapshotExists, err := isFile(latestSnapshot)
 	if err != nil {
 		return nil, err
@@ -1145,13 +1148,13 @@ func LocalProjects(ctx context.Context, scanMode ScanMode) (Projects, error) {
 }
 
 func loadLocalProjectsSlow(ctx context.Context) (Projects, error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	// Slow path: Either full scan was requested, or projects exist in manifest
 	// that were not found locally.  Do a recursive scan of all projects under
 	// the root.
 	projects := Projects{}
 	jiri.TimerPush(ctx, "scan fs")
-	err := findLocalProjects(ctx, jirix.Root, projects)
+	err := findLocalProjects(ctx, checkout.Root, projects)
 	jiri.TimerPop(ctx)
 	if err != nil {
 		return nil, err
@@ -1604,8 +1607,8 @@ func UpdateUniverse(ctx context.Context, params UpdateUniverseParams) (e error) 
 
 // WriteUpdateHistoryLog creates a log file of the current update process.
 func WriteUpdateHistoryLog(ctx context.Context) error {
-	jirix := jiri.FromContext(ctx)
-	logFile := filepath.Join(jirix.UpdateHistoryLogDir(), time.Now().Format((time.RFC3339)))
+	checkout := jiri.CheckoutFromContext(ctx)
+	logFile := filepath.Join(checkout.UpdateHistoryLogDir(), time.Now().Format((time.RFC3339)))
 	if err := os.MkdirAll(filepath.Dir(logFile), 0755); err != nil {
 		return fmtError(err)
 	}
@@ -1613,7 +1616,7 @@ func WriteUpdateHistoryLog(ctx context.Context) error {
 		return err
 	}
 
-	latestLink, secondLatestLink := jirix.UpdateHistoryLogLatestLink(), jirix.UpdateHistoryLogSecondLatestLink()
+	latestLink, secondLatestLink := checkout.UpdateHistoryLogLatestLink(), checkout.UpdateHistoryLogSecondLatestLink()
 
 	// If the "latest" symlink exists, point the "second-latest" symlink to its value.
 	latestLinkExists, err := isFile(latestLink)
@@ -1648,13 +1651,13 @@ func WriteUpdateHistoryLog(ctx context.Context) error {
 // WriteUpdateHistorySnapshot creates a snapshot of the current state of all
 // projects and writes it to the update history directory.
 func WriteUpdateHistorySnapshot(ctx context.Context, hooks Hooks, pkgs Packages, localManifestProjects []string) error {
-	jirix := jiri.FromContext(ctx)
-	snapshotFile := filepath.Join(jirix.UpdateHistoryDir(), time.Now().Format(time.RFC3339))
+	checkout := jiri.CheckoutFromContext(ctx)
+	snapshotFile := filepath.Join(checkout.UpdateHistoryDir(), time.Now().Format(time.RFC3339))
 	if err := CreateSnapshot(ctx, snapshotFile, hooks, pkgs, false, localManifestProjects); err != nil {
 		return err
 	}
 
-	latestLink, secondLatestLink := jirix.UpdateHistoryLatestLink(), jirix.UpdateHistorySecondLatestLink()
+	latestLink, secondLatestLink := checkout.UpdateHistoryLatestLink(), checkout.UpdateHistorySecondLatestLink()
 
 	latestLinkExists, err := isFile(latestLink)
 	if err != nil {
@@ -1696,12 +1699,12 @@ func WriteUpdateHistorySnapshot(ctx context.Context, hooks Hooks, pkgs Packages,
 // all the local changes. If "cleanupBranches" is true, it will also delete all
 // the non-main branches.
 func CleanupProjects(ctx context.Context, localProjects Projects, cleanupBranches bool) (e error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	remoteProjects, _, _, err := LoadManifest(ctx)
 	if err != nil {
 		return err
 	}
-	cleanLimit := make(chan struct{}, jirix.Jobs)
+	cleanLimit := make(chan struct{}, checkout.Jobs)
 	errs := make(chan error, len(localProjects))
 	var wg sync.WaitGroup
 	for _, local := range localProjects {
@@ -1831,11 +1834,11 @@ func ProjectAtPath(ctx context.Context, path string) (Project, error) {
 // findLocalProjects scans the filesystem for all projects.  Note that project
 // directories can be nested recursively.
 func findLocalProjects(ctx context.Context, path string, projects Projects) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	jiri.TimerPush(ctx, "find local projects")
 	defer jiri.TimerPop(ctx)
 
-	logCh := make(chan string, jirix.Jobs)
+	logCh := make(chan string, checkout.Jobs)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -1844,7 +1847,7 @@ func findLocalProjects(ctx context.Context, path string, projects Projects) erro
 			log.Warningf(ctx, "%s", str)
 		}
 	}()
-	errs := make(chan error, jirix.Jobs)
+	errs := make(chan error, checkout.Jobs)
 	var multiErr error
 	go func() {
 		defer wg.Done()
@@ -1853,7 +1856,7 @@ func findLocalProjects(ctx context.Context, path string, projects Projects) erro
 		}
 	}()
 	var pwg sync.WaitGroup
-	workq := make(chan string, jirix.Jobs)
+	workq := make(chan string, checkout.Jobs)
 	projectsMutex := &sync.Mutex{}
 	processPath := func(path string) {
 		defer pwg.Done()
@@ -1900,8 +1903,8 @@ func findLocalProjects(ctx context.Context, path string, projects Projects) erro
 				shouldProcess := false
 				if fileInfo.IsDir() && !strings.HasPrefix(fileInfo.Name(), ".") {
 					shouldProcess = true
-					if path == jirix.Root {
-						for _, p := range jirix.ExcludeDirs {
+					if path == checkout.Root {
+						for _, p := range checkout.ExcludeDirs {
 							if fileInfo.Name() == p {
 								log.Debugf(ctx, "Skipped directory %s in %s for local project search", fileInfo.Name(), path)
 								shouldProcess = false
@@ -1919,7 +1922,7 @@ func findLocalProjects(ctx context.Context, path string, projects Projects) erro
 	}
 	pwg.Add(1)
 	workq <- path
-	for i := uint(0); i < jirix.Jobs; i++ {
+	for i := uint(0); i < checkout.Jobs; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -2039,8 +2042,8 @@ func tryRebase(ctx context.Context, project Project, branch string) (bool, error
 // syncProjectMaster checks out latest detached head if project is on one
 // else it rebases current branch onto its tracking branch
 func syncProjectMaster(ctx context.Context, project Project, state ProjectState, rebaseTracked, rebaseUntracked, rebaseAll, snapshot bool) error {
-	jirix := jiri.FromContext(ctx)
-	cwd := jirix.Cwd
+	checkout := jiri.CheckoutFromContext(ctx)
+	cwd := checkout.Cwd
 	relativePath, err := filepath.Rel(cwd, project.Path)
 	if err != nil {
 		// Just use the full path if an error occurred.
@@ -2239,7 +2242,7 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 // projects at HEAD so we can detect when a local project is already
 // up-to-date.
 func setRemoteHeadRevisions(ctx context.Context, remoteProjects Projects, localProjects Projects) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	jiri.TimerPush(ctx, "Set Remote Revisions")
 	defer jiri.TimerPop(ctx)
 
@@ -2248,7 +2251,7 @@ func setRemoteHeadRevisions(ctx context.Context, remoteProjects Projects, localP
 	errs := make(chan error, len(remoteProjects))
 	var wg sync.WaitGroup
 
-	for i := uint(0); i < jirix.Jobs; i++ {
+	for i := uint(0); i < checkout.Jobs; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -2293,7 +2296,7 @@ func setRemoteHeadRevisions(ctx context.Context, remoteProjects Projects, localP
 }
 
 func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision string, depth int) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	refspec := "+refs/heads/*:refs/heads/*"
 	if depth > 0 {
 		// Shallow cache, fetch only manifest tracked remote branch
@@ -2304,7 +2307,7 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 		scm := gitutil.New(ctx, gitutil.RootDirOpt(dir))
 		// Test if git cache is intact
 		var objectsDir string
-		if jirix.PartialCloneFilter(remote) != "" {
+		if checkout.PartialCloneFilter(remote) != "" {
 			// Partial clones do not use --bare so objects is in .git/
 			gitDir, err := scm.AbsoluteGitDir()
 			if err != nil {
@@ -2342,7 +2345,7 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 			log.Warningf(ctx, "set fetch.pruneTags failed under git cache directory %q due to error: %v", dir, err)
 			return errCacheCorruption
 		}
-		if filter := jirix.PartialCloneFilter(remote); filter != "" {
+		if filter := checkout.PartialCloneFilter(remote); filter != "" {
 			if err := scm.AddOrReplacePartialRemote("origin", remote, filter); err != nil {
 				return err
 			}
@@ -2388,14 +2391,14 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 					return err
 				}
 			}
-			if jirix.PartialCloneFilter(remote) != "" {
+			if checkout.PartialCloneFilter(remote) != "" {
 				if err := scm.Checkout(revision, gitutil.DetachOpt(true), gitutil.ForceOpt(true)); err != nil {
 					return err
 				}
 			}
 			return nil
 		}, fmt.Sprintf("Fetching for %s:%s", dir, refspec),
-			retry.AttemptsOpt(jirix.Attempts)); err != nil {
+			retry.AttemptsOpt(checkout.Attempts)); err != nil {
 			return err
 		}
 		return nil
@@ -2412,7 +2415,7 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 		defer t.Done()
 
 		opts := []gitutil.CloneOpt{gitutil.DepthOpt(depth)}
-		if filter := jirix.PartialCloneFilter(remote); filter != "" {
+		if filter := checkout.PartialCloneFilter(remote); filter != "" {
 			opts = append(opts, gitutil.NoCheckoutOpt(true), gitutil.PartialFilterOpt(filter))
 		} else {
 			opts = append(opts, gitutil.BareOpt(true))
@@ -2422,7 +2425,7 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 		}
 
 		git := gitutil.New(ctx, gitutil.RootDirOpt(dir))
-		if jirix.PartialCloneFilter(remote) != "" {
+		if checkout.PartialCloneFilter(remote) != "" {
 			if err := git.Checkout(revision, gitutil.DetachOpt(true), gitutil.ForceOpt(true)); err != nil {
 				return err
 			}
@@ -2457,17 +2460,17 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 
 // updateCache creates the cache or updates it if already present.
 func updateCache(ctx context.Context, remoteProjects Projects) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	jiri.TimerPush(ctx, "update cache")
 	defer jiri.TimerPop(ctx)
-	if jirix.Cache == "" {
+	if checkout.Cache == "" {
 		return nil
 	}
 
 	errs := make(chan error, len(remoteProjects))
 	var wg sync.WaitGroup
 	processingPath := make(map[string]*sync.Mutex)
-	fetchLimit := make(chan struct{}, jirix.Jobs)
+	fetchLimit := make(chan struct{}, checkout.Jobs)
 	for _, project := range remoteProjects {
 		if cacheDirPath, err := project.CacheDirPath(ctx); err == nil {
 			if processingPath[cacheDirPath] == nil {
@@ -2501,10 +2504,10 @@ func updateCache(ctx context.Context, remoteProjects Projects) error {
 }
 
 func fetchLocalProjects(ctx context.Context, localProjects, remoteProjects Projects) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	jiri.TimerPush(ctx, "fetch local projects")
 	defer jiri.TimerPop(ctx)
-	fetchLimit := make(chan struct{}, jirix.Jobs)
+	fetchLimit := make(chan struct{}, checkout.Jobs)
 	errs := make(chan error, len(localProjects))
 	var wg sync.WaitGroup
 	for key, project := range localProjects {
@@ -2598,7 +2601,7 @@ func FilterOptionalProjectsPackages(ctx context.Context, attrs string, projects 
 }
 
 func updateProjects(ctx context.Context, localProjects, remoteProjects Projects, hooks Hooks, pkgs Packages, snapshot bool, params UpdateUniverseParams) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	jiri.TimerPush(ctx, "update projects")
 	defer jiri.TimerPop(ctx)
 
@@ -2614,7 +2617,7 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 	}()
 
 	// filter optional projects
-	if err := FilterOptionalProjectsPackages(ctx, jirix.FetchingAttrs, remoteProjects, pkgs); err != nil {
+	if err := FilterOptionalProjectsPackages(ctx, checkout.FetchingAttrs, remoteProjects, pkgs); err != nil {
 		return err
 	}
 	FilterPackagesByName(ctx, pkgs, params.PackagesToSkip)
@@ -2679,7 +2682,7 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 				}
 				return nil
 			}
-			if !jirix.IsWorktree() {
+			if !checkout.IsWorktree() {
 				if err := project.setDefaultConfigs(ctx); err != nil {
 					return err
 				}
@@ -2687,7 +2690,7 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 			if err := project.writeJiriRevisionFiles(ctx); err != nil {
 				return err
 			}
-			if !jirix.IsWorktree() {
+			if !checkout.IsWorktree() {
 				if err := project.setupDefaultPushTarget(ctx); err != nil {
 					return err
 				}
@@ -2718,7 +2721,7 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 		} else if len(projectStatuses) != 0 {
 			msg := "Projects with local changes and/or not on JIRI_HEAD:"
 			for _, p := range projectStatuses {
-				relativePath, err := filepath.Rel(jirix.Cwd, p.Project.Path)
+				relativePath, err := filepath.Rel(checkout.Cwd, p.Project.Path)
 				if err != nil {
 					// Just use the full path if an error occurred.
 					relativePath = p.Project.Path
@@ -2766,7 +2769,7 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 		}
 	}
 
-	if !jirix.KeepGitHooks {
+	if !checkout.KeepGitHooks {
 		return applyGitHooks(ctx, ops)
 	}
 	log.Warningf(ctx, "Git hooks are not updated. If you would like to update git hooks for all projects, please run 'jiri init -keep-git-hooks=false'.")
@@ -2823,7 +2826,7 @@ type ProjectStatus struct {
 }
 
 func getProjectStatus(ctx context.Context, ps Projects) ([]ProjectStatus, error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	jiri.TimerPush(ctx, "jiri status")
 	defer jiri.TimerPop(ctx)
 	workQueue := make(chan Project, len(ps))
@@ -2834,7 +2837,7 @@ func getProjectStatus(ctx context.Context, ps Projects) ([]ProjectStatus, error)
 		workQueue <- project
 	}
 	close(workQueue)
-	for i := uint(0); i < jirix.Jobs; i++ {
+	for i := uint(0); i < checkout.Jobs; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -2903,16 +2906,16 @@ func writeMetadata(ctx context.Context, project Project, dir string) (e error) {
 }
 
 func writeAttributesJSON(ctx context.Context) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	attrs := make([]string, 0)
-	for k := range newAttributes(jirix.FetchingAttrs) {
+	for k := range newAttributes(checkout.FetchingAttrs) {
 		attrs = append(attrs, k)
 	}
 	jsonData, err := json.MarshalIndent(&attrs, "", "    ")
 	if err != nil {
 		return err
 	}
-	jsonFile := filepath.Join(jirix.RootMetaDir(), jiri.AttrsJSON)
+	jsonFile := filepath.Join(checkout.RootMetaDir(), jiri.AttrsJSON)
 	if err := SafeWriteFile(ctx, jsonFile, jsonData); err != nil {
 		return err
 	}
@@ -2931,13 +2934,13 @@ type ProjectTreeRoot struct {
 }
 
 func GenerateSubmoduleTree(ctx context.Context, projects Projects) ([]Project, *ProjectTreeRoot, error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	projEntries := make([]Project, len(projects))
 
 	// relativize the paths and copy projects from map to slice for sorting.
 	i := 0
 	for _, v := range projects {
-		relPath, err := makePathRel(jirix.Root, v.Path)
+		relPath, err := makePathRel(checkout.Root, v.Path)
 		if err != nil {
 			return nil, nil, err
 		}

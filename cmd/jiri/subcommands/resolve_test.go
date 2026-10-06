@@ -22,8 +22,8 @@ func TestResolveProjects(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	localProjects, err := project.LocalProjects(fakeroot.Context(), project.FastScan)
-	projects, _, _, err := project.LoadManifestFile(fakeroot.Context(), fakeroot.X.JiriManifestFile(), localProjects, nil)
-	lockPath := filepath.Join(fakeroot.X.Root, "jiri.lock")
+	projects, _, _, err := project.LoadManifestFile(fakeroot.Context(), fakeroot.Checkout.JiriManifestFile(), localProjects, nil)
+	lockPath := filepath.Join(fakeroot.Checkout.Root, "jiri.lock")
 	cmd := resolveCmd{
 		lockFilePath:      lockPath,
 		enablePackageLock: true,
@@ -104,10 +104,10 @@ func TestResolvePackages(t *testing.T) {
 			LocalPath:   "buildtools/{{.OS}}-x64",
 		},
 	}
-	if err := os.WriteFile(fakeroot.X.JiriManifestFile(), pkgData, 0644); err != nil {
+	if err := os.WriteFile(fakeroot.Checkout.JiriManifestFile(), pkgData, 0644); err != nil {
 		t.Fatalf("failed to write package information into .jiri_manifest due to error: %v", err)
 	}
-	lockPath := filepath.Join(fakeroot.X.Root, "jiri.lock")
+	lockPath := filepath.Join(fakeroot.Checkout.Root, "jiri.lock")
 	cmd := resolveCmd{
 		lockFilePath:         lockPath,
 		enablePackageLock:    true,
@@ -206,10 +206,10 @@ func TestResolvePackagesPartial(t *testing.T) {
 			InstanceID:  "yAdok-mh5vfwq1vCAHprmejM9iE7R1t9Wn6RxrWmAAEC",
 		},
 	}
-	if err := os.WriteFile(fakeroot.X.JiriManifestFile(), pkgData, 0644); err != nil {
+	if err := os.WriteFile(fakeroot.Checkout.JiriManifestFile(), pkgData, 0644); err != nil {
 		t.Fatalf("failed to write package information into .jiri_manifest due to error: %v", err)
 	}
-	lockPath := filepath.Join(fakeroot.X.Root, "jiri.lock")
+	lockPath := filepath.Join(fakeroot.Checkout.Root, "jiri.lock")
 	if err := os.WriteFile(lockPath, lockData, 0644); err != nil {
 		t.Fatalf("failed to write lockfile information into jiri.lock due to error: %v", err)
 	}

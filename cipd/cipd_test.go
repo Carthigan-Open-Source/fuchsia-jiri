@@ -75,7 +75,7 @@ func newContext(t *testing.T) context.Context {
 	if err := os.Mkdir(filepath.Join(root, jiri.RootMetaDir), 0o700); err != nil {
 		t.Fatalf("TempDir() failed: %v", err)
 	}
-	jirix := &jiri.X{
+	checkout := &jiri.Checkout{
 		Root:            root,
 		Cwd:             root,
 		Jobs:            jiri.DefaultJobs,
@@ -87,7 +87,7 @@ func newContext(t *testing.T) context.Context {
 	t.Cleanup(func() { jiri.RunCleanup(ctx) })
 	ctx = log.WithLogger(ctx, logger)
 	ctx = color.WithColor(ctx, c)
-	ctx = jiri.WithX(ctx, jirix)
+	ctx = jiri.WithCheckout(ctx, checkout)
 
 	downloadCIPDOnce.Do(func() {
 		binaryPath := filepath.Join(t.TempDir(), "cipd")
@@ -103,10 +103,10 @@ func newContext(t *testing.T) context.Context {
 		cipdBinaryContents = b
 	})
 
-	if err := os.MkdirAll(filepath.Dir(jirix.CIPDPath()), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(checkout.CIPDPath()), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeFile(jirix.CIPDPath(), cipdBinaryContents); err != nil {
+	if err := writeFile(checkout.CIPDPath(), cipdBinaryContents); err != nil {
 		t.Fatal(err)
 	}
 	return ctx
@@ -202,7 +202,7 @@ func TestSelfUpdate(t *testing.T) {
 func TestBootstrap(t *testing.T) {
 	t.Parallel()
 	ctx := newContext(t)
-	fakex := jiri.FromContext(ctx)
+	fakex := jiri.CheckoutFromContext(ctx)
 	if err := Bootstrap(ctx); err != nil {
 		t.Fatal(err)
 	}

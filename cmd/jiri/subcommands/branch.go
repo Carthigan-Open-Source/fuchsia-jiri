@@ -82,7 +82,7 @@ func (c *branchCmd) run(ctx context.Context, args []string) error {
 }
 
 func (c *branchCmd) displayProjects(ctx context.Context, branch string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	localProjects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return err
@@ -94,7 +94,7 @@ func (c *branchCmd) displayProjects(ctx context.Context, branch string) error {
 	}
 
 	jiri.TimerPop(ctx)
-	cDir := jirix.Cwd
+	cDir := checkout.Cwd
 	var keys project.ProjectKeys
 	for key := range states {
 		keys = append(keys, key)
@@ -145,13 +145,13 @@ var (
 )
 
 func (c *branchCmd) deleteMergedBranches(ctx context.Context, branchToDelete string, deleteMergedCls bool) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	localProjects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return err
 	}
 
-	cDir := jirix.Cwd
+	cDir := checkout.Cwd
 
 	jiri.TimerPush(ctx, "Get states")
 	states, err := project.GetProjectStates(ctx, localProjects, false)
@@ -160,7 +160,7 @@ func (c *branchCmd) deleteMergedBranches(ctx context.Context, branchToDelete str
 	}
 	jiri.TimerPop(ctx)
 
-	remoteProjects, _, _, err := project.LoadManifestFile(ctx, jirix.JiriManifestFile(), localProjects, nil)
+	remoteProjects, _, _, err := project.LoadManifestFile(ctx, checkout.JiriManifestFile(), localProjects, nil)
 	if err != nil {
 		return err
 	}
@@ -221,7 +221,7 @@ func (c *branchCmd) deleteMergedBranches(ctx context.Context, branchToDelete str
 	close(workQueue)
 
 	var wg sync.WaitGroup
-	for i := uint(0); i < jirix.Jobs; i++ {
+	for i := uint(0); i < checkout.Jobs; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -453,12 +453,12 @@ func (c *branchCmd) deleteProjectMergedBranches(ctx context.Context, local proje
 }
 
 func (c *branchCmd) deleteBranches(ctx context.Context, branchToDelete string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	localProjects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return err
 	}
-	cDir := jirix.Cwd
+	cDir := checkout.Cwd
 	states, err := project.GetProjectStates(ctx, localProjects, false)
 	if err != nil {
 		return err

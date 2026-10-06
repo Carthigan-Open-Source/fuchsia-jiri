@@ -18,14 +18,15 @@ import (
 
 // FakeJiriRoot sets up a fake root under a tmp directory.
 type FakeJiriRoot struct {
-	X             *jiri.X
+	Checkout      *jiri.Checkout
 	Projects      map[string]string
 	ProjectHashes map[string][]string
 	remote        string
 
 	// baseCtx carries everything except the checkout itself, which Context
-	// attaches from X on each call. Test fixtures are short-lived, so keeping
-	// a context here is simpler than threading one through every method.
+	// attaches from Checkout on each call. Test fixtures are short-lived, so
+	// keeping a context here is simpler than threading one through every
+	// method.
 	baseCtx context.Context
 }
 
@@ -45,7 +46,7 @@ func NewFakeJiriRoot(t *testing.T) *FakeJiriRoot {
 	// lockfiles are disabled in tests by defaults
 	ctx := xtest.NewContext(t)
 	fake := &FakeJiriRoot{
-		X:             jiri.FromContext(ctx),
+		Checkout:      jiri.CheckoutFromContext(ctx),
 		Projects:      map[string]string{},
 		ProjectHashes: make(map[string][]string),
 		baseCtx:       ctx,
@@ -95,12 +96,12 @@ func NewFakeJiriRoot(t *testing.T) *FakeJiriRoot {
 	return fake
 }
 
-// Context returns a context carrying fake.X. It reads fake.X on each call
-// so that tests which swap in a different X still get a matching ctx. The
-// ctx derives from t.Context(), so it's already canceled by the time
-// t.Cleanup functions run.
+// Context returns a context carrying fake.Checkout. It reads fake.Checkout on
+// each call so that tests which swap in a different Checkout still get a
+// matching ctx. The ctx derives from t.Context(), so it's already canceled by
+// the time t.Cleanup functions run.
 func (fake FakeJiriRoot) Context() context.Context {
-	return jiri.WithX(fake.baseCtx, fake.X)
+	return jiri.WithCheckout(fake.baseCtx, fake.Checkout)
 }
 
 // AddProject adds the given project to a remote manifest.
@@ -215,12 +216,12 @@ func (fake FakeJiriRoot) UpdateUniverse(gc bool) error {
 
 // ReadJiriManifest reads the .jiri_manifest manifest.
 func (fake FakeJiriRoot) ReadJiriManifest() (*project.Manifest, error) {
-	return project.ManifestFromFile(fake.Context(), fake.X.JiriManifestFile())
+	return project.ManifestFromFile(fake.Context(), fake.Checkout.JiriManifestFile())
 }
 
 // WriteJiriManifest writes the given manifest to the .jiri_manifest file.
 func (fake FakeJiriRoot) WriteJiriManifest(manifest *project.Manifest) error {
-	return manifest.ToFile(fake.Context(), fake.X.JiriManifestFile())
+	return manifest.ToFile(fake.Context(), fake.Checkout.JiriManifestFile())
 }
 
 // WriteRemoteManifest writes the given manifest to the remote

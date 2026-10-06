@@ -102,7 +102,7 @@ func TestSnapshot(t *testing.T) {
 
 	// Remove the local project repositories.
 	for i := range remoteProjects {
-		localProject := filepath.Join(fake.X.Root, localProjectName(i))
+		localProject := filepath.Join(fake.Checkout.Root, localProjectName(i))
 		if err := os.RemoveAll(localProject); err != nil {
 			t.Fatalf("%v", err)
 		}
@@ -113,7 +113,7 @@ func TestSnapshot(t *testing.T) {
 		t.Fatalf("%s", err)
 	}
 	for i := range remoteProjects {
-		localProject := filepath.Join(fake.X.Root, localProjectName(i))
+		localProject := filepath.Join(fake.Checkout.Root, localProjectName(i))
 		checkReadme(t, localProject, "revision 1")
 	}
 }

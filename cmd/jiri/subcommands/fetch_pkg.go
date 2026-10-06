@@ -72,7 +72,7 @@ func (c *fetchPkgCmd) run(_ context.Context, args []string) error {
 	// NOTE(b/567114481): This command runs on the hot path of every `fx`
 	// subcommand and build action that declares prebuilt dependencies.
 	// Keep the early-return path when on-demand packages are disabled cheap
-	// and silent on stdout (avoiding jiri.NewX / analytics initialization,
+	// and silent on stdout (avoiding jiri.NewContext / analytics initialization,
 	// manifest loading, or lockfile parsing).
 	return nil
 }

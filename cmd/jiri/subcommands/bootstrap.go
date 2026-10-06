@@ -38,7 +38,7 @@ func (c *bootstrapCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) s
 }
 
 func (c *bootstrapCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	if len(args) == 0 {
 		// Currently it only supports cipd. We may add more packages from buildtools in the future.
 		fmt.Printf("Supported package(s):\n\tcipd\n")
@@ -50,7 +50,7 @@ func (c *bootstrapCmd) run(ctx context.Context, args []string) error {
 			if err := cipd.Bootstrap(ctx); err != nil {
 				return err
 			}
-			fmt.Printf("cipd bootstrapped to path:%q\n", jirix.CIPDPath())
+			fmt.Printf("cipd bootstrapped to path:%q\n", checkout.CIPDPath())
 
 		default:
 			return fmt.Errorf("unsupported package %q", v)

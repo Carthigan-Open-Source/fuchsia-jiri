@@ -114,7 +114,7 @@ func (c *diffCmd) run(ctx context.Context, args []string) error {
 }
 
 func (c *diffCmd) getDiff(ctx context.Context, snapshot1, snapshot2 string) (*Diff, error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	diff := &Diff{
 		NewProjects:     make([]DiffProject, 0),
 		DeletedProjects: make([]DiffProject, 0),
@@ -137,7 +137,7 @@ func (c *diffCmd) getDiff(ctx context.Context, snapshot1, snapshot2 string) (*Di
 	// Get deleted projects
 	for key, p1 := range projects1 {
 		if _, ok := projects2[key]; !ok {
-			rp, err := filepath.Rel(jirix.Root, p1.Path)
+			rp, err := filepath.Rel(checkout.Root, p1.Path)
 			if err != nil {
 				// should not happen
 				panic(err)
@@ -156,7 +156,7 @@ func (c *diffCmd) getDiff(ctx context.Context, snapshot1, snapshot2 string) (*Di
 	updatedProjectKeys := make(chan project.ProjectKey, len(projects2))
 	for key, p2 := range projects2 {
 		if p1, ok := projects1[key]; !ok {
-			rp, err := filepath.Rel(jirix.Root, p2.Path)
+			rp, err := filepath.Rel(checkout.Root, p2.Path)
 			if err != nil {
 				// should not happen
 				panic(err)
@@ -181,7 +181,7 @@ func (c *diffCmd) getDiff(ctx context.Context, snapshot1, snapshot2 string) (*Di
 	processUpdatedProject := func(key project.ProjectKey) DiffProject {
 		p1 := projects1[key]
 		p2 := projects2[key]
-		rp, err := filepath.Rel(jirix.Root, p2.Path)
+		rp, err := filepath.Rel(checkout.Root, p2.Path)
 		if err != nil {
 			// should not happen
 			panic(err)
@@ -194,7 +194,7 @@ func (c *diffCmd) getDiff(ctx context.Context, snapshot1, snapshot2 string) (*Di
 			Revision:     p2.Revision,
 		}
 		if p1.Path != p2.Path {
-			rp, err := filepath.Rel(jirix.Root, p1.Path)
+			rp, err := filepath.Rel(checkout.Root, p1.Path)
 			if err != nil {
 				// should not happen
 				panic(err)
@@ -259,7 +259,7 @@ func (c *diffCmd) getDiff(ctx context.Context, snapshot1, snapshot2 string) (*Di
 
 	diffs := make(chan DiffProject, len(updatedProjectKeys))
 	var wg sync.WaitGroup
-	for i := uint(0); i < jirix.Jobs; i++ {
+	for i := uint(0); i < checkout.Jobs; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

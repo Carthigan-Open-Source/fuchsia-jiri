@@ -180,9 +180,9 @@ func TestInitPackageCache(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewContext failed: %s", err)
 			}
-			x := jiri.FromContext(ctx)
-			if x.PackageCacheEnabled != tc.wantEnabled {
-				t.Errorf("PackageCacheEnabled on jiri.X = %v, want %v", x.PackageCacheEnabled, tc.wantEnabled)
+			checkout := jiri.CheckoutFromContext(ctx)
+			if checkout.PackageCacheEnabled != tc.wantEnabled {
+				t.Errorf("PackageCacheEnabled on jiri.Checkout = %v, want %v", checkout.PackageCacheEnabled, tc.wantEnabled)
 			}
 		})
 	}

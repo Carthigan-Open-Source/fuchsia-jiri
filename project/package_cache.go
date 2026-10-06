@@ -73,7 +73,7 @@ func (c *PackageCache) Lock() (unlock func(), err error) {
 // which validates, repairs, downloads, and natively prunes unreferenced instances
 // under `instances/<instance_id>`. The caller must hold cache.Lock() before calling Sync.
 func (c *PackageCache) Sync(ctx context.Context, ensureFile *CIPDEnsureFile, timeout uint) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	if err := os.MkdirAll(c.root, 0755); err != nil {
 		return err
 	}
@@ -94,7 +94,7 @@ func (c *PackageCache) Sync(ctx context.Context, ensureFile *CIPDEnsureFile, tim
 	}
 
 	masterEnsurePath := filepath.Join(c.root, "instance_master.ensure")
-	if err := ensureFile.Write(masterEnsurePath, jirix.CipdParanoidMode); err != nil {
+	if err := ensureFile.Write(masterEnsurePath, checkout.CipdParanoidMode); err != nil {
 		return err
 	}
 	defer os.Remove(masterEnsurePath)

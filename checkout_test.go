@@ -103,9 +103,9 @@ func TestConfig(t *testing.T) {
 
 			flags := TopLevelFlags{Root: tmpDir, Jobs: DefaultJobs, Color: "never"}
 			ctx, err := NewContext(cmdline.AddEnvToContext(t.Context(), env), flags)
-			var x *X
+			var checkout *Checkout
 			if err == nil {
-				x = FromContext(ctx)
+				checkout = CheckoutFromContext(ctx)
 			}
 			if tc.expectErr {
 				if err == nil {
@@ -115,8 +115,8 @@ func TestConfig(t *testing.T) {
 				if err != nil {
 					t.Fatalf("NewContext failed: %s", err)
 				}
-				if x.PackageCacheEnabled != tc.wantEnabled {
-					t.Errorf("PackageCacheEnabled: got %t, want %t", x.PackageCacheEnabled, tc.wantEnabled)
+				if checkout.PackageCacheEnabled != tc.wantEnabled {
+					t.Errorf("PackageCacheEnabled: got %t, want %t", checkout.PackageCacheEnabled, tc.wantEnabled)
 				}
 			}
 		})
@@ -135,7 +135,7 @@ func TestConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewContext failed: %s", err)
 		}
-		if !FromContext(ctx).PackageCacheEnabled {
+		if !CheckoutFromContext(ctx).PackageCacheEnabled {
 			t.Errorf("PackageCacheEnabled for missing config: got false, want true")
 		}
 	})
@@ -170,12 +170,12 @@ func TestPackageCacheDir(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			x := &X{
+			checkout := &Checkout{
 				Root:                tmpDir,
 				PackageCacheEnabled: tc.enabled,
 				WorktreeParentRoot:  tc.parentRoot,
 			}
-			got := x.PackageCacheDir()
+			got := checkout.PackageCacheDir()
 			if got != tc.wantDir {
 				t.Errorf("PackageCacheDir() = %q, want %q", got, tc.wantDir)
 			}
@@ -258,9 +258,9 @@ func TestConfigPartialFilter(t *testing.T) {
 
 			flags := TopLevelFlags{Root: tmpDir, Jobs: DefaultJobs, Color: "never"}
 			ctx, err := NewContext(cmdline.AddEnvToContext(t.Context(), env), flags)
-			var x *X
+			var checkout *Checkout
 			if err == nil {
-				x = FromContext(ctx)
+				checkout = CheckoutFromContext(ctx)
 			}
 			if tc.expectErr {
 				if err == nil {
@@ -271,10 +271,10 @@ func TestConfigPartialFilter(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewContext failed: %s", err)
 			}
-			if x.PartialFilter != tc.wantPartialFilter {
-				t.Errorf("PartialFilter: got %q, want %q", x.PartialFilter, tc.wantPartialFilter)
+			if checkout.PartialFilter != tc.wantPartialFilter {
+				t.Errorf("PartialFilter: got %q, want %q", checkout.PartialFilter, tc.wantPartialFilter)
 			}
-			if got := x.PartialCloneFilter("https://example.com/repo"); got != tc.wantCloneFilter {
+			if got := checkout.PartialCloneFilter("https://example.com/repo"); got != tc.wantCloneFilter {
 				t.Errorf("PartialCloneFilter: got %q, want %q", got, tc.wantCloneFilter)
 			}
 		})
@@ -293,13 +293,13 @@ func TestNewContextWithoutRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewContextWithoutRoot failed: %s", err)
 	}
-	x := FromContext(ctx)
+	checkout := CheckoutFromContext(ctx)
 	log.FromContext(ctx)
 	color.FromContext(ctx)
-	if x.Root != "" {
-		t.Errorf("expected empty Root, got %q", x.Root)
+	if checkout.Root != "" {
+		t.Errorf("expected empty Root, got %q", checkout.Root)
 	}
-	if x.Cwd == "" {
+	if checkout.Cwd == "" {
 		t.Errorf("expected non-empty Cwd")
 	}
 }

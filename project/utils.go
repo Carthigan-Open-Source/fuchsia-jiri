@@ -102,22 +102,22 @@ func fmtRevision(r string) string {
 
 // clone is a wrapper that reattempts a git clone operation on failure.
 func clone(ctx context.Context, repo, path string, opts ...gitutil.CloneOpt) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	msg := fmt.Sprintf("Cloning %s", repo)
 	t := log.FromContext(ctx).TrackTime("%s", msg)
 	defer t.Done()
 	return retry.Function(ctx, func() error {
 		return gitutil.New(ctx).Clone(repo, path, opts...)
-	}, msg, retry.AttemptsOpt(jirix.Attempts))
+	}, msg, retry.AttemptsOpt(checkout.Attempts))
 }
 
 // fetch is a wrapper that reattempts a git fetch operation on failure.
 func fetch(ctx context.Context, path, remote string, opts ...gitutil.FetchOpt) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	msg := fmt.Sprintf("Fetching for %s", path)
 	t := log.FromContext(ctx).TrackTime("%s", msg)
 	defer t.Done()
 	return retry.Function(ctx, func() error {
 		return gitutil.New(ctx, gitutil.RootDirOpt(path)).Fetch(remote, opts...)
-	}, msg, retry.AttemptsOpt(jirix.Attempts))
+	}, msg, retry.AttemptsOpt(checkout.Attempts))
 }

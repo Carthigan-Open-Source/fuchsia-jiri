@@ -64,7 +64,7 @@ func TestSourceManifest(t *testing.T) {
 	}
 
 	// test when current revision is not in any branch
-	writeReadme(t, fake.Context(), filepath.Join(fake.X.Root, localProjectName(3)), "file")
+	writeReadme(t, fake.Context(), filepath.Join(fake.Checkout.Root, localProjectName(3)), "file")
 
 	// Get local revision
 	paths := []string{"manifest"}
@@ -73,7 +73,7 @@ func TestSourceManifest(t *testing.T) {
 	}
 	revMap := make(map[string]string)
 	for _, path := range paths {
-		scm := gitutil.New(fake.Context(), gitutil.RootDirOpt(filepath.Join(fake.X.Root, path)))
+		scm := gitutil.New(fake.Context(), gitutil.RootDirOpt(filepath.Join(fake.Checkout.Root, path)))
 		if rev, err := scm.CurrentRevision(); err != nil {
 			t.Fatal(err)
 		} else {

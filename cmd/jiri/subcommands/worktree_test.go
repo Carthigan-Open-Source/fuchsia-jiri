@@ -66,8 +66,8 @@ func TestWorktreeAdd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConfigFromFile failed: %v", err)
 	}
-	if cfg.WorktreeParentRoot != fake.X.Root {
-		t.Errorf("Expected WorktreeParentRoot %q, got %q", fake.X.Root, cfg.WorktreeParentRoot)
+	if cfg.WorktreeParentRoot != fake.Checkout.Root {
+		t.Errorf("Expected WorktreeParentRoot %q, got %q", fake.Checkout.Root, cfg.WorktreeParentRoot)
 	}
 
 	// Verify project worktree was created.
@@ -348,7 +348,7 @@ func TestWorktreeAddWarning(t *testing.T) {
 
 	// 2. Enable package cache, check if warning is NOT printed.
 	fake2 := jiritest.NewFakeJiriRoot(t)
-	fake2.X.PackageCacheEnabled = true
+	fake2.Checkout.PackageCacheEnabled = true
 
 	localProjects2 := createProjects(t, fake2, numProjects)
 	if err := fake2.UpdateUniverse(false); err != nil {

@@ -51,7 +51,7 @@ func (c *fetchPkgsCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) s
 }
 
 func (c *fetchPkgsCmd) run(ctx context.Context, args []string) (err error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	localProjects := project.Projects{}
 	if !c.skipLocalProjects {
 		localProjects, err = project.LocalProjects(ctx, project.FastScan)
@@ -62,7 +62,7 @@ func (c *fetchPkgsCmd) run(ctx context.Context, args []string) (err error) {
 	if c.attempts < 1 {
 		return jiri.UsageErrorf(ctx, "Number of attempts should be >= 1")
 	}
-	jirix.Attempts = c.attempts
+	checkout.Attempts = c.attempts
 
 	// Get pkgs.
 	var pkgs project.Packages
@@ -73,8 +73,8 @@ func (c *fetchPkgsCmd) run(ctx context.Context, args []string) (err error) {
 		}
 
 	}
-	_, _, pkgs, err = project.LoadManifestFile(ctx, jirix.JiriManifestFile(), localProjects, c.localManifestProjects)
-	if err := project.FilterOptionalProjectsPackages(ctx, jirix.FetchingAttrs, nil, pkgs); err != nil {
+	_, _, pkgs, err = project.LoadManifestFile(ctx, checkout.JiriManifestFile(), localProjects, c.localManifestProjects)
+	if err := project.FilterOptionalProjectsPackages(ctx, checkout.FetchingAttrs, nil, pkgs); err != nil {
 		return err
 	}
 

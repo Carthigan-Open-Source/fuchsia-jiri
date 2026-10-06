@@ -63,10 +63,10 @@ type ssoCookieJar struct {
 // cookie paths in jiri, instead, we ask user to supply path to master sso
 // cookie path using "jiri init --sso-cookie-path" command.
 func BootstrapGerritSSO(ctx context.Context) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	bootstrapOnce.Do(func() {
-		ssoCookiePath = jirix.SsoCookiePath
-		ssoCookieCachePath = path.Join(jirix.RootMetaDir(), "jiricookies.txt")
+		ssoCookiePath = checkout.SsoCookiePath
+		ssoCookieCachePath = path.Join(checkout.RootMetaDir(), "jiricookies.txt")
 	})
 }
 
@@ -122,7 +122,7 @@ func FetchFile(ctx context.Context, gerritHost, path string) ([]byte, error) {
 		Timeout: 2 * time.Minute,
 	}
 	downloadPath := gerritHost + path
-	// Retry the fetch a hardcoded number of times. jirix.Attempts is intended
+	// Retry the fetch a hardcoded number of times. checkout.Attempts is intended
 	// to only apply to Git operations, and Git operation retries may be
 	// disabled even when HTTP file fetches should still be retried.
 	const maxAttempts = 3

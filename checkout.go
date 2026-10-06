@@ -126,11 +126,13 @@ func GitGetConfig(key string) (string, error) {
 	return config, nil
 }
 
-// X holds the execution environment for the jiri tool and related tools.  This
-// includes the jiri filesystem root directory.
+// Checkout describes the jiri checkout that a command operates on: its root
+// directory, its configuration, and options that affect how projects in it are
+// synced.
 //
-// Code receives an X through a context.Context; see WithX and FromContext.
-type X struct {
+// Code receives a Checkout through a context.Context; see WithCheckout and
+// CheckoutFromContext.
+type Checkout struct {
 	Root                    string
 	Cwd                     string
 	config                  *Config
@@ -151,7 +153,6 @@ type X struct {
 	PrebuiltJSON            string
 	FetchingAttrs           string
 	UsingSnapshot           bool
-	UsingImportOverride     bool
 	OverrideOptional        bool
 	IgnoreLockConflicts     bool
 	Attempts                uint
@@ -161,14 +162,14 @@ type X struct {
 	WorktreeCurrentUpdateID string
 }
 
-func (jirix *X) PartialCloneFilter(remote string) string {
-	if jirix.PartialFilter != "" {
-		for _, r := range jirix.PartialSkip {
+func (c *Checkout) PartialCloneFilter(remote string) string {
+	if c.PartialFilter != "" {
+		for _, r := range c.PartialSkip {
 			if remote == r {
 				return ""
 			}
 		}
-		return jirix.PartialFilter
+		return c.PartialFilter
 	}
 	return ""
 }
@@ -211,8 +212,8 @@ func init() {
 	}
 }
 
-func newX(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*X, error) {
-	env := cmdline.EnvFromContext(ctx)
+func newCheckout(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*Checkout, error) {
+	env := cmdlineEnv(ctx)
 	if flags.Jobs == 0 {
 		return nil, fmt.Errorf("No of concurrent jobs should be more than zero")
 	}
@@ -231,7 +232,7 @@ func newX(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*X, erro
 		return nil, err
 	}
 
-	x := &X{
+	c := &Checkout{
 		Cwd:                 cwd,
 		Root:                root,
 		Jobs:                flags.Jobs,
@@ -241,86 +242,86 @@ func newX(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*X, erro
 	}
 
 	if root != "" {
-		configPath := filepath.Join(x.RootMetaDir(), ConfigFile)
+		configPath := filepath.Join(c.RootMetaDir(), ConfigFile)
 		if _, err := os.Stat(configPath); err == nil {
-			x.config, err = ConfigFromFile(configPath)
+			c.config, err = ConfigFromFile(configPath)
 			if err != nil {
 				return nil, err
 			}
 		} else if os.IsNotExist(err) {
-			x.config = &Config{}
+			c.config = &Config{}
 		} else {
 			return nil, err
 		}
-		if x.config != nil {
-			x.KeepGitHooks = x.config.KeepGitHooks
-			x.RewriteSsoToHttps = x.config.RewriteSsoToHttps
-			x.SsoCookiePath = x.config.SsoCookiePath
+		if c.config != nil {
+			c.KeepGitHooks = c.config.KeepGitHooks
+			c.RewriteSsoToHttps = c.config.RewriteSsoToHttps
+			c.SsoCookiePath = c.config.SsoCookiePath
 
-			if x.config.LockfileEnabled == "" {
-				x.LockfileEnabled = true
+			if c.config.LockfileEnabled == "" {
+				c.LockfileEnabled = true
 			} else {
-				if val, err := strconv.ParseBool(x.config.LockfileEnabled); err != nil {
+				if val, err := strconv.ParseBool(c.config.LockfileEnabled); err != nil {
 					return nil, fmt.Errorf("'config>lockfile>enable' flag should be true or false")
 				} else {
-					x.LockfileEnabled = val
+					c.LockfileEnabled = val
 				}
 			}
-			if x.config.CipdParanoidMode == "" {
-				x.CipdParanoidMode = true
+			if c.config.CipdParanoidMode == "" {
+				c.CipdParanoidMode = true
 			} else {
-				if val, err := strconv.ParseBool(x.config.CipdParanoidMode); err != nil {
+				if val, err := strconv.ParseBool(c.config.CipdParanoidMode); err != nil {
 					return nil, fmt.Errorf("'config>cipd_paranoid_mode' flag should be true or false")
 				} else {
-					x.CipdParanoidMode = val
+					c.CipdParanoidMode = val
 				}
 			}
-			x.CipdMaxThreads = x.config.CipdMaxThreads
-			x.LockfileName = x.config.LockfileName
-			x.PrebuiltJSON = x.config.PrebuiltJSON
-			x.FetchingAttrs = x.config.FetchingAttrs
-			if x.LockfileName == "" {
-				x.LockfileName = "jiri.lock"
+			c.CipdMaxThreads = c.config.CipdMaxThreads
+			c.LockfileName = c.config.LockfileName
+			c.PrebuiltJSON = c.config.PrebuiltJSON
+			c.FetchingAttrs = c.config.FetchingAttrs
+			if c.LockfileName == "" {
+				c.LockfileName = "jiri.lock"
 			}
-			if x.PrebuiltJSON == "" {
-				x.PrebuiltJSON = "prebuilt.json"
+			if c.PrebuiltJSON == "" {
+				c.PrebuiltJSON = "prebuilt.json"
 			}
-			x.Shared = x.config.Shared
-			if x.config.Partial {
-				if x.config.PartialFilter == "" || x.config.PartialFilter == "blob:none" {
-					x.PartialFilter = "blob:none"
+			c.Shared = c.config.Shared
+			if c.config.Partial {
+				if c.config.PartialFilter == "" || c.config.PartialFilter == "blob:none" {
+					c.PartialFilter = "blob:none"
 				} else {
 					return nil, fmt.Errorf("'config>partial' flag has been deprecated, use 'config>partialFilter' instead")
 				}
 			} else {
-				x.PartialFilter = x.config.PartialFilter
+				c.PartialFilter = c.config.PartialFilter
 			}
-			x.PartialSkip = x.config.PartialSkip
-			x.OffloadPackfiles = x.config.OffloadPackfiles
-			x.Dissociate = x.config.Dissociate
-			x.ExcludeDirs = x.config.ExcludeDirs
-			if len(x.ExcludeDirs) == 0 && x.ExcludeDirs == nil {
-				x.ExcludeDirs = append(x.ExcludeDirs, "out")
-				x.ExcludeDirs = append(x.ExcludeDirs, "prebuilt")
+			c.PartialSkip = c.config.PartialSkip
+			c.OffloadPackfiles = c.config.OffloadPackfiles
+			c.Dissociate = c.config.Dissociate
+			c.ExcludeDirs = c.config.ExcludeDirs
+			if len(c.ExcludeDirs) == 0 && c.ExcludeDirs == nil {
+				c.ExcludeDirs = append(c.ExcludeDirs, "out")
+				c.ExcludeDirs = append(c.ExcludeDirs, "prebuilt")
 			}
-			x.WorktreeParentRoot = x.config.WorktreeParentRoot
-			x.WorktreeCurrentUpdateID = x.config.WorktreeCurrentUpdateID
-			if x.config.PackageCacheEnabled != nil {
-				x.PackageCacheEnabled = *x.config.PackageCacheEnabled
+			c.WorktreeParentRoot = c.config.WorktreeParentRoot
+			c.WorktreeCurrentUpdateID = c.config.WorktreeCurrentUpdateID
+			if c.config.PackageCacheEnabled != nil {
+				c.PackageCacheEnabled = *c.config.PackageCacheEnabled
 			}
 		}
-		x.Cache, err = findCache(x.config)
+		c.Cache, err = findCache(c.config)
 		if err != nil {
 			return nil, err
 		}
-		setupAnalytics(ctx, x, env)
+		setupAnalytics(ctx, c, env)
 	}
 	AddCleanup(ctx, func() {
 		// When an error interrupts program execution, there may be lingering progress messages.
 		// During cleanup, call the DisableProgress function to clear them in case they are present.
 		log.FromContext(ctx).DisableProgress()
 	})
-	return x, nil
+	return c, nil
 }
 
 func cleanPath(path string) (string, error) {
@@ -385,28 +386,28 @@ func FindRoot(flags TopLevelFlags, timer *timing.Timer) (string, error) {
 }
 
 // RootMetaDir returns the path to the root metadata directory.
-func (x *X) RootMetaDir() string {
-	return filepath.Join(x.Root, RootMetaDir)
+func (c *Checkout) RootMetaDir() string {
+	return filepath.Join(c.Root, RootMetaDir)
 }
 
 // CIPDPath returns the path to directory containing cipd.
-func (x *X) CIPDPath() string {
-	return filepath.Join(x.RootMetaDir(), "bin", "cipd")
+func (c *Checkout) CIPDPath() string {
+	return filepath.Join(c.RootMetaDir(), "bin", "cipd")
 }
 
 // JiriManifestFile returns the path to the .jiri_manifest file.
-func (x *X) JiriManifestFile() string {
-	return filepath.Join(x.Root, JiriManifestFile)
+func (c *Checkout) JiriManifestFile() string {
+	return filepath.Join(c.Root, JiriManifestFile)
 }
 
 // BinDir returns the path to the bin directory.
-func (x *X) BinDir() string {
-	return filepath.Join(x.RootMetaDir(), "bin")
+func (c *Checkout) BinDir() string {
+	return filepath.Join(c.RootMetaDir(), "bin")
 }
 
 // ScriptsDir returns the path to the scripts directory.
-func (x *X) ScriptsDir() string {
-	return filepath.Join(x.RootMetaDir(), "scripts")
+func (c *Checkout) ScriptsDir() string {
+	return filepath.Join(c.RootMetaDir(), "scripts")
 }
 
 // SwapDir returns the path to the swap directory. This is used
@@ -415,62 +416,62 @@ func (x *X) ScriptsDir() string {
 //
 // We use a directory in `.jiri_root` to prevent the complexities of an
 // arbitrary $TMPDIR which can cross mountpoints/filesystems.
-func (x *X) SwapDir() string {
-	return filepath.Join(x.RootMetaDir(), "swap")
+func (c *Checkout) SwapDir() string {
+	return filepath.Join(c.RootMetaDir(), "swap")
 }
 
 // UpdateHistoryDir returns the path to the update history directory.
-func (x *X) UpdateHistoryDir() string {
-	return filepath.Join(x.RootMetaDir(), "update_history")
+func (c *Checkout) UpdateHistoryDir() string {
+	return filepath.Join(c.RootMetaDir(), "update_history")
 }
 
 // UpdateHistoryLatestLink returns the path to a hard link that points to the
 // latest update in the update history directory.
-func (x *X) UpdateHistoryLatestLink() string {
-	return filepath.Join(x.UpdateHistoryDir(), "latest")
+func (c *Checkout) UpdateHistoryLatestLink() string {
+	return filepath.Join(c.UpdateHistoryDir(), "latest")
 }
 
 // UpdateHistorySecondLatestLink returns the path to a hard link that points to
 // the second latest update in the update history directory.
-func (x *X) UpdateHistorySecondLatestLink() string {
-	return filepath.Join(x.UpdateHistoryDir(), "second-latest")
+func (c *Checkout) UpdateHistorySecondLatestLink() string {
+	return filepath.Join(c.UpdateHistoryDir(), "second-latest")
 }
 
 // UpdateHistoryLogDir returns the path to the update history directory.
-func (x *X) UpdateHistoryLogDir() string {
-	return filepath.Join(x.RootMetaDir(), "update_history_log")
+func (c *Checkout) UpdateHistoryLogDir() string {
+	return filepath.Join(c.RootMetaDir(), "update_history_log")
 }
 
 // UpdateHistoryLogLatestLink returns the path to a symlink that points to the
 // latest update in the update history directory.
-func (x *X) UpdateHistoryLogLatestLink() string {
-	return filepath.Join(x.UpdateHistoryLogDir(), "latest")
+func (c *Checkout) UpdateHistoryLogLatestLink() string {
+	return filepath.Join(c.UpdateHistoryLogDir(), "latest")
 }
 
 // UpdateHistoryLogSecondLatestLink returns the path to a symlink that points to
 // the second latest update in the update history directory.
-func (x *X) UpdateHistoryLogSecondLatestLink() string {
-	return filepath.Join(x.UpdateHistoryLogDir(), "second-latest")
+func (c *Checkout) UpdateHistoryLogSecondLatestLink() string {
+	return filepath.Join(c.UpdateHistoryLogDir(), "second-latest")
 }
 
-func setupAnalytics(ctx context.Context, x *X, env *cmdline.Env) {
+func setupAnalytics(ctx context.Context, c *Checkout, env *cmdline.Env) {
 	enabledAnalytics := false
 	var userID string
 	analyticsCommandMsg := fmt.Sprintf("To check what data we collect run: %s\n"+
 		"To opt-in run: %s\n"+
 		"To opt-out run: %s",
 		color.FromContext(ctx).Yellow("jiri init -show-analytics-data"),
-		color.FromContext(ctx).Yellow("jiri init -analytics-opt=true %q", x.Root),
-		color.FromContext(ctx).Yellow("jiri init -analytics-opt=false %q", x.Root))
-	if x.config == nil || x.config.AnalyticsOptIn == "" {
+		color.FromContext(ctx).Yellow("jiri init -analytics-opt=true %q", c.Root),
+		color.FromContext(ctx).Yellow("jiri init -analytics-opt=false %q", c.Root))
+	if c.config == nil || c.config.AnalyticsOptIn == "" {
 		log.Warningf(ctx, "Please opt in or out of analytics collection. You will receive this warning until an option is selected.\n%s\n\n", analyticsCommandMsg)
-	} else if x.config.AnalyticsOptIn == "yes" {
-		if x.config.AnalyticsUserId == "" || x.config.AnalyticsVersion == "" {
+	} else if c.config.AnalyticsOptIn == "yes" {
+		if c.config.AnalyticsUserId == "" || c.config.AnalyticsVersion == "" {
 			log.Warningf(ctx, "Please opt in or out of analytics collection. You will receive this warning until an option is selected.\n%s\n\n", analyticsCommandMsg)
-		} else if x.config.AnalyticsVersion != analytics_util.Version {
+		} else if c.config.AnalyticsVersion != analytics_util.Version {
 			log.Warningf(ctx, "You have opted in for old version of data collection. Please opt in/out again\n%s\n\n", analyticsCommandMsg)
 		} else {
-			userID = x.config.AnalyticsUserId
+			userID = c.config.AnalyticsUserId
 			enabledAnalytics = true
 		}
 	}
@@ -488,14 +489,14 @@ func setupAnalytics(ctx context.Context, x *X, env *cmdline.Env) {
 }
 
 // PackageCacheDir returns the path to the unified package cache directory.
-func (x *X) PackageCacheDir() string {
-	if x.config != nil && x.config.PackageCachePath != "" {
-		return x.config.PackageCachePath
+func (c *Checkout) PackageCacheDir() string {
+	if c.config != nil && c.config.PackageCachePath != "" {
+		return c.config.PackageCachePath
 	}
-	if x.IsWorktree() {
-		return filepath.Join(x.WorktreeParentRoot, RootMetaDir, "packages")
+	if c.IsWorktree() {
+		return filepath.Join(c.WorktreeParentRoot, RootMetaDir, "packages")
 	}
-	return filepath.Join(x.Root, RootMetaDir, "packages")
+	return filepath.Join(c.Root, RootMetaDir, "packages")
 }
 
 func GetParentUpdateID(parentRoot string) (string, error) {
@@ -514,18 +515,18 @@ func GetParentUpdateID(parentRoot string) (string, error) {
 // WorktreeSynced returns true if this worktree is synced with its parent.
 // It returns false if it is not a worktree, if the parent's update history cannot
 // be read, or if the parent has been updated since the last sync.
-func (x *X) WorktreeSynced() bool {
-	if !x.IsWorktree() {
+func (c *Checkout) WorktreeSynced() bool {
+	if !c.IsWorktree() {
 		return false
 	}
-	currentParentID, err := GetParentUpdateID(x.WorktreeParentRoot)
+	currentParentID, err := GetParentUpdateID(c.WorktreeParentRoot)
 	if err != nil || currentParentID == "" {
 		return false
 	}
-	return x.WorktreeCurrentUpdateID == currentParentID
+	return c.WorktreeCurrentUpdateID == currentParentID
 }
 
 // IsWorktree returns true if the environment is a Git worktree.
-func (x *X) IsWorktree() bool {
-	return x.WorktreeParentRoot != ""
+func (c *Checkout) IsWorktree() bool {
+	return c.WorktreeParentRoot != ""
 }

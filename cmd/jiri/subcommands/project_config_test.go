@@ -62,7 +62,7 @@ func TestConfig(t *testing.T) {
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Fatal(err)
 	}
-	fake.X.Cwd = localProjects[1].Path
+	fake.Checkout.Cwd = localProjects[1].Path
 
 	testConfig(t, fake, localProjects, projectConfigCmd{
 		ignore: "true",

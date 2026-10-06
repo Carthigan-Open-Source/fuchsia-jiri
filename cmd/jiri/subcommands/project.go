@@ -132,7 +132,7 @@ type projectInfoOutput struct {
 
 // runProjectInfo provides structured info on local projects.
 func (c *projectCmd) runProjectInfo(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	var tmpl *template.Template
 	var err error
 	if c.template != "" {
@@ -172,20 +172,20 @@ func (c *projectCmd) runProjectInfo(ctx context.Context, args []string) error {
 			}
 		}
 		projects, _, _, err = project.LoadUpdatedManifest(ctx, projects, c.localManifestProjects)
-		if err := project.FilterOptionalProjectsPackages(ctx, jirix.FetchingAttrs, projects, nil); err != nil {
+		if err := project.FilterOptionalProjectsPackages(ctx, checkout.FetchingAttrs, projects, nil); err != nil {
 			return err
 		}
 	}
 
 	if c.useRemoteProjects {
-		projects, _, _, err = project.LoadManifestFile(ctx, jirix.JiriManifestFile(), projects, nil)
+		projects, _, _, err = project.LoadManifestFile(ctx, checkout.JiriManifestFile(), projects, nil)
 		if err != nil {
 			return err
 		}
 		// filter optional projects
 		// we only need to filter in the remote projects path, otherwise it is only using
 		// projects that already exist on disk.
-		if err := project.FilterOptionalProjectsPackages(ctx, jirix.FetchingAttrs, projects, nil); err != nil {
+		if err := project.FilterOptionalProjectsPackages(ctx, checkout.FetchingAttrs, projects, nil); err != nil {
 			return err
 		}
 	}
@@ -197,8 +197,8 @@ func (c *projectCmd) runProjectInfo(ctx context.Context, args []string) error {
 		// Due to fuchsia.git is checked out at root.
 		// set currentProject to nil if current working
 		// dir is JIRI_ROOT to allow list all projects.
-		cwd := jirix.Cwd
-		if cwd == jirix.Root {
+		cwd := checkout.Cwd
+		if cwd == checkout.Root {
 			currentProject = nil
 		}
 		if currentProject == nil {
@@ -250,7 +250,7 @@ func (c *projectCmd) runProjectInfo(ctx context.Context, args []string) error {
 	info := make([]projectInfoOutput, len(keys))
 	for i, key := range keys {
 		state := states[key]
-		rp, err := filepath.Rel(jirix.Root, state.Project.Path)
+		rp, err := filepath.Rel(checkout.Root, state.Project.Path)
 		if err != nil {
 			// should not happen
 			panic(err)

@@ -90,12 +90,12 @@ func (d WorkspaceDestination) IsUpToDate(wsRoot string, cache *PackageCache) boo
 // each package instance. Overwriting files in manifest order preserves CIPD package overlay
 // semantics. Finally, an atomic JSON verification stamp (.jiri_cache_hash) is recorded.
 func (d WorkspaceDestination) Link(ctx context.Context, wsRoot string, cache *PackageCache) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	destDir := d.AbsDir(wsRoot)
 	stamp := d.Stamp(wsRoot)
 
 	// Leave standalone installations untouched if cache is disabled for this checkout
-	if !jirix.PackageCacheEnabled && !jirix.IsWorktree() {
+	if !checkout.PackageCacheEnabled && !checkout.IsWorktree() {
 		stamp.Remove()
 		return nil
 	}

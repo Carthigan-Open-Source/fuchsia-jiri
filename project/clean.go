@@ -17,11 +17,11 @@ import (
 // It discards uncommitted changes and untracked files, and detaches HEAD if on a branch,
 // while preserving git-ignored files (such as build caches in out/ and Jiri metadata in .jiri_root/).
 func Clean(ctx context.Context, root string) error {
-	jirix, err := getWorkspaceContext(ctx, root)
+	checkout, err := getWorkspaceContext(ctx, root)
 	if err != nil {
 		return err
 	}
-	ctx = jiri.WithX(ctx, jirix)
+	ctx = jiri.WithCheckout(ctx, checkout)
 
 	projects, err := LocalProjects(ctx, FullScan)
 	if err != nil {
@@ -34,7 +34,7 @@ func Clean(ctx context.Context, root string) error {
 	}
 
 	return runProjectsParallel(ctx, projs, func(proj Project) error {
-		relPath, err := filepath.Rel(jirix.Root, proj.Path)
+		relPath, err := filepath.Rel(checkout.Root, proj.Path)
 		if err != nil {
 			return err
 		}
@@ -76,7 +76,7 @@ func Clean(ctx context.Context, root string) error {
 			excludes := []string{
 				jiri.RootMetaDir,
 			}
-			excludes = append(excludes, jirix.ExcludeDirs...)
+			excludes = append(excludes, checkout.ExcludeDirs...)
 			if err := git.Clean(excludes, gitutil.ForceOpt(true), gitutil.DirsOpt(true)); err != nil {
 				return fmt.Errorf("git clean failed for root project: %v", err)
 			}

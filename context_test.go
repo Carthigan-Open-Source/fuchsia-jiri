@@ -17,25 +17,25 @@ import (
 )
 
 func TestFromContext(t *testing.T) {
-	x := &X{Root: "/root"}
-	ctx := WithX(t.Context(), x)
-	if got := FromContext(ctx); got != x {
-		t.Errorf("FromContext() = %p, want %p", got, x)
+	checkout := &Checkout{Root: "/root"}
+	ctx := WithCheckout(t.Context(), checkout)
+	if got := CheckoutFromContext(ctx); got != checkout {
+		t.Errorf("CheckoutFromContext() = %p, want %p", got, checkout)
 	}
 
-	other := &X{Root: "/other"}
-	if got := FromContext(WithX(ctx, other)); got != other {
-		t.Errorf("FromContext() after re-attaching = %p, want %p", got, other)
+	other := &Checkout{Root: "/other"}
+	if got := CheckoutFromContext(WithCheckout(ctx, other)); got != other {
+		t.Errorf("CheckoutFromContext() after re-attaching = %p, want %p", got, other)
 	}
 }
 
-func TestFromContextPanicsWithoutX(t *testing.T) {
+func TestFromContextPanicsWithoutCheckout(t *testing.T) {
 	defer func() {
 		if recover() == nil {
-			t.Errorf("FromContext() didn't panic for a context with no X")
+			t.Errorf("CheckoutFromContext() didn't panic for a context with no Checkout")
 		}
 	}()
-	FromContext(t.Context())
+	CheckoutFromContext(t.Context())
 }
 
 func TestWithStdoutAndStderr(t *testing.T) {
@@ -98,7 +98,7 @@ func TestNewContextPrependsBinDirToPath(t *testing.T) {
 		t.Setenv("PATH", origPath)
 		vars := map[string]string{"PATH": origPath}
 		ctx := newCtx(t, vars)
-		binDir := FromContext(ctx).BinDir()
+		binDir := CheckoutFromContext(ctx).BinDir()
 		want := binDir + string(os.PathListSeparator) + origPath
 		if got := EnvVars(ctx)["PATH"]; got != want {
 			t.Errorf("EnvVars(ctx)[PATH] = %q, want %q", got, want)

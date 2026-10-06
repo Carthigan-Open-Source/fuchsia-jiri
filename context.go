@@ -15,24 +15,25 @@ import (
 	"go.fuchsia.dev/jiri/log"
 )
 
-type xContextKey struct{}
+type checkoutContextKey struct{}
 
-// WithX returns a copy of ctx that carries x, retrievable with FromContext.
-func WithX(ctx context.Context, x *X) context.Context {
-	return context.WithValue(ctx, xContextKey{}, x)
+// WithCheckout returns a copy of ctx that carries c, retrievable with
+// CheckoutFromContext.
+func WithCheckout(ctx context.Context, c *Checkout) context.Context {
+	return context.WithValue(ctx, checkoutContextKey{}, c)
 }
 
-// FromContext returns the X attached to ctx by WithX.
+// CheckoutFromContext returns the Checkout attached to ctx by WithCheckout.
 //
-// It panics if ctx has no X, since every jiri code path that takes a ctx is
-// expected to run within a jiri command invocation, and silently falling back
-// to a zero-value X would hide bugs.
-func FromContext(ctx context.Context) *X {
-	x, ok := ctx.Value(xContextKey{}).(*X)
-	if !ok || x == nil {
-		panic("jiri.FromContext: context has no *jiri.X attached; use jiri.WithX")
+// It panics if ctx has no Checkout, since every jiri code path that takes a
+// ctx is expected to run within a jiri command invocation, and silently
+// falling back to a zero-value Checkout would hide bugs.
+func CheckoutFromContext(ctx context.Context) *Checkout {
+	c, ok := ctx.Value(checkoutContextKey{}).(*Checkout)
+	if !ok || c == nil {
+		panic("jiri.CheckoutFromContext: context has no *jiri.Checkout attached; use jiri.WithCheckout")
 	}
-	return x
+	return c
 }
 
 // NewContext returns a copy of ctx that carries the checkout enclosing the
@@ -77,11 +78,11 @@ func newContext(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (co
 	ctx = color.WithColor(ctx, c)
 	ctx = log.WithLogger(ctx, logger)
 	ctx = WithRunState(ctx)
-	x, err := newX(ctx, flags, requiresRoot)
+	checkout, err := newCheckout(ctx, flags, requiresRoot)
 	if err != nil {
 		return nil, err
 	}
-	if x.Root != "" && env.Vars[PreservePathEnv] == "" {
+	if checkout.Root != "" && env.Vars[PreservePathEnv] == "" {
 		// Prepend .jiri_root/bin to the PATH, so execing a binary will invoke
 		// the one in that directory, if it exists. This is crucial for jiri
 		// subcommands, where we want to invoke the binary that jiri installed,
@@ -89,7 +90,7 @@ func newContext(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (co
 		//
 		// Both the os env and the ctx's env need updating, so that execing a
 		// binary through os/exec behaves the same with or without EnvVars.
-		newPath := envvar.PrependUniqueToken(env.Vars["PATH"], string(os.PathListSeparator), x.BinDir())
+		newPath := envvar.PrependUniqueToken(env.Vars["PATH"], string(os.PathListSeparator), checkout.BinDir())
 		if err := os.Setenv("PATH", newPath); err != nil {
 			return nil, err
 		}
@@ -98,7 +99,7 @@ func newContext(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (co
 		newEnv.Vars["PATH"] = newPath
 		ctx = cmdline.AddEnvToContext(ctx, &newEnv)
 	}
-	return WithX(ctx, x), nil
+	return WithCheckout(ctx, checkout), nil
 }
 
 // The functions below read from the cmdline.Env that cmdline attaches to

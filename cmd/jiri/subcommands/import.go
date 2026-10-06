@@ -75,7 +75,7 @@ func (c *importCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subc
 }
 
 func (c *importCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	if c.delete && c.overwrite {
 		return jiri.UsageErrorf(ctx, "cannot use -delete and -overwrite together")
 	}
@@ -97,12 +97,12 @@ func (c *importCmd) run(ctx context.Context, args []string) error {
 
 	// Initialize manifest.
 	var manifest *project.Manifest
-	manifestExists, err := isFile(jirix.JiriManifestFile())
+	manifestExists, err := isFile(checkout.JiriManifestFile())
 	if err != nil {
 		return err
 	}
 	if !c.overwrite && manifestExists {
-		m, err := project.ManifestFromFile(ctx, jirix.JiriManifestFile())
+		m, err := project.ManifestFromFile(ctx, checkout.JiriManifestFile())
 		if err != nil {
 			return err
 		}
@@ -190,7 +190,7 @@ func (c *importCmd) run(ctx context.Context, args []string) error {
 	// Write output to stdout or file.
 	outFile := c.out
 	if outFile == "" {
-		outFile = jirix.JiriManifestFile()
+		outFile = checkout.JiriManifestFile()
 	}
 	if outFile == "-" {
 		bytes, err := manifest.ToBytes()

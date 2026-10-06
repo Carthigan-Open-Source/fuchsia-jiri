@@ -38,7 +38,7 @@ func setupUniverse(t *testing.T) ([]project.Project, *jiritest.FakeJiriRoot) {
 		}
 		p := project.Project{
 			Name:   name,
-			Path:   filepath.Join(fake.X.Root, path),
+			Path:   filepath.Join(fake.Checkout.Root, path),
 			Remote: fake.Projects[name],
 		}
 		localProjects = append(localProjects, p)
@@ -129,7 +129,7 @@ func TestUpload(t *testing.T) {
 	commitFiles(t, git, files)
 
 	gerritPath := fake.Projects[localProjects[1].Name]
-	fake.X.Cwd = git.RootDir()
+	fake.Checkout.Cwd = git.RootDir()
 	cmd := defaultUploadFlags()
 	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
@@ -169,7 +169,7 @@ func TestUploadRef(t *testing.T) {
 	commitFiles(t, git, files)
 
 	gerritPath := fake.Projects[localProjects[1].Name]
-	fake.X.Cwd = git.RootDir()
+	fake.Checkout.Cwd = git.RootDir()
 	cmd := defaultUploadFlags()
 	if err := cmd.run(fake.Context(), []string{"HEAD~1"}); err != nil {
 		t.Fatal(err)
@@ -185,7 +185,7 @@ func TestUploadFromDetachedHead(t *testing.T) {
 
 	fake, localProjects := setupUploadTest(t)
 
-	fake.X.Cwd = localProjects[1].Path
+	fake.Checkout.Cwd = localProjects[1].Path
 
 	cmd := defaultUploadFlags()
 	cmd.setTopic = true
@@ -241,7 +241,7 @@ func TestUploadMultipart(t *testing.T) {
 	gerritPath := fake.Projects[localProjects[0].Name]
 	cmd := defaultUploadFlags()
 	cmd.multipart = true
-	fake.X.Cwd = localProjects[1].Path
+	fake.Checkout.Cwd = localProjects[1].Path
 	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestUploadMultipartWithBranchFlagSimple(t *testing.T) {
 	cmd := defaultUploadFlags()
 	cmd.multipart = true
 	cmd.branch = branch
-	fake.X.Cwd = localProjects[1].Path
+	fake.Checkout.Cwd = localProjects[1].Path
 	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +335,7 @@ func TestUploadRebase(t *testing.T) {
 	gerritPath := fake.Projects[localProjects[1].Name]
 	cmd := defaultUploadFlags()
 	cmd.rebase = true
-	fake.X.Cwd = localProjects[1].Path
+	fake.Checkout.Cwd = localProjects[1].Path
 	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func TestUploadMultipleCommits(t *testing.T) {
 	commitFiles(t, git, files2)
 
 	gerritPath := fake.Projects[localProjects[1].Name]
-	fake.X.Cwd = localProjects[1].Path
+	fake.Checkout.Cwd = localProjects[1].Path
 	cmd := defaultUploadFlags()
 	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
@@ -394,7 +394,7 @@ func TestUploadUntrackedBranch(t *testing.T) {
 	commitFiles(t, git, files)
 
 	gerritPath := fake.Projects[localProjects[1].Name]
-	fake.X.Cwd = localProjects[1].Path
+	fake.Checkout.Cwd = localProjects[1].Path
 	cmd := defaultUploadFlags()
 	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatal(err)
@@ -425,7 +425,7 @@ func TestGitOptions(t *testing.T) {
 	// Create "refs/for/main" on remote
 	files := []string{"file1"}
 	commitFiles(t, git, files)
-	fake.X.Cwd = localProjects[1].Path
+	fake.Checkout.Cwd = localProjects[1].Path
 	cmd := defaultUploadFlags()
 	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Errorf("upload failed due to error: %v", err)

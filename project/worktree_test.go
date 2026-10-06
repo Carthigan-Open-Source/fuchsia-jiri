@@ -23,7 +23,7 @@ func TestWorktreeAdd(t *testing.T) {
 	}
 	p := project.Project{
 		Name:   "project-0",
-		Path:   filepath.Join(fake.X.Root, "path-0"),
+		Path:   filepath.Join(fake.Checkout.Root, "path-0"),
 		Remote: fake.Projects["project-0"],
 	}
 	if err := fake.AddProject(p); err != nil {
@@ -39,7 +39,7 @@ func TestWorktreeAdd(t *testing.T) {
 	}
 
 	// 2. Verify valid path succeeds.
-	wtRoot := filepath.Join(fake.X.Root, "wt-root")
+	wtRoot := filepath.Join(fake.Checkout.Root, "wt-root")
 	if err := project.WorktreeAdd(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeAdd failed: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestWorktreeSync(t *testing.T) {
 	}
 	p := project.Project{
 		Name:   "project-0",
-		Path:   filepath.Join(fake.X.Root, "path-0"),
+		Path:   filepath.Join(fake.Checkout.Root, "path-0"),
 		Remote: fake.Projects["project-0"],
 	}
 	if err := fake.AddProject(p); err != nil {
@@ -95,7 +95,7 @@ func TestWorktreeSync(t *testing.T) {
 	}
 
 	// Modify project-0 in parent workspace.
-	parentProjPath := filepath.Join(fake.X.Root, "path-0")
+	parentProjPath := filepath.Join(fake.Checkout.Root, "path-0")
 	parentGit := gitutil.New(fake.Context(), gitutil.RootDirOpt(parentProjPath))
 
 	baseRev, err := parentGit.CurrentRevision()
@@ -137,7 +137,7 @@ func TestWorktreeSync(t *testing.T) {
 	}
 
 	// Now delete the latest snapshot to force fallback to local revisions.
-	parentLatestSnapshot := filepath.Join(fake.X.Root, ".jiri_root", "update_history", "latest")
+	parentLatestSnapshot := filepath.Join(fake.Checkout.Root, ".jiri_root", "update_history", "latest")
 	if err := os.Remove(parentLatestSnapshot); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestWorktreeRemove(t *testing.T) {
 	}
 	p := project.Project{
 		Name:   "project-0",
-		Path:   filepath.Join(fake.X.Root, "path-0"),
+		Path:   filepath.Join(fake.Checkout.Root, "path-0"),
 		Remote: fake.Projects["project-0"],
 	}
 	if err := fake.AddProject(p); err != nil {
@@ -180,7 +180,7 @@ func TestWorktreeRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wtRoot := filepath.Join(fake.X.Root, "wt-root")
+	wtRoot := filepath.Join(fake.Checkout.Root, "wt-root")
 	if err := project.WorktreeAdd(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeAdd failed: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestWorktreeRootProject(t *testing.T) {
 	}
 	p := project.Project{
 		Name:   "fuchsia",
-		Path:   fake.X.Root,
+		Path:   fake.Checkout.Root,
 		Remote: fake.Projects["fuchsia"],
 	}
 	if err := fake.AddProject(p); err != nil {
@@ -215,7 +215,7 @@ func TestWorktreeRootProject(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wtRoot := filepath.Join(fake.X.Root, "wt-root")
+	wtRoot := filepath.Join(fake.Checkout.Root, "wt-root")
 	if err := project.WorktreeAdd(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeAdd failed: %v", err)
 	}
@@ -227,13 +227,13 @@ func TestWorktreeRootProject(t *testing.T) {
 	}
 
 	// Modify root project in parent repository.
-	gitParent := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.X.Root))
+	gitParent := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Checkout.Root))
 	baseRev, err := gitParent.CurrentRevision()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	tmpFile := filepath.Join(fake.X.Root, "new_root_file")
+	tmpFile := filepath.Join(fake.Checkout.Root, "new_root_file")
 	if err := os.WriteFile(tmpFile, []byte("root change"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestWorktreeRootProject(t *testing.T) {
 	}
 
 	// Delete the latest snapshot to force fallback to local revisions.
-	parentLatestSnapshot := filepath.Join(fake.X.Root, ".jiri_root", "update_history", "latest")
+	parentLatestSnapshot := filepath.Join(fake.Checkout.Root, ".jiri_root", "update_history", "latest")
 	if err := os.Remove(parentLatestSnapshot); err != nil {
 		t.Fatal(err)
 	}
@@ -329,12 +329,12 @@ func TestWorktreeProjectDeletion(t *testing.T) {
 	}
 	p0 := project.Project{
 		Name:   "project-0",
-		Path:   filepath.Join(fake.X.Root, "path-0"),
+		Path:   filepath.Join(fake.Checkout.Root, "path-0"),
 		Remote: fake.Projects["project-0"],
 	}
 	p1 := project.Project{
 		Name:   "project-1",
-		Path:   filepath.Join(fake.X.Root, "path-1"),
+		Path:   filepath.Join(fake.Checkout.Root, "path-1"),
 		Remote: fake.Projects["project-1"],
 	}
 	if err := fake.AddProject(p0); err != nil {
@@ -348,7 +348,7 @@ func TestWorktreeProjectDeletion(t *testing.T) {
 	}
 
 	// 2. Create a worktree workspace
-	wtRoot := filepath.Join(fake.X.Root, "wt-root")
+	wtRoot := filepath.Join(fake.Checkout.Root, "wt-root")
 	if err := project.WorktreeAdd(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeAdd failed: %v", err)
 	}
@@ -386,7 +386,7 @@ func TestWorktreeProjectDeletion(t *testing.T) {
 
 	// Assert: The main tree directory of project-1 should STILL exist
 	// because it is used by a worktree!
-	p1Path := filepath.Join(fake.X.Root, "path-1")
+	p1Path := filepath.Join(fake.Checkout.Root, "path-1")
 	if _, err := os.Stat(p1Path); os.IsNotExist(err) {
 		t.Errorf("Expected project-1 directory %s to still exist in main tree (due to active worktree), but it was deleted", p1Path)
 	}
@@ -410,7 +410,7 @@ func TestWorktreeRemoveSafety(t *testing.T) {
 	}
 	p := project.Project{
 		Name:   "project-0",
-		Path:   filepath.Join(fake.X.Root, "path-0"),
+		Path:   filepath.Join(fake.Checkout.Root, "path-0"),
 		Remote: fake.Projects["project-0"],
 	}
 	if err := fake.AddProject(p); err != nil {
@@ -420,7 +420,7 @@ func TestWorktreeRemoveSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wtRoot := filepath.Join(fake.X.Root, "wt-root")
+	wtRoot := filepath.Join(fake.Checkout.Root, "wt-root")
 	if err := project.WorktreeAdd(fake.Context(), wtRoot); err != nil {
 		t.Fatalf("WorktreeAdd failed: %v", err)
 	}
@@ -446,7 +446,7 @@ func TestWorktreeRemoveSafety(t *testing.T) {
 func TestWorktreeRemoveNonExistent(t *testing.T) {
 	fake := jiritest.NewFakeJiriRoot(t)
 
-	wtRoot := filepath.Join(fake.X.Root, "nonexistent-wt")
+	wtRoot := filepath.Join(fake.Checkout.Root, "nonexistent-wt")
 	err := project.WorktreeRemove(fake.Context(), wtRoot, false)
 	if err == nil {
 		t.Errorf("Expected WorktreeRemove to fail for non-existent worktree, but it succeeded")
@@ -463,7 +463,7 @@ func TestWorktreeRemoveForceBroken(t *testing.T) {
 	}
 	p := project.Project{
 		Name:   "project-0",
-		Path:   filepath.Join(fake.X.Root, "path-0"),
+		Path:   filepath.Join(fake.Checkout.Root, "path-0"),
 		Remote: fake.Projects["project-0"],
 	}
 	if err := fake.AddProject(p); err != nil {
@@ -478,7 +478,7 @@ func TestWorktreeRemoveForceBroken(t *testing.T) {
 		t.Fatalf("WorktreeAdd failed: %v", err)
 	}
 
-	worktreeDir := filepath.Join(fake.X.Root, "path-0", ".git", "worktrees")
+	worktreeDir := filepath.Join(fake.Checkout.Root, "path-0", ".git", "worktrees")
 	entries, err := os.ReadDir(worktreeDir)
 	if err != nil {
 		t.Fatal(err)

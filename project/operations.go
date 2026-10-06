@@ -87,12 +87,12 @@ func (op createOperation) Kind() string {
 }
 
 func (op createOperation) checkoutProject(ctx context.Context, cache string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	var err error
 	remote := rewriteRemote(ctx, op.project.Remote)
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(op.project.Path))
 	// Hack to make fuchsia.git happen
-	if op.destination == jirix.Root {
+	if op.destination == checkout.Root {
 		if err = scm.Init(op.destination); err != nil {
 			return err
 		}
@@ -103,7 +103,7 @@ func (op createOperation) checkoutProject(ctx context.Context, cache string) err
 		if err := scm.Config("core.repositoryformatversion", "1"); err != nil {
 			return err
 		}
-		if filter := jirix.PartialCloneFilter(op.project.Remote); filter != "" {
+		if filter := checkout.PartialCloneFilter(op.project.Remote); filter != "" {
 			if err := scm.Config("extensions.partialClone", "origin"); err != nil {
 				return err
 			}
@@ -118,7 +118,7 @@ func (op createOperation) checkoutProject(ctx context.Context, cache string) err
 		}
 		if cache != "" {
 			objPath := "objects"
-			if jirix.PartialCloneFilter(op.project.Remote) != "" {
+			if checkout.PartialCloneFilter(op.project.Remote) != "" {
 				objPath = ".git/objects"
 			}
 			if err := os.WriteFile(filepath.Join(op.destination, ".git/objects/info/alternates"), []byte(filepath.Join(cache, objPath)+"\n"), 0644); err != nil {
@@ -129,7 +129,7 @@ func (op createOperation) checkoutProject(ctx context.Context, cache string) err
 			return err
 		}
 
-		if cache != "" && jirix.Dissociate {
+		if cache != "" && checkout.Dissociate {
 			// Dissociating from the cache is slightly more complicated here,
 			// as `git fetch` does not have a `--dissociate` flag. As a result,
 			// we must invoke a dissociate manually. This involves running a
@@ -164,11 +164,11 @@ func (op createOperation) checkoutProject(ctx context.Context, cache string) err
 		}
 		// Passing --filter for a local clone is a no-op.
 		if cache == r || cache == "" {
-			if filter := jirix.PartialCloneFilter(op.project.Remote); filter != "" {
+			if filter := checkout.PartialCloneFilter(op.project.Remote); filter != "" {
 				opts = append(opts, gitutil.PartialFilterOpt(filter))
 			}
 		}
-		if jirix.Dissociate {
+		if checkout.Dissociate {
 			opts = append(opts, gitutil.DissociateOpt(true))
 		}
 		if err = clone(ctx, r, op.destination, opts...); err != nil {
@@ -202,11 +202,11 @@ func (op createOperation) checkoutProject(ctx context.Context, cache string) err
 }
 
 func (op createOperation) Run(ctx context.Context) (e error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	path, perm := filepath.Dir(op.destination), os.FileMode(0755)
 
 	// Check the local file system.
-	if op.destination != jirix.Root {
+	if op.destination != checkout.Root {
 		if _, err := os.Stat(op.destination); err != nil {
 			if !os.IsNotExist(err) {
 				return fmtError(err)
@@ -237,7 +237,7 @@ func (op createOperation) Run(ctx context.Context) (e error) {
 	}
 
 	if err := op.checkoutProject(ctx, cache); err != nil {
-		if op.destination != jirix.Root {
+		if op.destination != checkout.Root {
 			if err := os.RemoveAll(op.destination); err != nil {
 				log.Warningf(ctx, "Not able to remove %q after create failed: %s", op.destination, err)
 			}
@@ -266,8 +266,8 @@ func (op deleteOperation) Kind() string {
 }
 
 func (op deleteOperation) Run(ctx context.Context) error {
-	jirix := jiri.FromContext(ctx)
-	if op.source == jirix.Root {
+	checkout := jiri.CheckoutFromContext(ctx)
+	if op.source == checkout.Root {
 		log.Warningf(ctx, "Project %s(%s) won't be deleted as it is the Jiri root directory\n\n", op.project.Name, op.source)
 		return nil
 	}
@@ -327,7 +327,7 @@ func (op deleteOperation) Run(ctx context.Context) error {
 }
 
 func removeEmptyParents(ctx context.Context, dir string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	isEmpty := func(name string) (bool, error) {
 		f, err := os.Open(name)
 		if err != nil {
@@ -344,7 +344,7 @@ func removeEmptyParents(ctx context.Context, dir string) error {
 		}
 		return false, nil
 	}
-	if !strings.HasPrefix(dir, jirix.Root) || jirix.Root == dir || dir == "" || dir == "." {
+	if !strings.HasPrefix(dir, checkout.Root) || checkout.Root == dir || dir == "" || dir == "." {
 		return nil
 	}
 	empty, err := isEmpty(dir)
@@ -844,7 +844,7 @@ func getProjectsToSkip(allProjects []Project, remoteProjects Projects, localMani
 }
 
 func computeOp(ctx context.Context, local, remote *Project, state *ProjectState, rebaseTracked, rebaseUntracked, rebaseAll, snapshot bool) operation {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	switch {
 	case local == nil && remote != nil:
 		return createOperation{commonOperation{
@@ -888,7 +888,7 @@ func computeOp(ctx context.Context, local, remote *Project, state *ProjectState,
 				state:       *state,
 			}, rebaseTracked, rebaseUntracked, rebaseAll, snapshot}
 		case local.Path != remote.Path:
-			if remote.Path == jirix.Root {
+			if remote.Path == checkout.Root {
 				return createOperation{commonOperation{
 					destination: remote.Path,
 					project:     *remote,
@@ -939,7 +939,7 @@ func computeOp(ctx context.Context, local, remote *Project, state *ProjectState,
 
 // This function creates worktree and runs create operation in parallel
 func runCreateOperations(ctx context.Context, ops []createOperation) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	jiri.TimerPush(ctx, "create operations")
 	defer jiri.TimerPop(ctx)
 	count := len(ops)
@@ -1008,7 +1008,7 @@ func runCreateOperations(ctx context.Context, ops []createOperation) error {
 	}
 	wg.Add(1)
 	workQueue <- head
-	for i := uint(0); i < jirix.Jobs; i++ {
+	for i := uint(0); i < checkout.Jobs; i++ {
 		go func() {
 			for tree := range workQueue {
 				processTree(tree)
@@ -1160,10 +1160,10 @@ func runCommonOperations(ctx context.Context, ops operations, loglevel log.LogLe
 }
 
 func renameDir(ctx context.Context, src, dst string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	// Parent directory permissions
 	perm := os.FileMode(0755)
-	swapDir := jirix.SwapDir()
+	swapDir := checkout.SwapDir()
 
 	// Hash src path as swap dir name
 	h := fnv.New32a()

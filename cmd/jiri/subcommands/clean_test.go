@@ -54,7 +54,7 @@ func TestCleanMainTree(t *testing.T) {
 	}
 
 	cmd := &cleanCmd{}
-	// Run clean on the main tree (passing empty args, which defaults to fake.X.Root)
+	// Run clean on the main tree (passing empty args, which defaults to fake.Checkout.Root)
 	if err := cmd.run(fake.Context(), []string{}); err != nil {
 		t.Fatalf("clean failed: %v", err)
 	}

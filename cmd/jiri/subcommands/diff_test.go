@@ -108,7 +108,7 @@ func TestDiffLocalSnapshots(t *testing.T) {
 	t.Parallel()
 
 	fake := jiritest.NewFakeJiriRoot(t)
-	s1, s2, d := setUpSnapshots(t, fake.X.Root)
+	s1, s2, d := setUpSnapshots(t, fake.Checkout.Root)
 	if string(s1) == string(s2) {
 		t.Fatal("e")
 	}
@@ -155,7 +155,7 @@ func TestDiffSnapshotsURL(t *testing.T) {
 
 	fake := jiritest.NewFakeJiriRoot(t)
 
-	s1, s2, d := setUpSnapshots(t, fake.X.Root)
+	s1, s2, d := setUpSnapshots(t, fake.Checkout.Root)
 	want, err := json.Marshal(d)
 	if err != nil {
 		t.Fatal(err)

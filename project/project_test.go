@@ -196,13 +196,13 @@ func TestLocalProjects(t *testing.T) {
 	t.Parallel()
 
 	ctx := xtest.NewContext(t)
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 
 	// Create some projects.
 	numProjects, projectPaths := 3, []string{}
 	for i := 0; i < numProjects; i++ {
 		name := projectName(i)
-		path := filepath.Join(jirix.Root, name)
+		path := filepath.Join(checkout.Root, name)
 		if err := os.MkdirAll(path, 0755); err != nil {
 			t.Fatal(err)
 		}
@@ -238,11 +238,11 @@ func TestLocalProjects(t *testing.T) {
 			},
 		},
 	}
-	if err := os.MkdirAll(jirix.UpdateHistoryDir(), 0755); err != nil {
-		t.Fatalf("MkdirAll(%v) failed: %v", jirix.UpdateHistoryDir(), err)
+	if err := os.MkdirAll(checkout.UpdateHistoryDir(), 0755); err != nil {
+		t.Fatalf("MkdirAll(%v) failed: %v", checkout.UpdateHistoryDir(), err)
 	}
-	if err := manifest.ToFile(ctx, jirix.UpdateHistoryLatestLink()); err != nil {
-		t.Fatalf("manifest.ToFile(%v) failed: %v", jirix.UpdateHistoryLatestLink(), err)
+	if err := manifest.ToFile(ctx, checkout.UpdateHistoryLatestLink()); err != nil {
+		t.Fatalf("manifest.ToFile(%v) failed: %v", checkout.UpdateHistoryLatestLink(), err)
 	}
 
 	// LocalProjects with scanMode = FastScan should only find the first
@@ -288,7 +288,7 @@ func setupUniverse(t *testing.T) ([]project.Project, *jiritest.FakeJiriRoot) {
 		}
 		p := project.Project{
 			Name:   name,
-			Path:   filepath.Join(fake.X.Root, path),
+			Path:   filepath.Join(fake.Checkout.Root, path),
 			Remote: fake.Projects[name],
 		}
 		localProjects = append(localProjects, p)
@@ -449,7 +449,7 @@ func TestUpdateUniverseWithCache(t *testing.T) {
 	localProjects, fake := setupUniverse(t)
 
 	// Create cache directory
-	fake.X.Cache = t.TempDir()
+	fake.Checkout.Cache = t.TempDir()
 
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Fatal(err)
@@ -589,7 +589,7 @@ func TestRecursiveImport(t *testing.T) {
 	}
 
 	// check that remotemanifest is at correct revision
-	remoteManifestPath := filepath.Join(fake.X.Root, remoteManifestStr)
+	remoteManifestPath := filepath.Join(fake.Checkout.Root, remoteManifestStr)
 	if err := dirExists(remoteManifestPath); err != nil {
 		t.Fatalf("expected project to exist at path %q but none found", remoteManifestPath)
 	}
@@ -598,7 +598,7 @@ func TestRecursiveImport(t *testing.T) {
 		t.Fatalf("For project remotemanifest expected rev to be %q got %q", rev, currentRev)
 	}
 	// check last project revision
-	currentRev, _ = gitutil.New(fake.Context(), gitutil.RootDirOpt(filepath.Join(fake.X.Root, lastProject.Path))).CurrentRevision()
+	currentRev, _ = gitutil.New(fake.Context(), gitutil.RootDirOpt(filepath.Join(fake.Checkout.Root, lastProject.Path))).CurrentRevision()
 	if currentRev != lastPRev {
 		t.Fatalf("For project %q expected rev to be %q got %q", lastProject.Name, lastPRev, currentRev)
 	}
@@ -616,7 +616,7 @@ func TestRecursiveImport(t *testing.T) {
 		t.Fatalf("For project remotemanifest expected rev to NOT be %q", rev)
 	}
 	// check last project revision
-	currentRev, _ = gitutil.New(fake.Context(), gitutil.RootDirOpt(filepath.Join(fake.X.Root, lastProject.Path))).CurrentRevision()
+	currentRev, _ = gitutil.New(fake.Context(), gitutil.RootDirOpt(filepath.Join(fake.Checkout.Root, lastProject.Path))).CurrentRevision()
 	if currentRev == lastPRev {
 		t.Fatalf("For project %q expected rev to NOT be %q", lastProject.Name, lastPRev)
 	}
@@ -670,7 +670,7 @@ func TestLoadManifestFileRecursiveImport(t *testing.T) {
 	fake.WriteRemoteManifest(manifest)
 
 	// local fetch on manifest project
-	gitLocal := gitutil.New(fake.Context(), gitutil.RootDirOpt(filepath.Join(fake.X.Root, jiritest.ManifestProjectPath)))
+	gitLocal := gitutil.New(fake.Context(), gitutil.RootDirOpt(filepath.Join(fake.Checkout.Root, jiritest.ManifestProjectPath)))
 	if err := gitLocal.Fetch("origin"); err != nil {
 		t.Fatal(err)
 	}
@@ -678,7 +678,7 @@ func TestLoadManifestFileRecursiveImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := project.LoadManifestFile(fake.Context(), fake.X.JiriManifestFile(), localProjects, nil); err != nil {
+	if _, _, _, err := project.LoadManifestFile(fake.Context(), fake.Checkout.JiriManifestFile(), localProjects, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1017,7 +1017,7 @@ func TestMoveNestedProjects(t *testing.T) {
 	}
 
 	oldProjectPath := localProjects[1].Path
-	localProjects[1].Path = filepath.Join(fake.X.Root, "new-project-path")
+	localProjects[1].Path = filepath.Join(fake.Checkout.Root, "new-project-path")
 	p.Path = filepath.Join(localProjects[1].Path, folderName)
 	m, err := fake.ReadRemoteManifest()
 	if err != nil {
@@ -1095,7 +1095,7 @@ func TestUpdateUniverseMovedProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldProjectPath := localProjects[1].Path
-	localProjects[1].Path = filepath.Join(fake.X.Root, "new-project-path")
+	localProjects[1].Path = filepath.Join(fake.Checkout.Root, "new-project-path")
 	projects := []project.Project{}
 	for _, p := range m.Projects {
 		if p.Name == localProjects[1].Name {
@@ -1217,7 +1217,7 @@ func TestIgnoredProjectsNotMoved(t *testing.T) {
 	lc := project.LocalConfig{Ignore: true}
 	project.WriteLocalConfig(fake.Context(), localProjects[1], lc)
 	oldProjectPath := localProjects[1].Path
-	localProjects[1].Path = filepath.Join(fake.X.Root, "new-project-path")
+	localProjects[1].Path = filepath.Join(fake.Checkout.Root, "new-project-path")
 	projects := []project.Project{}
 	for _, p := range m.Projects {
 		if p.Name == localProjects[1].Name {
@@ -1934,7 +1934,7 @@ func TestFileImportCycle(t *testing.T) {
 	t.Parallel()
 
 	ctx := xtest.NewContext(t)
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 
 	// Set up the cycle .jiri_manifest -> A -> B -> A
 	jiriManifest := project.Manifest{
@@ -1952,13 +1952,13 @@ func TestFileImportCycle(t *testing.T) {
 			{File: "A"},
 		},
 	}
-	if err := jiriManifest.ToFile(ctx, jirix.JiriManifestFile()); err != nil {
+	if err := jiriManifest.ToFile(ctx, checkout.JiriManifestFile()); err != nil {
 		t.Fatal(err)
 	}
-	if err := manifestA.ToFile(ctx, filepath.Join(jirix.Root, "A")); err != nil {
+	if err := manifestA.ToFile(ctx, filepath.Join(checkout.Root, "A")); err != nil {
 		t.Fatal(err)
 	}
-	if err := manifestB.ToFile(ctx, filepath.Join(jirix.Root, "B")); err != nil {
+	if err := manifestB.ToFile(ctx, filepath.Join(checkout.Root, "B")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2007,7 +2007,7 @@ func TestRemoteImportCycle(t *testing.T) {
 			{Manifest: "A", Name: "n3", Remote: remote1},
 		},
 	}
-	if err := jiriManifest.ToFile(fake.Context(), fake.X.JiriManifestFile()); err != nil {
+	if err := jiriManifest.ToFile(fake.Context(), fake.Checkout.JiriManifestFile()); err != nil {
 		t.Fatal(err)
 	}
 	if err := manifestA.ToFile(fake.Context(), fileA); err != nil {
@@ -2070,7 +2070,7 @@ func TestFileAndRemoteImportCycle(t *testing.T) {
 			{File: "A"},
 		},
 	}
-	if err := jiriManifest.ToFile(fake.Context(), fake.X.JiriManifestFile()); err != nil {
+	if err := jiriManifest.ToFile(fake.Context(), fake.Checkout.JiriManifestFile()); err != nil {
 		t.Fatal(err)
 	}
 	if err := manifestA.ToFile(fake.Context(), fileA); err != nil {
@@ -2204,7 +2204,7 @@ func TestProjectToFromFile(t *testing.T) {
 	t.Parallel()
 
 	ctx := xtest.NewContext(t)
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 
 	tests := []struct {
 		Project project.Project
@@ -2214,7 +2214,7 @@ func TestProjectToFromFile(t *testing.T) {
 			// Default fields are dropped when marshaled, and added when unmarshaled.
 			project.Project{
 				Name:         "project1",
-				Path:         filepath.Join(jirix.Root, "path1"),
+				Path:         filepath.Join(checkout.Root, "path1"),
 				Remote:       "remote1",
 				RemoteBranch: "",
 				Revision:     "HEAD",
@@ -2225,8 +2225,8 @@ func TestProjectToFromFile(t *testing.T) {
 		{
 			project.Project{
 				Name:         "project2",
-				Path:         filepath.Join(jirix.Root, "path2"),
-				GitHooks:     filepath.Join(jirix.Root, "git-hooks"),
+				Path:         filepath.Join(checkout.Root, "path2"),
+				GitHooks:     filepath.Join(checkout.Root, "git-hooks"),
 				Remote:       "remote2",
 				RemoteBranch: "branch2",
 				Revision:     "rev2",
@@ -2236,7 +2236,7 @@ func TestProjectToFromFile(t *testing.T) {
 		},
 	}
 	for index, test := range tests {
-		filename := filepath.Join(jirix.Root, fmt.Sprintf("test-%d", index))
+		filename := filepath.Join(checkout.Root, fmt.Sprintf("test-%d", index))
 		if err := test.Project.ToFile(ctx, filename); err != nil {
 			t.Errorf("%+v ToFile failed: %v", test.Project, err)
 		}
@@ -2413,7 +2413,7 @@ func TestWritePackageFlags(t *testing.T) {
 	t.Parallel()
 
 	ctx := xtest.NewContext(t)
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 
 	testPkgsWAS := []project.Package{
 		{Name: "test0", Version: "version", Flag: "flagfile0|internal = true|internal = false"},
@@ -2445,7 +2445,7 @@ func TestWritePackageFlags(t *testing.T) {
 	}
 
 	for k, v := range expected {
-		flagFile := filepath.Join(jirix.Root, k)
+		flagFile := filepath.Join(checkout.Root, k)
 		data, err := os.ReadFile(flagFile)
 		if err != nil {
 			t.Errorf("read flag file %q failed due error: %v", k, err)
@@ -2458,7 +2458,7 @@ func TestWritePackageFlags(t *testing.T) {
 	// Second write with identical packages should preserve file mtimes.
 	mtimes := make(map[string]time.Time)
 	for k := range expected {
-		fi, err := os.Stat(filepath.Join(jirix.Root, k))
+		fi, err := os.Stat(filepath.Join(checkout.Root, k))
 		if err != nil {
 			t.Fatalf("failed to stat %s: %v", k, err)
 		}
@@ -2468,7 +2468,7 @@ func TestWritePackageFlags(t *testing.T) {
 		t.Errorf("WritePackageFlags second call failed: %v", err)
 	}
 	for k, origMtime := range mtimes {
-		fi, err := os.Stat(filepath.Join(jirix.Root, k))
+		fi, err := os.Stat(filepath.Join(checkout.Root, k))
 		if err != nil {
 			t.Fatalf("failed to stat %s after second call: %v", k, err)
 		}
@@ -2482,7 +2482,7 @@ func TestWriteProjectFlags(t *testing.T) {
 	t.Parallel()
 
 	ctx := xtest.NewContext(t)
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 
 	testProjsList := []project.Project{
 		{Name: "test0", Revision: "version", Flag: "flagfile0|internal = true|internal = false"},
@@ -2502,7 +2502,7 @@ func TestWriteProjectFlags(t *testing.T) {
 	}
 
 	for k, v := range expected {
-		data, err := os.ReadFile(filepath.Join(jirix.Root, k))
+		data, err := os.ReadFile(filepath.Join(checkout.Root, k))
 		if err != nil {
 			t.Errorf("read flag file %q failed due error: %v", k, err)
 		}
@@ -2514,7 +2514,7 @@ func TestWriteProjectFlags(t *testing.T) {
 	// Second write with identical projects should preserve file mtimes.
 	mtimes := make(map[string]time.Time)
 	for k := range expected {
-		fi, err := os.Stat(filepath.Join(jirix.Root, k))
+		fi, err := os.Stat(filepath.Join(checkout.Root, k))
 		if err != nil {
 			t.Fatalf("failed to stat %s: %v", k, err)
 		}
@@ -2524,7 +2524,7 @@ func TestWriteProjectFlags(t *testing.T) {
 		t.Errorf("WriteProjectFlags second call failed: %v", err)
 	}
 	for k, origMtime := range mtimes {
-		fi, err := os.Stat(filepath.Join(jirix.Root, k))
+		fi, err := os.Stat(filepath.Join(checkout.Root, k))
 		if err != nil {
 			t.Fatalf("failed to stat %s after second call: %v", k, err)
 		}
@@ -2552,7 +2552,7 @@ func TestOptionalProjectsAndPackages(t *testing.T) {
 		}
 		p := project.Project{
 			Name:       name,
-			Path:       filepath.Join(fake.X.Root, path),
+			Path:       filepath.Join(fake.Checkout.Root, path),
 			Remote:     fake.Projects[name],
 			Attributes: attributes,
 		}
@@ -2611,7 +2611,7 @@ func TestOptionalProjectsAndPackages(t *testing.T) {
 	}
 
 	// Try default mode
-	fake.X.FetchingAttrs = ""
+	fake.Checkout.FetchingAttrs = ""
 	fake.UpdateUniverse(true)
 	// The optional projects should not be fetched
 	for i := 0; i < numProjects; i++ {
@@ -2620,11 +2620,11 @@ func TestOptionalProjectsAndPackages(t *testing.T) {
 	for i := numProjects; i < numOptionalProjects+numProjects; i++ {
 		assertNotExist(localProjects[i].Path)
 	}
-	assertNotExist(filepath.Join(fake.X.Root, pkg0.Path))
-	assertExist(filepath.Join(fake.X.Root, pkg1.Path))
+	assertNotExist(filepath.Join(fake.Checkout.Root, pkg0.Path))
+	assertExist(filepath.Join(fake.Checkout.Root, pkg1.Path))
 
 	// Try setting attributes to "optional, testing"
-	fake.X.FetchingAttrs = "optional, testing"
+	fake.Checkout.FetchingAttrs = "optional, testing"
 	fake.UpdateUniverse(true)
 	for i := 0; i < numProjects; i++ {
 		assertExist(localProjects[i].Path)
@@ -2632,11 +2632,11 @@ func TestOptionalProjectsAndPackages(t *testing.T) {
 	for i := numProjects; i < numOptionalProjects+numProjects; i++ {
 		assertExist(localProjects[i].Path)
 	}
-	assertExist(filepath.Join(fake.X.Root, pkg0.Path))
-	assertExist(filepath.Join(fake.X.Root, pkg1.Path))
+	assertExist(filepath.Join(fake.Checkout.Root, pkg0.Path))
+	assertExist(filepath.Join(fake.Checkout.Root, pkg1.Path))
 
 	// Reset optional attributes
-	fake.X.FetchingAttrs = "nonexist"
+	fake.Checkout.FetchingAttrs = "nonexist"
 	fake.UpdateUniverse(true)
 	for i := 0; i < numProjects; i++ {
 		assertExist(localProjects[i].Path)
@@ -2644,8 +2644,8 @@ func TestOptionalProjectsAndPackages(t *testing.T) {
 	for i := numProjects; i < numOptionalProjects+numProjects; i++ {
 		assertNotExist(localProjects[i].Path)
 	}
-	assertNotExist(filepath.Join(fake.X.Root, pkg0.Path))
-	assertExist(filepath.Join(fake.X.Root, pkg1.Path))
+	assertNotExist(filepath.Join(fake.Checkout.Root, pkg0.Path))
+	assertExist(filepath.Join(fake.Checkout.Root, pkg1.Path))
 }
 
 func TestMultiplePackageVersions(t *testing.T) {
@@ -2684,8 +2684,8 @@ func TestMultiplePackageVersions(t *testing.T) {
 
 	fake.UpdateUniverse(true)
 
-	assertExist(filepath.Join(fake.X.Root, pkg0.Path))
-	assertExist(filepath.Join(fake.X.Root, pkg1.Path))
+	assertExist(filepath.Join(fake.Checkout.Root, pkg0.Path))
+	assertExist(filepath.Join(fake.Checkout.Root, pkg1.Path))
 }
 
 func TestPackageConflics(t *testing.T) {
@@ -2731,7 +2731,7 @@ func TestOverrideImport(t *testing.T) {
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Errorf("Update universe failed due to error: %v", err)
 	}
-	scm := gitutil.New(fake.Context(), gitutil.RootDirOpt(filepath.Join(fake.X.Root, jiritest.ManifestProjectPath)))
+	scm := gitutil.New(fake.Context(), gitutil.RootDirOpt(filepath.Join(fake.Checkout.Root, jiritest.ManifestProjectPath)))
 	currentHash, err := scm.CurrentRevision()
 	if err != nil {
 		t.Errorf("failed to get current hash due to error: %v", err)
@@ -3034,7 +3034,7 @@ func TestImportRemoteBranch(t *testing.T) {
 			},
 		},
 	}
-	if err := jiriManifest.ToFile(fake.Context(), fake.X.JiriManifestFile()); err != nil {
+	if err := jiriManifest.ToFile(fake.Context(), fake.Checkout.JiriManifestFile()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -3061,8 +3061,8 @@ func TestImportRemoteBranch(t *testing.T) {
 func TestSafeWriteFile_Idempotent(t *testing.T) {
 	t.Parallel()
 	ctx := xtest.NewContext(t)
-	jirix := jiri.FromContext(ctx)
-	target := filepath.Join(jirix.Root, "test_file.txt")
+	checkout := jiri.CheckoutFromContext(ctx)
+	target := filepath.Join(checkout.Root, "test_file.txt")
 	content := []byte("hello world")
 
 	if err := project.SafeWriteFile(ctx, target, content); err != nil {
@@ -3108,14 +3108,14 @@ func TestWriteUpdateHistorySnapshot_Idempotent(t *testing.T) {
 		t.Fatalf("WriteUpdateHistorySnapshot failed: %v", err)
 	}
 
-	latestLink := fake.X.UpdateHistoryLatestLink()
+	latestLink := fake.Checkout.UpdateHistoryLatestLink()
 	fi1, err := os.Stat(latestLink)
 	if err != nil {
 		t.Fatalf("failed to stat latestLink: %v", err)
 	}
 
 	// Count snapshot files in UpdateHistoryDir.
-	snapshotsBefore, err := os.ReadDir(fake.X.UpdateHistoryDir())
+	snapshotsBefore, err := os.ReadDir(fake.Checkout.UpdateHistoryDir())
 	if err != nil {
 		t.Fatalf("failed to read UpdateHistoryDir: %v", err)
 	}
@@ -3139,7 +3139,7 @@ func TestWriteUpdateHistorySnapshot_Idempotent(t *testing.T) {
 	}
 
 	// Verify no orphaned snapshots were leaked.
-	snapshotsAfter, err := os.ReadDir(fake.X.UpdateHistoryDir())
+	snapshotsAfter, err := os.ReadDir(fake.Checkout.UpdateHistoryDir())
 	if err != nil {
 		t.Fatalf("failed to read UpdateHistoryDir after second call: %v", err)
 	}
@@ -3148,7 +3148,7 @@ func TestWriteUpdateHistorySnapshot_Idempotent(t *testing.T) {
 	}
 
 	// Verify second-latest was not rotated.
-	secondLatestLink := fake.X.UpdateHistorySecondLatestLink()
+	secondLatestLink := fake.Checkout.UpdateHistorySecondLatestLink()
 	if _, err := os.Lstat(secondLatestLink); err == nil {
 		t.Errorf("secondLatestLink should not exist after second identical write")
 	}

@@ -83,7 +83,7 @@ func (c *grepCmd) buildFlags() []string {
 }
 
 func (c *grepCmd) doGrep(ctx context.Context, args []string) ([]string, error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	var pathSpecs []string
 	lenArgs := len(args)
 	if lenArgs > 0 {
@@ -130,9 +130,9 @@ func (c *grepCmd) doGrep(ctx context.Context, args []string) ([]string, error) {
 		query = args[0]
 	}
 
-	cwd := jirix.Root
+	cwd := checkout.Root
 	if c.cwdRel {
-		cwd = jirix.Cwd
+		cwd = checkout.Cwd
 	}
 
 	for _, project := range projects {

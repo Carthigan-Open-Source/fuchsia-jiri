@@ -17,12 +17,12 @@ import (
 // currentProject returns the Project containing the current working directory.
 // The current working directory must be inside root.
 func currentProject(ctx context.Context) (project.Project, error) {
-	jirix := jiri.FromContext(ctx)
-	dir := jirix.Cwd
+	checkout := jiri.CheckoutFromContext(ctx)
+	dir := checkout.Cwd
 
-	// Walk up the path until we find a project at that path, or hit the jirix.Root parent.
+	// Walk up the path until we find a project at that path, or hit the checkout.Root parent.
 	// Note that we can't just compare path prefixes because of soft links.
-	for dir != path.Dir(jirix.Root) && dir != string(filepath.Separator) {
+	for dir != path.Dir(checkout.Root) && dir != string(filepath.Separator) {
 		if isLocal, err := project.IsLocalProject(ctx, dir); err != nil {
 			return project.Project{}, fmt.Errorf("Error while checking for local project at path %q: %s", dir, err)
 		} else if !isLocal {
@@ -42,8 +42,8 @@ func currentProject(ctx context.Context) (project.Project, error) {
 // flag to the repeated `-local-manifest-project` flag. The default is to only include
 // the root manifest project.
 func getDefaultLocalManifestProjects(ctx context.Context) ([]string, error) {
-	jirix := jiri.FromContext(ctx)
-	manifest, err := project.ManifestFromFile(ctx, jirix.JiriManifestFile())
+	checkout := jiri.CheckoutFromContext(ctx)
+	manifest, err := project.ManifestFromFile(ctx, checkout.JiriManifestFile())
 	if err != nil {
 		return nil, err
 	}

@@ -64,7 +64,7 @@ path-2 manifest public
 
 	pathMap := make(map[string]project.Project)
 	for _, v := range localProjects {
-		v.Path, err = makePathRel(fakeroot.X.Root, v.Path)
+		v.Path, err = makePathRel(fakeroot.Checkout.Root, v.Path)
 		if err != nil {
 			t.Errorf("path relativation failed due to error %v", err)
 		}

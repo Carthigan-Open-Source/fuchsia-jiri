@@ -98,11 +98,11 @@ func (c *resolveCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) sub
 }
 
 func (c *resolveCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	manifestFiles := make([]string, 0)
 	if len(args) == 0 {
 		// Use .jiri_manifest if no manifest file path is present
-		manifestFiles = append(manifestFiles, jirix.JiriManifestFile())
+		manifestFiles = append(manifestFiles, checkout.JiriManifestFile())
 	} else {
 		manifestFiles = append(manifestFiles, args...)
 	}
@@ -121,6 +121,6 @@ func (c *resolveCmd) run(ctx context.Context, args []string) error {
 	// instance ids between updated 'jiri.lock' and un-updated 'jiri.lock' files.
 	// Jiri will halt when detecting conflicts in locks. So to make it work,
 	// we need to temporarily disable the conflicts detection.
-	jirix.IgnoreLockConflicts = true
+	checkout.IgnoreLockConflicts = true
 	return project.GenerateJiriLockFile(ctx, manifestFiles, c)
 }

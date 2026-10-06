@@ -36,12 +36,12 @@ type WorktreePackageIndex struct {
 // LoadWorktreePackageIndex inspects the main repository and all active worktrees,
 // resolving packages from local manifests and unpinned versions.
 func LoadWorktreePackageIndex(ctx context.Context, activePkgs Packages) (*WorktreePackageIndex, error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	destinations := make(map[string][]WorkspaceDestination)
 
-	mainRoot := jirix.Root
-	if jirix.WorktreeParentRoot != "" {
-		mainRoot = jirix.WorktreeParentRoot
+	mainRoot := checkout.Root
+	if checkout.WorktreeParentRoot != "" {
+		mainRoot = checkout.WorktreeParentRoot
 	}
 
 	worktrees, err := WorktreeList(ctx)
@@ -53,18 +53,18 @@ func LoadWorktreePackageIndex(ctx context.Context, activePkgs Packages) (*Worktr
 	roots = append(roots, worktrees...)
 	found := false
 	for _, r := range roots {
-		if r == jirix.Root {
+		if r == checkout.Root {
 			found = true
 		}
 	}
 	if !found {
-		roots = append(roots, jirix.Root)
+		roots = append(roots, checkout.Root)
 	}
 
 	instanceMap := make(map[string]PackageCacheInstance)
 
 	for _, rt := range roots {
-		wsJirix, err := getWorkspaceContext(ctx, rt)
+		wsCheckout, err := getWorkspaceContext(ctx, rt)
 		if err != nil {
 			log.Warningf(ctx, "Failed to get workspace context for worktree %s: %v", rt, err)
 			continue
@@ -76,13 +76,13 @@ func LoadWorktreePackageIndex(ctx context.Context, activePkgs Packages) (*Worktr
 			continue
 		}
 
-		projects, err := LocalProjects(jiri.WithX(ctx, wsJirix), FastScan)
+		projects, err := LocalProjects(jiri.WithCheckout(ctx, wsCheckout), FastScan)
 		if err != nil {
 			log.Warningf(ctx, "Failed to scan local projects for worktree %s: %v", rt, err)
 			continue
 		}
-		localManifestProjects, _ := getDefaultLocalManifestProjects(jiri.WithX(ctx, wsJirix))
-		manifestProjects, _, pkgs, err := LoadManifestFile(jiri.WithX(ctx, wsJirix), manifestFile, projects, localManifestProjects)
+		localManifestProjects, _ := getDefaultLocalManifestProjects(jiri.WithCheckout(ctx, wsCheckout))
+		manifestProjects, _, pkgs, err := LoadManifestFile(jiri.WithCheckout(ctx, wsCheckout), manifestFile, projects, localManifestProjects)
 		if err != nil {
 			log.Warningf(ctx, "Failed to load manifest %s for worktree %s: %v", manifestFile, rt, err)
 			continue
@@ -92,14 +92,14 @@ func LoadWorktreePackageIndex(ctx context.Context, activePkgs Packages) (*Worktr
 		}
 
 		var pkgsToUse Packages
-		if rt == jirix.Root {
+		if rt == checkout.Root {
 			pkgsToUse = activePkgs
 		} else {
-			_ = FilterOptionalProjectsPackages(jiri.WithX(ctx, wsJirix), wsJirix.FetchingAttrs, manifestProjects, pkgs)
+			_ = FilterOptionalProjectsPackages(jiri.WithCheckout(ctx, wsCheckout), wsCheckout.FetchingAttrs, manifestProjects, pkgs)
 			pkgsToUse = pkgs
 		}
 
-		wsDests, err := collectWorkspaceDestinations(jiri.WithX(ctx, wsJirix), pkgsToUse)
+		wsDests, err := collectWorkspaceDestinations(jiri.WithCheckout(ctx, wsCheckout), pkgsToUse)
 		if err != nil {
 			return nil, err
 		}

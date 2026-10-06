@@ -101,13 +101,13 @@ func getCLRefByCommit(ctx context.Context, gerritHost, revision string) (string,
 }
 
 func NewSourceManifest(ctx context.Context, projects Projects) (*SourceManifest, error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	jiri.TimerPush(ctx, "create source manifest")
 	defer jiri.TimerPop(ctx)
 
 	workQueue := make(chan Project, len(projects))
 	for _, proj := range projects {
-		if err := proj.relativizePaths(jirix.Root); err != nil {
+		if err := proj.relativizePaths(checkout.Root); err != nil {
 			return nil, err
 		}
 		workQueue <- proj
@@ -123,7 +123,7 @@ func NewSourceManifest(ctx context.Context, projects Projects) (*SourceManifest,
 		gc := &SourceManifest_GitCheckout{
 			RepoUrl: rewriteRemote(ctx, proj.Remote),
 		}
-		scm := gitutil.New(ctx, gitutil.RootDirOpt(filepath.Join(jirix.Root, proj.Path)))
+		scm := gitutil.New(ctx, gitutil.RootDirOpt(filepath.Join(checkout.Root, proj.Path)))
 		if rev, err := scm.CurrentRevision(); err != nil {
 			return err
 		} else {
@@ -168,7 +168,7 @@ func NewSourceManifest(ctx context.Context, projects Projects) (*SourceManifest,
 	}
 
 	var wg sync.WaitGroup
-	for i := uint(0); i < jirix.Jobs; i++ {
+	for i := uint(0); i < checkout.Jobs; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

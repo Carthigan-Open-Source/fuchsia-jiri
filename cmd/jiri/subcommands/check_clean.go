@@ -40,12 +40,12 @@ func (c *checkCleanCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) 
 }
 
 func (c *checkCleanCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	localProjects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return err
 	}
-	cDir := jirix.Cwd
+	cDir := checkout.Cwd
 	var keys project.ProjectKeys
 	for key := range localProjects {
 		keys = append(keys, key)

@@ -53,7 +53,7 @@ func (c *packageCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) sub
 
 // runPackageInfo provides structured info on packages.
 func (c *packageCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	var err error
 
 	regexps := make([]*regexp.Regexp, 0)
@@ -76,7 +76,7 @@ func (c *packageCmd) run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	_, _, pkgs, err := project.LoadManifestFile(ctx, jirix.JiriManifestFile(), projects, localManifestProjects)
+	_, _, pkgs, err := project.LoadManifestFile(ctx, checkout.JiriManifestFile(), projects, localManifestProjects)
 	if err != nil {
 		return err
 	}
@@ -111,7 +111,7 @@ func (c *packageCmd) run(ctx context.Context, args []string) error {
 		// subdir is using fuchsia platform format instead of
 		// using cipd platform format
 		tmpl.Execute(&subdirBuf, cipd.FuchsiaPlatform(cipd.CurrentPlatform))
-		pkgPath = filepath.Join(jirix.Root, subdirBuf.String())
+		pkgPath = filepath.Join(checkout.Root, subdirBuf.String())
 
 		platforms, err := pkg.GetPlatforms()
 		if err != nil {

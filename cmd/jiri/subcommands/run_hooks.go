@@ -49,7 +49,7 @@ func (c *runHooksCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) su
 }
 
 func (c *runHooksCmd) run(ctx context.Context, args []string) (err error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	localProjects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return err
@@ -57,7 +57,7 @@ func (c *runHooksCmd) run(ctx context.Context, args []string) (err error) {
 	if c.attempts < 1 {
 		return jiri.UsageErrorf(ctx, "Number of attempts should be >= 1")
 	}
-	jirix.Attempts = c.attempts
+	checkout.Attempts = c.attempts
 
 	// Get hooks.
 	var hooks project.Hooks
@@ -74,7 +74,7 @@ func (c *runHooksCmd) run(ctx context.Context, args []string) (err error) {
 				return err
 			}
 		}
-		_, hooks, pkgs, err = project.LoadManifestFile(ctx, jirix.JiriManifestFile(), localProjects, c.localManifestProjects)
+		_, hooks, pkgs, err = project.LoadManifestFile(ctx, checkout.JiriManifestFile(), localProjects, c.localManifestProjects)
 	}
 	if err != nil {
 		return err
@@ -82,7 +82,7 @@ func (c *runHooksCmd) run(ctx context.Context, args []string) (err error) {
 
 	// If fetchPackages is true, fetch packages before running hooks in case
 	// the hooks rely on the packages being available in the checkout.
-	if err := project.FilterOptionalProjectsPackages(ctx, jirix.FetchingAttrs, nil, pkgs); err != nil {
+	if err := project.FilterOptionalProjectsPackages(ctx, checkout.FetchingAttrs, nil, pkgs); err != nil {
 		return err
 	}
 	project.FilterPackagesByName(ctx, pkgs, c.packagesToSkip)

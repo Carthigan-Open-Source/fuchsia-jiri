@@ -81,8 +81,8 @@ func MigrateLegacyGroupCache(ctx context.Context, cache *PackageCache) error {
 // MigrateStandaloneToPackageCache adopts package instances from a standalone CIPD checkout (<root>/.cipd)
 // into the package cache (instances/<id>), replicates metadata into .cipd/pkgs, and removes <root>/.cipd.
 func MigrateStandaloneToPackageCache(ctx context.Context, cache *PackageCache) error {
-	jirix := jiri.FromContext(ctx)
-	standaloneCipd := filepath.Join(jirix.Root, ".cipd")
+	checkout := jiri.CheckoutFromContext(ctx)
+	standaloneCipd := filepath.Join(checkout.Root, ".cipd")
 	standalonePkgs := filepath.Join(standaloneCipd, "pkgs")
 	if fi, err := os.Stat(standalonePkgs); err != nil || !fi.IsDir() {
 		return nil
@@ -119,13 +119,13 @@ func MigrateStandaloneToPackageCache(ctx context.Context, cache *PackageCache) e
 // via local hardlinks without downloading.
 // It returns the subset of packages requiring a direct CIPD fetch (e.g. version rolls or uncached packages).
 func MigratePackageCacheToStandalone(ctx context.Context, activePkgs Packages, cache *PackageCache) (Packages, error) {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	fetchPkgs := make(Packages)
 	index, err := LoadWorktreePackageIndex(ctx, activePkgs)
 	if err != nil {
 		return nil, err
 	}
-	dests := index.DestinationsFor(jirix.Root)
+	dests := index.DestinationsFor(checkout.Root)
 
 	for key, pkg := range activePkgs {
 		rel, err := pkg.ResolvePath()
@@ -133,7 +133,7 @@ func MigratePackageCacheToStandalone(ctx context.Context, activePkgs Packages, c
 			fetchPkgs[key] = pkg
 			continue
 		}
-		wsDir := filepath.Join(jirix.Root, rel)
+		wsDir := filepath.Join(checkout.Root, rel)
 		stamp := NewCacheStamp(wsDir)
 
 		var dest WorkspaceDestination

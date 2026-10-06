@@ -47,6 +47,10 @@ type loader struct {
 	manifests        map[string]bool
 	lockfiles        map[string]bool
 	parentFile       string
+
+	// usingImportOverride is set once the root manifest is found to
+	// override an import, which makes conflicting locks expected.
+	usingImportOverride bool
 }
 
 type importTreeNode struct {
@@ -305,14 +309,14 @@ func shortFileName(root, repoPath, file, ref string) string {
 }
 
 func (ld *loader) Load(ctx context.Context, root, repoPath, file, ref, cycleKey string, parentImport *Import, localManifestProjects []string) error {
-	jirix := jiri.FromContext(ctx)
-	jiri.TimerPush(ctx, "load "+shortFileName(jirix.Root, repoPath, file, ref))
+	checkout := jiri.CheckoutFromContext(ctx)
+	jiri.TimerPush(ctx, "load "+shortFileName(checkout.Root, repoPath, file, ref))
 	defer jiri.TimerPop(ctx)
 	return ld.loadNoCycles(ctx, root, repoPath, file, ref, cycleKey, parentImport, localManifestProjects)
 }
 
 func (ld *loader) cloneManifestRepo(ctx context.Context, remote *Import, cacheDirPath string, localManifest bool) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	if !ld.update || localManifest {
 		log.Warningf(ctx, "import %q not found locally, getting from server. Please check your manifest file (default: .jiri_manifest).\nMake sure that the 'name' attributes on the 'import' and 'project' tags match and that there is a corresponding 'project' tag for every 'import' tag.\n\n", remote.Name)
 	}
@@ -347,17 +351,17 @@ func (ld *loader) cloneManifestRepo(ctx context.Context, remote *Import, cacheDi
 		}
 	}
 	opts := []gitutil.CloneOpt{gitutil.ReferenceOpt(cacheDirPath), gitutil.NoCheckoutOpt(true)}
-	if filter := jirix.PartialCloneFilter(p.Remote); filter != "" {
+	if filter := checkout.PartialCloneFilter(p.Remote); filter != "" {
 		opts = append(opts, gitutil.PartialFilterOpt(filter))
 	}
-	if jirix.Dissociate {
+	if checkout.Dissociate {
 		opts = append(opts, gitutil.DissociateOpt(true))
 	}
 	if err := clone(ctx, remoteUrl, path, opts...); err != nil {
 		return err
 	}
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(p.Path))
-	if filter := jirix.PartialCloneFilter(p.Remote); filter != "" && cacheDirPath != "" {
+	if filter := checkout.PartialCloneFilter(p.Remote); filter != "" && cacheDirPath != "" {
 		// Set Cache Remote
 		if err := scm.Config("extensions.partialClone", "origin"); err != nil {
 			return err
@@ -380,7 +384,7 @@ func (ld *loader) cloneManifestRepo(ctx context.Context, remote *Import, cacheDi
 // reaches $JIRI_ROOT. It will only report errors on lockfiles such as unknown format or conflating data.
 // All I/O related errors will be ignored.
 func (ld *loader) loadLockFile(ctx context.Context, repoPath, dir, lockFileName, ref string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	lockfile := filepath.Join(dir, lockFileName)
 	lockKey := lockfile
 	if repoPath != "" {
@@ -390,7 +394,7 @@ func (ld *loader) loadLockFile(ctx context.Context, repoPath, dir, lockFileName,
 		return nil
 	}
 
-	if !(dir == "" || dir == "." || dir == jirix.Root || dir == string(filepath.Separator)) {
+	if !(dir == "" || dir == "." || dir == checkout.Root || dir == string(filepath.Separator)) {
 		if err := ld.loadLockFile(ctx, repoPath, filepath.Dir(dir), lockFileName, ref); err != nil {
 			return err
 		}
@@ -432,7 +436,7 @@ func (ld *loader) loadLockFile(ctx context.Context, repoPath, dir, lockFileName,
 }
 
 func (ld *loader) parseLockData(ctx context.Context, data []byte) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	projectLocks, pkgLocks, _, err := UnmarshalLockEntries(data)
 	if err != nil {
 		return err
@@ -440,7 +444,7 @@ func (ld *loader) parseLockData(ctx context.Context, data []byte) error {
 
 	for k, v := range projectLocks {
 		if projLock, ok := ld.ProjectLocks[k]; ok {
-			if projLock != v && !jirix.UsingImportOverride {
+			if projLock != v && !ld.usingImportOverride {
 				return fmt.Errorf("conflicting project lock entries %+v with %+v", projLock, v)
 			}
 		} else {
@@ -452,7 +456,7 @@ func (ld *loader) parseLockData(ctx context.Context, data []byte) error {
 		if pkgLock, ok := ld.PackageLocks[k]; ok {
 			// Only package locks may conflict during a normal 'jiri resolve'.
 			// Treating conflicts as errors in all other scenarios.
-			if !pkgLock.LockEqual(v) && !jirix.IgnoreLockConflicts && !jirix.UsingImportOverride {
+			if !pkgLock.LockEqual(v) && !checkout.IgnoreLockConflicts && !ld.usingImportOverride {
 				return fmt.Errorf("conflicting package lock entries %+v with %+v", pkgLock, v)
 			}
 		} else {
@@ -464,7 +468,7 @@ func (ld *loader) parseLockData(ctx context.Context, data []byte) error {
 }
 
 func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, parentImport *Import, localManifestProjects []string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	f := file
 	if repoPath != "" {
 		f = filepath.Join(repoPath, file)
@@ -475,14 +479,14 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 	ld.manifests[f] = true
 
 	loadManifestAndLocks := func(ctx context.Context, file string) (*Manifest, error) {
-		jirix := jiri.FromContext(ctx)
+		checkout := jiri.CheckoutFromContext(ctx)
 		if repoPath == "" {
 			m, err := ManifestFromFile(ctx, file)
 			if err != nil {
 				return nil, fmt.Errorf("Error reading from manifest file %s %s:%s:error(%s)", repoPath, ref, file, err)
 			}
-			if jirix.LockfileEnabled {
-				if err := ld.loadLockFile(ctx, repoPath, filepath.Dir(file), jirix.LockfileName, ref); err != nil {
+			if checkout.LockfileEnabled {
+				if err := ld.loadLockFile(ctx, repoPath, filepath.Dir(file), checkout.LockfileName, ref); err != nil {
 					return nil, err
 				}
 			}
@@ -497,8 +501,8 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 		if err != nil {
 			return nil, fmt.Errorf("Error reading from manifest file %s %s:%s:error(%s)", repoPath, ref, file, err)
 		}
-		if jirix.LockfileEnabled {
-			if err := ld.loadLockFile(ctx, repoPath, filepath.Dir(file), jirix.LockfileName, ref); err != nil {
+		if checkout.LockfileEnabled {
+			if err := ld.loadLockFile(ctx, repoPath, filepath.Dir(file), checkout.LockfileName, ref); err != nil {
 				return nil, err
 			}
 		}
@@ -510,10 +514,10 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 		return err
 	}
 
-	if jirix.UsingSnapshot && !jirix.OverrideOptional {
+	if checkout.UsingSnapshot && !checkout.OverrideOptional {
 		// using attributes defined in snapshot file instead of
 		// using predefined ones in jiri init.
-		jirix.FetchingAttrs = m.Attributes
+		checkout.FetchingAttrs = m.Attributes
 	}
 
 	// Add override information
@@ -528,13 +532,11 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 			// Reuse the MakeProjectKey function in case it is changed
 			// in the future.
 			key := p.ProjectKey().String()
-			if !jirix.UsingImportOverride {
-				jirix.UsingImportOverride = true
-			}
+			ld.usingImportOverride = true
 			ld.ImportOverrides[key] = p
 		}
 	} else if len(m.ProjectOverrides)+len(m.ImportOverrides) > 0 {
-		return fmt.Errorf("manifest %q contains overrides but was imported by %q. Overrides are allowed only in the root manifest", shortFileName(jirix.Root, repoPath, file, ref), parentImport)
+		return fmt.Errorf("manifest %q contains overrides but was imported by %q. Overrides are allowed only in the root manifest", shortFileName(checkout.Root, repoPath, file, ref), parentImport)
 	}
 
 	// Use manifest's directory name and file name as default
@@ -621,7 +623,7 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 		project.ComputedAttributes = newAttributes(project.Attributes)
 		project.Attributes = project.ComputedAttributes.String()
 		// Make paths absolute by prepending <root>.
-		project.absolutizePaths(filepath.Join(jirix.Root, root))
+		project.absolutizePaths(filepath.Join(checkout.Root, root))
 
 		if hooks, ok := hookMap[project.Name]; ok {
 			for _, hook := range hooks {
@@ -645,7 +647,7 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 				if project.Revision == "" || project.Revision == "HEAD" {
 					project.Revision = r.Revision
 				} else if r.Revision != project.Revision {
-					return fmt.Errorf("project %q found in %q defines different revision than its corresponding import tag.", key, shortFileName(jirix.Root, repoPath, file, ref))
+					return fmt.Errorf("project %q found in %q defines different revision than its corresponding import tag.", key, shortFileName(checkout.Root, repoPath, file, ref))
 				}
 			}
 			if r.RemoteBranch != "" {
@@ -657,7 +659,7 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 
 		if dup, ok := ld.Projects[key]; ok && !reflect.DeepEqual(dup, project) {
 			// TODO(toddw): Tell the user the other conflicting file.
-			return fmt.Errorf("duplicate project %q found in %q", key, shortFileName(jirix.Root, repoPath, file, ref))
+			return fmt.Errorf("duplicate project %q found in %q", key, shortFileName(checkout.Root, repoPath, file, ref))
 		}
 
 		// Record manifest location.

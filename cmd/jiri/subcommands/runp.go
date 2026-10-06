@@ -285,7 +285,7 @@ func (r *runner) Reduce(mr *simplemr.MR, key string, values []any) error {
 }
 
 func (c *runpCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	if c.interactive {
 		c.collateOutput = false
 	}
@@ -325,8 +325,8 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 		c.collateOutput = true
 	}
 
-	dir := jirix.Cwd
-	if dir == jirix.Root || err != nil {
+	dir := checkout.Cwd
+	if dir == checkout.Root || err != nil {
 		// jiri was run from outside of a project. Let's assume we'll
 		// use all projects if none have been specified via the projects flag.
 		if keysRE == nil {
@@ -417,7 +417,7 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 		mr.NumMappers = 1
 		sort.Sort(keys)
 	} else {
-		mr.NumMappers = int(jirix.Jobs)
+		mr.NumMappers = int(checkout.Jobs)
 	}
 	in, out := make(chan *simplemr.Record, len(mapInputs)), make(chan *simplemr.Record, len(mapInputs))
 	sigch := make(chan os.Signal, 1)

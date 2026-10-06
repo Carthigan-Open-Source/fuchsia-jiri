@@ -69,16 +69,16 @@ func colorFormatGitiStatusLog(ctx context.Context, log string) string {
 }
 
 func (c *statusCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	localProjects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return err
 	}
-	remoteProjects, _, _, err := project.LoadManifestFile(ctx, jirix.JiriManifestFile(), localProjects, nil)
+	remoteProjects, _, _, err := project.LoadManifestFile(ctx, checkout.JiriManifestFile(), localProjects, nil)
 	if err != nil {
 		return err
 	}
-	cwd := jirix.Cwd
+	cwd := checkout.Cwd
 	if c.deleted {
 		for key, localProject := range localProjects {
 			if _, remoteOk := remoteProjects[key]; !remoteOk {

@@ -85,20 +85,20 @@ func (c *updateCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subc
 }
 
 func (c *updateCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	// When operating inside a git worktree, redirect all operations to the
 	// parent repository root so that 'jiri update' updates the parent root's
 	// state rather than mutating checkouts inside the worktree.
-	if jirix.WorktreeParentRoot != "" {
+	if checkout.WorktreeParentRoot != "" {
 		log.Infof(ctx, "Running inside a worktree; "+
 			"updating parent checkout state. To update checkouts "+
 			"in this worktree, run 'jiri worktree sync'.")
-		parentJirix := *jirix
-		parentJirix.Root = jirix.WorktreeParentRoot
-		parentJirix.Cwd = jirix.WorktreeParentRoot
-		parentJirix.WorktreeParentRoot = ""
-		jirix = &parentJirix
-		ctx = jiri.WithX(ctx, jirix)
+		parentCheckout := *checkout
+		parentCheckout.Root = checkout.WorktreeParentRoot
+		parentCheckout.Cwd = checkout.WorktreeParentRoot
+		parentCheckout.WorktreeParentRoot = ""
+		checkout = &parentCheckout
+		ctx = jiri.WithCheckout(ctx, checkout)
 	}
 	if len(args) > 1 {
 		return jiri.UsageErrorf(ctx, "unexpected number of arguments")
@@ -111,13 +111,13 @@ func (c *updateCmd) run(ctx context.Context, args []string) error {
 	if c.attempts < 1 {
 		return jiri.UsageErrorf(ctx, "Number of attempts should be >= 1")
 	}
-	jirix.Attempts = c.attempts
+	checkout.Attempts = c.attempts
 
 	if c.autoupdate {
 		// Try to update Jiri itself.
 		if err := retry.Function(ctx, func() error {
 			return selfupdate.UpdateAndExecute(ctx, c.forceAutoupdate)
-		}, "download jiri binary", retry.AttemptsOpt(jirix.Attempts)); err != nil {
+		}, "download jiri binary", retry.AttemptsOpt(checkout.Attempts)); err != nil {
 			fmt.Fprintf(jiri.Stdout(ctx), "warning: automatic update failed: %v\n", err)
 		}
 	}
@@ -127,12 +127,12 @@ func (c *updateCmd) run(ctx context.Context, args []string) error {
 	}
 
 	if len(args) > 0 {
-		jirix.OverrideOptional = c.overrideOptional
+		checkout.OverrideOptional = c.overrideOptional
 		if err := project.CheckoutSnapshot(ctx, args[0], c.gc, c.runHooks, c.fetchPkgs, c.hookTimeout, c.fetchPkgsTimeout, c.packagesToSkip); err != nil {
 			return err
 		}
 	} else {
-		lastSnapshot := jirix.UpdateHistoryLatestLink()
+		lastSnapshot := checkout.UpdateHistoryLatestLink()
 		duration := time.Duration(0)
 		if info, err := os.Stat(lastSnapshot); err == nil {
 			duration = time.Since(info.ModTime())

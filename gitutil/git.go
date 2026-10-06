@@ -57,7 +57,7 @@ func (ge GitError) Error() string {
 }
 
 type Git struct {
-	jirix     *jiri.X
+	checkout  *jiri.Checkout
 	logger    *log.Logger
 	environ   map[string]string
 	opts      map[string]string
@@ -102,8 +102,8 @@ const (
 
 // New is the Git factory.
 func New(ctx context.Context, opts ...gitOpt) *Git {
-	jirix := jiri.FromContext(ctx)
-	rootDir := jirix.Cwd
+	checkout := jiri.CheckoutFromContext(ctx)
+	rootDir := checkout.Cwd
 	userName := ""
 	userEmail := ""
 	env := map[string]string{}
@@ -136,7 +136,7 @@ func New(ctx context.Context, opts ...gitOpt) *Git {
 	}
 
 	return &Git{
-		jirix:     jirix,
+		checkout:  checkout,
 		logger:    log.FromContext(ctx),
 		environ:   jiri.EnvVars(ctx),
 		opts:      env,
@@ -303,13 +303,13 @@ func (g *Git) GetAllBranchesInfo() ([]Branch, error) {
 
 // IsRevAvailable checks if a commit hash is available locally.
 func (g *Git) IsRevAvailable(ctx context.Context, remote, rev string) bool {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	// If it wants HEAD, always fetch.
 	if rev == "HEAD" {
 		return false
 	}
 	// Ensure the revision is present.
-	if jirix.PartialCloneFilter(remote) != "" {
+	if checkout.PartialCloneFilter(remote) != "" {
 		currentRevision, err := g.CurrentRevision()
 		if err != nil {
 			log.Errorf(ctx, "could not get current revision\n")
@@ -1585,7 +1585,7 @@ func (g *Git) runGit(stdout, stderr io.Writer, args ...string) error {
 	// fetch recursion enabled globally.
 	config["submodule.recurse"] = "false"
 	config["fetch.recurseSubmodules"] = "false"
-	if g.jirix.OffloadPackfiles {
+	if g.checkout.OffloadPackfiles {
 		config["fetch.uriprotocols"] = "https"
 	}
 

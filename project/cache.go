@@ -31,8 +31,8 @@ import (
 //   - Workspace Hardlink Forest Construction: Projects clean hardlink forests from cached
 //     instances into each workspace destination directory and writes .jiri_cache_hash as an atomic JSON stamp.
 func RunUnifiedPackageCachePipeline(ctx context.Context, activePkgs Packages, fetchTimeout uint) error {
-	jirix := jiri.FromContext(ctx)
-	cache := NewPackageCache(jirix.PackageCacheDir())
+	checkout := jiri.CheckoutFromContext(ctx)
+	cache := NewPackageCache(checkout.PackageCacheDir())
 
 	// Acquire exclusive lock on .cache.lock covering all migrations and pipeline stages.
 	unlock, err := cache.Lock()
@@ -43,7 +43,7 @@ func RunUnifiedPackageCachePipeline(ctx context.Context, activePkgs Packages, fe
 
 	// If package cache is disabled in a standalone checkout, manage packages directly
 	// while reusing any existing local files or cached instances without re-downloading.
-	if !jirix.PackageCacheEnabled && !jirix.IsWorktree() {
+	if !checkout.PackageCacheEnabled && !checkout.IsWorktree() {
 		fetchPkgs, err := MigratePackageCacheToStandalone(ctx, activePkgs, cache)
 		if err != nil {
 			return err
@@ -73,8 +73,8 @@ func RunUnifiedPackageCachePipeline(ctx context.Context, activePkgs Packages, fe
 	}
 
 	// Workspace Hardlink Forest Construction (workspace_destination.go)
-	for _, dest := range index.DestinationsFor(jirix.Root) {
-		if err := dest.Link(ctx, jirix.Root, cache); err != nil {
+	for _, dest := range index.DestinationsFor(checkout.Root) {
+		if err := dest.Link(ctx, checkout.Root, cache); err != nil {
 			return fmt.Errorf("failed to link destination %s: %w", dest.RelPath, err)
 		}
 	}
@@ -85,20 +85,20 @@ func RunUnifiedPackageCachePipeline(ctx context.Context, activePkgs Packages, fe
 // fetchPackagesWithoutPackageCache fetches the given packages directly into the
 // checkout root without using the shared package cache. It generates an ensure
 // file (and version file if lockfile is enabled) and runs CIPD ensure directly
-// against jirix.Root.
+// against checkout.Root.
 func fetchPackagesWithoutPackageCache(ctx context.Context, pkgs Packages, allPkgs Packages, fetchTimeout uint) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	if len(pkgs) == 0 {
 		return nil
 	}
 
-	ensureFilePath, err := generateEnsureFile(ctx, pkgs, !jirix.LockfileEnabled || jirix.UsingSnapshot, "")
+	ensureFilePath, err := generateEnsureFile(ctx, pkgs, !checkout.LockfileEnabled || checkout.UsingSnapshot, "")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(ensureFilePath)
 
-	if jirix.LockfileEnabled && !jirix.UsingSnapshot {
+	if checkout.LockfileEnabled && !checkout.UsingSnapshot {
 		versionFilePath, err := generateVersionFile(ctx, ensureFilePath, pkgs)
 		if err != nil {
 			return err
@@ -106,12 +106,12 @@ func fetchPackagesWithoutPackageCache(ctx context.Context, pkgs Packages, allPkg
 		defer os.Remove(versionFilePath)
 	}
 
-	return cipd.Ensure(ctx, ensureFilePath, jirix.Root, fetchTimeout)
+	return cipd.Ensure(ctx, ensureFilePath, checkout.Root, fetchTimeout)
 }
 
 // garbageCollectObsoletePrebuilt walks the prebuilt directory and removes obsolete cached prebuilts or dangling symlinks.
 func garbageCollectObsoletePrebuilt(ctx context.Context, pkgs Packages) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	neededRelPaths := make(map[string]bool)
 	for _, p := range pkgs {
 		relPath, err := p.ResolvePath()
@@ -121,12 +121,12 @@ func garbageCollectObsoletePrebuilt(ctx context.Context, pkgs Packages) error {
 		neededRelPaths[filepath.Clean(relPath)] = true
 	}
 
-	prebuiltDir := filepath.Join(jirix.Root, "prebuilt")
+	prebuiltDir := filepath.Join(checkout.Root, "prebuilt")
 	if fi, err := os.Stat(prebuiltDir); err != nil || !fi.IsDir() {
 		return nil
 	}
 
-	cacheDir := jirix.PackageCacheDir()
+	cacheDir := checkout.PackageCacheDir()
 	cachePrefix := ""
 	if cacheDir != "" {
 		cachePrefix = filepath.Clean(cacheDir) + string(filepath.Separator)
@@ -144,7 +144,7 @@ func garbageCollectObsoletePrebuilt(ctx context.Context, pkgs Packages) error {
 			if path == prebuiltDir {
 				return nil
 			}
-			rel, err := filepath.Rel(jirix.Root, path)
+			rel, err := filepath.Rel(checkout.Root, path)
 			if err != nil {
 				return filepath.SkipDir
 			}
@@ -179,7 +179,7 @@ func garbageCollectObsoletePrebuilt(ctx context.Context, pkgs Packages) error {
 
 // cleanObsoletePrebuiltSymlink removes obsolete or broken symlinks in the prebuilt directory.
 func cleanObsoletePrebuiltSymlink(ctx context.Context, path, cachePrefix string, neededRelPaths map[string]bool) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	target, err := os.Readlink(path)
 	if err != nil {
 		return nil
@@ -196,7 +196,7 @@ func cleanObsoletePrebuiltSymlink(ctx context.Context, path, cachePrefix string,
 		return nil
 	}
 
-	rel, err := filepath.Rel(jirix.Root, path)
+	rel, err := filepath.Rel(checkout.Root, path)
 	if err != nil {
 		return nil
 	}

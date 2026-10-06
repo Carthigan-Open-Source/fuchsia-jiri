@@ -32,7 +32,7 @@ func makeProjects(t *testing.T, fake *jiritest.FakeJiriRoot) []*project.Project 
 		}
 		p := project.Project{
 			Name:         projectPath,
-			Path:         filepath.Join(fake.X.Root, projectPath),
+			Path:         filepath.Join(fake.Checkout.Root, projectPath),
 			Remote:       fake.Projects[projectPath],
 			RemoteBranch: "main",
 		}

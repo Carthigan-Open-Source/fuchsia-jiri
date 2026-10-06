@@ -16,7 +16,7 @@ func TestRunStateSharedByDerivedContexts(t *testing.T) {
 
 	// Re-rooting at another checkout must not lose failures or cleanups
 	// registered against the derived context.
-	derived := WithX(ctx, &X{Root: "/other"})
+	derived := WithCheckout(ctx, &Checkout{Root: "/other"})
 	IncrementFailures(derived)
 	AddCleanup(derived, func() { ran = append(ran, "derived") })
 	MarkOverridesWarned(derived)

@@ -69,8 +69,8 @@ func TestGroupProjectsByDepth(t *testing.T) {
 }
 
 func TestRunProjectsParallel(t *testing.T) {
-	jirix := &jiri.X{}
-	jirix.Jobs = 2
+	checkout := &jiri.Checkout{}
+	checkout.Jobs = 2
 
 	projects := []Project{
 		{Name: "p1"},
@@ -81,7 +81,7 @@ func TestRunProjectsParallel(t *testing.T) {
 	// Test successful run
 	var mu sync.Mutex
 	var processed []string
-	err := runProjectsParallel(jiri.WithX(t.Context(), jirix), projects, func(p Project) error {
+	err := runProjectsParallel(jiri.WithCheckout(t.Context(), checkout), projects, func(p Project) error {
 		mu.Lock()
 		processed = append(processed, p.Name)
 		mu.Unlock()
@@ -96,7 +96,7 @@ func TestRunProjectsParallel(t *testing.T) {
 	}
 
 	// Test error collection
-	err = runProjectsParallel(jiri.WithX(t.Context(), jirix), projects, func(p Project) error {
+	err = runProjectsParallel(jiri.WithCheckout(t.Context(), checkout), projects, func(p Project) error {
 		if p.Name == "p2" || p.Name == "p3" {
 			return errors.New("error: " + p.Name)
 		}
@@ -113,8 +113,8 @@ func TestRunProjectsParallel(t *testing.T) {
 }
 
 func TestRunProjectsParallelWithDepth(t *testing.T) {
-	jirix := &jiri.X{}
-	jirix.Jobs = 2
+	checkout := &jiri.Checkout{}
+	checkout.Jobs = 2
 
 	rootPath := "/root"
 	projects := []Project{
@@ -127,7 +127,7 @@ func TestRunProjectsParallelWithDepth(t *testing.T) {
 	// Test normal order (shallower to deeper)
 	var mu sync.Mutex
 	var processed []string
-	err := runProjectsParallelWithDepth(jiri.WithX(t.Context(), jirix), projects, rootPath, false /*reverse*/, func(p Project) error {
+	err := runProjectsParallelWithDepth(jiri.WithCheckout(t.Context(), checkout), projects, rootPath, false /*reverse*/, func(p Project) error {
 		mu.Lock()
 		processed = append(processed, p.Name)
 		mu.Unlock()
@@ -161,7 +161,7 @@ func TestRunProjectsParallelWithDepth(t *testing.T) {
 
 	// Test reverse order (deeper to shallower)
 	processed = nil
-	err = runProjectsParallelWithDepth(jiri.WithX(t.Context(), jirix), projects, rootPath, true /*reverse*/, func(p Project) error {
+	err = runProjectsParallelWithDepth(jiri.WithCheckout(t.Context(), checkout), projects, rootPath, true /*reverse*/, func(p Project) error {
 		mu.Lock()
 		processed = append(processed, p.Name)
 		mu.Unlock()

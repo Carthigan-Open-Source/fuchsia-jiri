@@ -38,7 +38,7 @@ func createBranchProjects(t *testing.T, fake *jiritest.FakeJiriRoot, numProjects
 		}
 		p := project.Project{
 			Name:   name,
-			Path:   filepath.Join(fake.X.Root, path),
+			Path:   filepath.Join(fake.Checkout.Root, path),
 			Remote: fake.Projects[name],
 		}
 		localProjects = append(localProjects, p)
@@ -78,7 +78,7 @@ func TestBranch(t *testing.T) {
 	relativePath := make([]string, numProjects)
 	for i, p := range localProjects {
 		var err error
-		relativePath[i], err = filepath.Rel(fake.X.Root, p.Path)
+		relativePath[i], err = filepath.Rel(fake.Checkout.Root, p.Path)
 		if err != nil {
 			t.Fatal(err)
 		}

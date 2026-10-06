@@ -48,7 +48,7 @@ func createCommits(t *testing.T, fake *jiritest.FakeJiriRoot, localProjects []pr
 		writeFile(t, fake.Context(), fake.Projects[localProject.Name], "file3"+strconv.Itoa(i), "file3"+strconv.Itoa(i))
 		file3CommitRev, _ := gitRemote.CurrentRevision()
 		latestCommitRevs = append(latestCommitRevs, file3CommitRev)
-		relativePath, _ := filepath.Rel(fake.X.Cwd, localProject.Path)
+		relativePath, _ := filepath.Rel(fake.Checkout.Cwd, localProject.Path)
 		relativePaths = append(relativePaths, relativePath)
 	}
 	return file1CommitRevs, file2CommitRevs, latestCommitRevs, relativePaths
@@ -64,7 +64,7 @@ func createProjects(t *testing.T, fake *jiritest.FakeJiriRoot, numProjects int) 
 		}
 		p := project.Project{
 			Name:   name,
-			Path:   filepath.Join(fake.X.Root, path),
+			Path:   filepath.Join(fake.Checkout.Root, path),
 			Remote: fake.Projects[name],
 		}
 		localProjects = append(localProjects, p)

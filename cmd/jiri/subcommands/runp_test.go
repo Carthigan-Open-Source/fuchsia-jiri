@@ -33,7 +33,7 @@ func addProjects(t *testing.T, fake *jiritest.FakeJiriRoot) []*project.Project {
 		}
 		p := project.Project{
 			Name:         projectPath,
-			Path:         filepath.Join(fake.X.Root, projectPath),
+			Path:         filepath.Join(fake.Checkout.Root, projectPath),
 			Remote:       fake.Projects[projectPath],
 			RemoteBranch: "main",
 		}
@@ -76,7 +76,7 @@ func TestRunP(t *testing.T) {
 		paths = append(paths, p.Path)
 	}
 
-	fake.X.Cwd = projects[0].Path
+	fake.Checkout.Cwd = projects[0].Path
 	cmd := runpCmd{
 		cmdBase:        cmdBase{jiri.TopLevelFlags{DebugVerbose: true}},
 		collateOutput:  true,
@@ -216,7 +216,7 @@ func TestRunP(t *testing.T) {
 	git(rc).CreateAndCheckoutBranch("b2")
 	git(t1).CreateAndCheckoutBranch("a1")
 
-	fake.X.Cwd = rc
+	fake.Checkout.Cwd = rc
 
 	// Just the projects with branch b2.
 	cmd = runpCmd{

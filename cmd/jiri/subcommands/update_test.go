@@ -15,13 +15,13 @@ import (
 
 func TestUpdateGC(t *testing.T) {
 	fake := jiritest.NewFakeJiriRoot(t)
-	fake.X.Attempts = 1
+	fake.Checkout.Attempts = 1
 
 	// Enable cache
-	fake.X.PackageCacheEnabled = true
+	fake.Checkout.PackageCacheEnabled = true
 
 	// Create an obsolete cached prebuilt directory
-	obsoleteDir := filepath.Join(fake.X.Root, "prebuilt", "obsolete_tool")
+	obsoleteDir := filepath.Join(fake.Checkout.Root, "prebuilt", "obsolete_tool")
 	if err := os.MkdirAll(obsoleteDir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -55,12 +55,12 @@ func TestUpdateGC(t *testing.T) {
 
 func TestUpdateInWorktree(t *testing.T) {
 	fake := jiritest.NewFakeJiriRoot(t)
-	fake.X.Attempts = 1
+	fake.Checkout.Attempts = 1
 
-	parentRoot := fake.X.Root
+	parentRoot := fake.Checkout.Root
 	wtRoot := filepath.Join(parentRoot, "fake_worktree")
 
-	wtX := *fake.X
+	wtX := *fake.Checkout
 	wtX.Root = wtRoot
 	wtX.Cwd = wtRoot
 	wtX.WorktreeParentRoot = parentRoot
@@ -72,7 +72,7 @@ func TestUpdateInWorktree(t *testing.T) {
 		rebaseTracked: true,
 	}
 
-	if err := cmd.run(jiri.WithX(fake.Context(), &wtX), []string{}); err != nil {
+	if err := cmd.run(jiri.WithCheckout(fake.Context(), &wtX), []string{}); err != nil {
 		t.Fatalf("update command in worktree failed: %v", err)
 	}
 }

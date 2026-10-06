@@ -81,7 +81,7 @@ func (c *uploadCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subc
 
 // runUpload is a wrapper that pushes the changes to gerrit for review.
 func (c *uploadCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	refToUpload := "HEAD"
 	if len(args) == 1 {
 		refToUpload = args[0]
@@ -91,14 +91,14 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 	if c.multipart && refToUpload != "HEAD" {
 		return jiri.UsageErrorf(ctx, "can only use HEAD as <ref> when using -multipart flag.")
 	}
-	cwd := jirix.Cwd
+	cwd := checkout.Cwd
 	if evaluated, err := filepath.EvalSymlinks(cwd); err == nil {
 		cwd = evaluated
 	}
 	var p *project.Project
-	// Walk up the path until we find a project at that path, or hit the jirix.Root parent.
+	// Walk up the path until we find a project at that path, or hit the checkout.Root parent.
 	// Note that we can't just compare path prefixes because of soft links.
-	for cwd != filepath.Dir(jirix.Root) && cwd != string(filepath.Separator) {
+	for cwd != filepath.Dir(checkout.Root) && cwd != string(filepath.Separator) {
 		if isLocal, err := project.IsLocalProject(ctx, cwd); err != nil {
 			return fmt.Errorf("Error while checking for local project at path %q: %s", cwd, err)
 		} else if !isLocal {
@@ -182,7 +182,7 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 		relativePath string
 	}
 	var gerritPushOptions []GerritPushOption
-	remoteProjects, _, _, err := project.LoadManifestFile(ctx, jirix.JiriManifestFile(), localProjects, nil)
+	remoteProjects, _, _, err := project.LoadManifestFile(ctx, checkout.JiriManifestFile(), localProjects, nil)
 	if err != nil {
 		return err
 	}

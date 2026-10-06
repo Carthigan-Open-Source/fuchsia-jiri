@@ -77,7 +77,7 @@ func (c *overrideCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) su
 }
 
 func (c *overrideCmd) run(ctx context.Context, args []string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	if c.delete && c.list {
 		return jiri.UsageErrorf(ctx, "cannot use -delete and -list together")
 	}
@@ -91,14 +91,14 @@ func (c *overrideCmd) run(ctx context.Context, args []string) error {
 	}
 
 	// Initialize manifest.
-	manifestExists, err := isFile(jirix.JiriManifestFile())
+	manifestExists, err := isFile(checkout.JiriManifestFile())
 	if err != nil {
 		return err
 	}
 	if !manifestExists {
-		return fmt.Errorf("'%s' does not exist", jirix.JiriManifestFile())
+		return fmt.Errorf("'%s' does not exist", checkout.JiriManifestFile())
 	}
-	manifest, err := project.ManifestFromFile(ctx, jirix.JiriManifestFile())
+	manifest, err := project.ManifestFromFile(ctx, checkout.JiriManifestFile())
 	if err != nil {
 		return err
 	}
@@ -233,5 +233,5 @@ func (c *overrideCmd) run(ctx context.Context, args []string) error {
 
 	// There's no error checking when writing the .jiri_manifest file;
 	// errors will be reported when "jiri update" is run.
-	return manifest.ToFile(ctx, jirix.JiriManifestFile())
+	return manifest.ToFile(ctx, checkout.JiriManifestFile())
 }

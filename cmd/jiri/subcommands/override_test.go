@@ -301,7 +301,7 @@ func TestOverride(t *testing.T) {
 
 func testOverride(t *testing.T, test overrideTestCase) error {
 	ctx := xtest.NewContext(t)
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 
 	// Create a .jiri_manifest file which imports the manifest created above.
 	manifest := project.Manifest{
@@ -313,11 +313,11 @@ func testOverride(t *testing.T, test overrideTestCase) error {
 			},
 		},
 	}
-	if err := manifest.ToFile(ctx, jirix.JiriManifestFile()); err != nil {
+	if err := manifest.ToFile(ctx, checkout.JiriManifestFile()); err != nil {
 		t.Fatal(err)
 	}
 
-	filename := filepath.Join(jirix.Root, ".jiri_manifest")
+	filename := filepath.Join(checkout.Root, ".jiri_manifest")
 
 	// Set up an existing file if it was specified.
 	if test.Exist != "" {

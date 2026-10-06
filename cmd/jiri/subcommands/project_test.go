@@ -34,7 +34,7 @@ func TestProjectIgnoresByAttribute(t *testing.T) {
 		}
 		p := project.Project{
 			Name:       name,
-			Path:       filepath.Join(fake.X.Root, path),
+			Path:       filepath.Join(fake.Checkout.Root, path),
 			Remote:     fake.Projects[name],
 			Attributes: attributes,
 		}
@@ -58,7 +58,7 @@ func TestProjectIgnoresByAttribute(t *testing.T) {
 	}
 
 	// Try default mode
-	fake.X.FetchingAttrs = ""
+	fake.Checkout.FetchingAttrs = ""
 	fake.UpdateUniverse(true)
 
 	outputPath := filepath.Join(t.TempDir(), "output.json")
@@ -88,7 +88,7 @@ func TestProjectIgnoresByAttribute(t *testing.T) {
 	}
 
 	// Try attributes
-	fake.X.FetchingAttrs = "optional"
+	fake.Checkout.FetchingAttrs = "optional"
 	fake.UpdateUniverse(true)
 
 	if err := cmd.run(fake.Context(), []string{}); err != nil {

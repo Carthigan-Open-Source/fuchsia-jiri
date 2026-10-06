@@ -114,7 +114,7 @@ func (c *editCmd) run(ctx context.Context, args []string) error {
 }
 
 func (c *editCmd) writeManifest(ctx context.Context, manifestPath, manifestContent string, projects map[string]string) error {
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 	// Create a temp dir to save backedup lockfiles
 	tempDir, err := os.MkdirTemp("", "jiri_lockfile")
 	if err != nil {
@@ -135,9 +135,9 @@ func (c *editCmd) writeManifest(ctx context.Context, manifestPath, manifestConte
 	}
 
 	isLockfileDir := func(ctx context.Context, s string) bool {
-		jirix := jiri.FromContext(ctx)
+		checkout := jiri.CheckoutFromContext(ctx)
 		switch s {
-		case "", ".", jirix.Root, string(filepath.Separator):
+		case "", ".", checkout.Root, string(filepath.Separator):
 			return false
 		}
 		return true
@@ -147,7 +147,7 @@ func (c *editCmd) writeManifest(ctx context.Context, manifestPath, manifestConte
 		// Search lockfiles and update
 		dir := manifestPath
 		for ; isLockfileDir(ctx, dir); dir = path.Dir(dir) {
-			lockfile := path.Join(path.Dir(dir), jirix.LockfileName)
+			lockfile := path.Join(path.Dir(dir), checkout.LockfileName)
 
 			if _, err := os.Stat(lockfile); err != nil {
 				log.Debugf(ctx, "lockfile could not be accessed at %q due to error %v", lockfile, err)

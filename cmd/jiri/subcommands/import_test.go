@@ -351,16 +351,16 @@ func TestImport(t *testing.T) {
 
 func testImport(t *testing.T, test importTestCase) error {
 	ctx := xtest.NewContext(t)
-	jirix := jiri.FromContext(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
 
 	// Temporary directory in which to run `jiri import`.
 	tmpDir := t.TempDir()
 
-	manifestPath := filepath.Join(jirix.Root, ".jiri_manifest")
+	manifestPath := filepath.Join(checkout.Root, ".jiri_manifest")
 
 	// Set up manfile for the local file import tests.  It should exist in both
 	// the tmpDir (for ../manfile tests) and jiriRoot.
-	for _, dir := range []string{tmpDir, jirix.Root} {
+	for _, dir := range []string{tmpDir, checkout.Root} {
 		if err := os.WriteFile(filepath.Join(dir, "manfile"), nil, 0644); err != nil {
 			return err
 		}
