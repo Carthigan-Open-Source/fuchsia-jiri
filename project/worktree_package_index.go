@@ -6,6 +6,7 @@ package project
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -158,7 +159,7 @@ func collectWorkspaceDestinations(jirix *jiri.X, pkgs Packages) ([]WorkspaceDest
 		if err != nil {
 			return nil, err
 		}
-		resolved, err := cipd.ResolveEnsureFile(jirix, ensureFilePath)
+		resolved, err := cipd.ResolveEnsureFile(jiri.WithX(context.TODO(), jirix), ensureFilePath)
 		os.Remove(ensureFilePath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve unpinned packages: %w", err)

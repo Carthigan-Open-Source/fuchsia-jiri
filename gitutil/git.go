@@ -6,6 +6,7 @@ package gitutil
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -97,7 +98,8 @@ const (
 )
 
 // New is the Git factory.
-func New(jirix *jiri.X, opts ...gitOpt) *Git {
+func New(ctx context.Context, opts ...gitOpt) *Git {
+	jirix := jiri.FromContext(ctx)
 	rootDir := jirix.Cwd
 	userName := ""
 	userEmail := ""
@@ -295,7 +297,8 @@ func (g *Git) GetAllBranchesInfo() ([]Branch, error) {
 }
 
 // IsRevAvailable checks if a commit hash is available locally.
-func (g *Git) IsRevAvailable(jirix *jiri.X, remote, rev string) bool {
+func (g *Git) IsRevAvailable(ctx context.Context, remote, rev string) bool {
+	jirix := jiri.FromContext(ctx)
 	// If it wants HEAD, always fetch.
 	if rev == "HEAD" {
 		return false

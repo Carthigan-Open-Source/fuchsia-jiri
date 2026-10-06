@@ -5,6 +5,7 @@
 package project
 
 import (
+	"context"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -87,7 +88,7 @@ func (op createOperation) Kind() string {
 func (op createOperation) checkoutProject(jirix *jiri.X, cache string) error {
 	var err error
 	remote := rewriteRemote(jirix, op.project.Remote)
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(op.project.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(op.project.Path))
 	// Hack to make fuchsia.git happen
 	if op.destination == jirix.Root {
 		if err = scm.Init(op.destination); err != nil {
@@ -135,7 +136,7 @@ func (op createOperation) checkoutProject(jirix *jiri.X, cache string) error {
 			// https://github.com/git/git/blob/main/builtin/clone.c#L1399 for
 			// more details.
 			opts := []gitutil.RepackOpt{gitutil.RepackAllOpt(true), gitutil.RemoveRedundantOpt(true)}
-			if err := gitutil.New(jirix).Repack(opts...); err != nil {
+			if err := gitutil.New(jiri.WithX(context.TODO(), jirix)).Repack(opts...); err != nil {
 				return err
 			}
 			if err := os.Remove(filepath.Join(op.destination, ".git/objects/info/alternates")); err != nil {
@@ -188,7 +189,7 @@ func (op createOperation) checkoutProject(jirix *jiri.X, cache string) error {
 	if branches, _, err := scm.GetBranches(); err != nil {
 		jirix.Logger.Warningf("not able to get branches for newly created project %s(%s)\n\n", op.project.Name, op.project.Path)
 	} else {
-		scm := gitutil.New(jirix, gitutil.RootDirOpt(op.project.Path))
+		scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(op.project.Path))
 		for _, b := range branches {
 			if err := scm.DeleteBranch(b); err != nil {
 				jirix.Logger.Warningf("not able to delete branch %s for project %s(%s)\n\n", b, op.project.Name, op.project.Path)
@@ -272,7 +273,7 @@ func (op deleteOperation) Run(jirix *jiri.X) error {
 	}
 	// Never delete projects with non-main branches, uncommitted work,
 	// untracked content, or active worktrees.
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(op.project.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(op.project.Path))
 	branches, _, err := scm.GetBranches()
 	if err != nil {
 		return fmt.Errorf("Cannot get branches for project %q: %s", op.Project().Name, err)
@@ -369,7 +370,7 @@ func hasWorktrees(jirix *jiri.X, proj Project) (bool, error) {
 	// up. Pruning ensures we don't have false positives when checking for
 	// active worktrees, allowing Jiri to correctly GC the parent repository
 	// when all worktrees are gone.
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(proj.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(proj.Path))
 	if err := scm.WorktreePrune(); err != nil {
 		return false, err
 	}
@@ -500,7 +501,7 @@ func (op changeRemoteOperation) Run(jirix *jiri.X) error {
 		jirix.Logger.Warningf("Project %s(%s) won't be updated due to its local-config. It has a changed remote\n\n", op.project.Name, op.project.Path)
 		return nil
 	}
-	git := gitutil.New(jirix, gitutil.RootDirOpt(op.project.Path))
+	git := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(op.project.Path))
 	tempRemote := "new-remote-origin"
 	remote := rewriteRemote(jirix, op.project.Remote)
 	if err := git.AddRemote(tempRemote, remote); err != nil {

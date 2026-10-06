@@ -127,7 +127,7 @@ func (c *uploadCmd) run(jirix *jiri.X, args []string) error {
 		}
 		currentBranch = c.branch
 	} else {
-		scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
+		scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(p.Path))
 		if !scm.IsOnBranch() {
 			if c.multipart {
 				return fmt.Errorf("Current project is not on any branch. Multipart uploads require project to be on a branch.")
@@ -156,7 +156,7 @@ func (c *uploadCmd) run(jirix *jiri.X, args []string) error {
 	}
 	if c.multipart {
 		for _, project := range localProjects {
-			scm := gitutil.New(jirix, gitutil.RootDirOpt(project.Path))
+			scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path))
 			if scm.IsOnBranch() {
 				branch, err := scm.CurrentBranchName()
 				if err != nil {
@@ -185,14 +185,14 @@ func (c *uploadCmd) run(jirix *jiri.X, args []string) error {
 		return err
 	}
 	for _, project := range projectsToProcess {
-		scm := gitutil.New(jirix, gitutil.RootDirOpt(project.Path))
+		scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path))
 		relativePath, err := filepath.Rel(cwd, project.Path)
 		if err != nil {
 			// Just use the full path if an error occurred.
 			relativePath = project.Path
 		}
 		if c.rebase {
-			if changes, err := gitutil.New(jirix, gitutil.RootDirOpt(project.Path)).HasUncommittedChanges(); err != nil {
+			if changes, err := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path)).HasUncommittedChanges(); err != nil {
 				return err
 			} else if changes {
 				return fmt.Errorf("Project %s(%s) has uncommitted changes, please commit them or stash them. Cannot rebase before pushing.", project.Name, relativePath)
@@ -236,7 +236,7 @@ func (c *uploadCmd) run(jirix *jiri.X, args []string) error {
 	// Rebase all projects before pushing
 	if c.rebase {
 		for _, gerritPushOption := range gerritPushOptions {
-			scm := gitutil.New(jirix, gitutil.RootDirOpt(gerritPushOption.Project.Path))
+			scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(gerritPushOption.Project.Path))
 			if err := scm.Fetch("origin"); err != nil {
 				return err
 			}
@@ -252,7 +252,7 @@ func (c *uploadCmd) run(jirix *jiri.X, args []string) error {
 
 	for _, gerritPushOption := range gerritPushOptions {
 		fmt.Fprintf(jirix.Stdout(), "Pushing project %s(%s)\n", gerritPushOption.Project.Name, gerritPushOption.relativePath)
-		if err := gerrit.Push(jirix, gerritPushOption.Project.Path, gerritPushOption.CLOpts); err != nil {
+		if err := gerrit.Push(jiri.WithX(context.TODO(), jirix), gerritPushOption.Project.Path, gerritPushOption.CLOpts); err != nil {
 			if strings.Contains(err.Error(), "(no new changes)") {
 				if gitErr, ok := err.(gerrit.PushError); ok {
 					fmt.Fprintf(jirix.Stdout(), "%s", gitErr.Output)

@@ -9,6 +9,7 @@ package gerrit
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -87,7 +88,8 @@ type Gerrit struct {
 }
 
 // New is the Gerrit factory.
-func New(jirix *jiri.X, host *url.URL) *Gerrit {
+func New(ctx context.Context, host *url.URL) *Gerrit {
+	jirix := jiri.FromContext(ctx)
 	return &Gerrit{
 		host:  host,
 		jirix: jirix,
@@ -96,7 +98,7 @@ func New(jirix *jiri.X, host *url.URL) *Gerrit {
 
 // PostReview posts a review to the given Gerrit reference.
 func (g *Gerrit) PostReview(ref string, message string, labels map[string]string) (e error) {
-	cred, err := hostCredentials(g.jirix, g.host)
+	cred, err := hostCredentials(jiri.WithX(context.TODO(), g.jirix), g.host)
 	if err != nil {
 		return err
 	}
@@ -147,7 +149,7 @@ type Topic struct {
 
 // SetTopic sets the topic of the given Gerrit reference.
 func (g *Gerrit) SetTopic(cl string, opts CLOpts) (e error) {
-	cred, err := hostCredentials(g.jirix, g.host)
+	cred, err := hostCredentials(jiri.WithX(context.TODO(), g.jirix), g.host)
 	if err != nil {
 		return err
 	}
@@ -371,7 +373,7 @@ func (g *Gerrit) Query(query string) (_ CLList, e error) {
 		return nil, err
 	}
 	u.Path = "/changes/"
-	cred, _ := hostCredentials(g.jirix, g.host)
+	cred, _ := hostCredentials(jiri.WithX(context.TODO(), g.jirix), g.host)
 	if cred != nil {
 		// Gerrit requires prefixing the endpoint URL with /a/ for authentication.
 		u.Path = "/a" + u.Path
@@ -425,7 +427,7 @@ func (g *Gerrit) GetRelatedChanges(changeNumber int, revisionId string) (*Relate
 		return nil, err
 	}
 	u.Path = fmt.Sprintf("/changes/%d/revisions/%s/related", changeNumber, revisionId)
-	cred, _ := hostCredentials(g.jirix, g.host)
+	cred, _ := hostCredentials(jiri.WithX(context.TODO(), g.jirix), g.host)
 	if cred != nil {
 		// Gerrit requires prefixing the endpoint URL with /a/ for authentication.
 		u.Path = "/a" + u.Path
@@ -478,7 +480,7 @@ func (g *Gerrit) GetChangeURL(changeNumber int) string {
 
 // Submit submits the given changelist through Gerrit.
 func (g *Gerrit) Submit(changeID string) (e error) {
-	cred, err := hostCredentials(g.jirix, g.host)
+	cred, err := hostCredentials(jiri.WithX(context.TODO(), g.jirix), g.host)
 	if err != nil {
 		return err
 	}
@@ -577,7 +579,8 @@ func (ge PushError) Error() string {
 }
 
 // Push pushes the current branch to Gerrit.
-func Push(jirix *jiri.X, dir string, clOpts CLOpts) error {
+func Push(ctx context.Context, dir string, clOpts CLOpts) error {
+	jirix := jiri.FromContext(ctx)
 	refToUpload := "HEAD"
 	if clOpts.RefToUpload != "" {
 		refToUpload = clOpts.RefToUpload

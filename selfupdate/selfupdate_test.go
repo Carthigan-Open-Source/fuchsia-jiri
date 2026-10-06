@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/jiritest/xtest"
@@ -29,7 +30,7 @@ func TestGetCurrentCommit(t *testing.T) {
 	jirix := xtest.NewX(t)
 	repoDir := t.TempDir()
 
-	g := gitutil.New(jirix, gitutil.RootDirOpt(repoDir))
+	g := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(repoDir))
 	if err := g.Init(repoDir); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +48,7 @@ func TestGetCurrentCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := getCurrentCommit(jirix, repoDir)
+	got, err := getCurrentCommit(jiri.WithX(t.Context(), jirix), repoDir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -126,7 +126,7 @@ func (c *statusCmd) run(jirix *jiri.X, args []string) error {
 			continue
 		}
 		revisionMessage := ""
-		git := gitutil.New(jirix, gitutil.RootDirOpt(state.Project.Path))
+		git := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(state.Project.Path))
 		currentLog, err := git.OneLineLog(state.CurrentBranch.Revision)
 		if err != nil {
 			jirix.Logger.Errorf("%s :%s\n\n", errorMsg, err)
@@ -185,7 +185,7 @@ func (c *statusCmd) getStatus(jirix *jiri.X, local project.Project, remote proje
 	var extraCommits []string
 	headRev := ""
 	changes := ""
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(local.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(local.Path))
 	var err error
 	if c.changes {
 		changes, err = scm.ShortStatus()

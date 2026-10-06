@@ -7,6 +7,7 @@ package selfupdate
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -35,11 +36,11 @@ var (
 
 // Update checks whether a new version of Jiri is available and if so,
 // it will download it and replace the current version with the new one.
-func Update(jirix *jiri.X, force bool) error {
+func Update(ctx context.Context, force bool) error {
 	if !force && version.GitCommit == "" {
 		return updateTestVersionErr
 	}
-	commit, err := getCurrentCommit(jirix, JiriRepository)
+	commit, err := getCurrentCommit(ctx, JiriRepository)
 	if err != nil {
 		return err
 	}
@@ -84,13 +85,14 @@ func unarchiveJiri(b []byte) ([]byte, error) {
 	return nil, fmt.Errorf("Cannot find jiri in update archive")
 }
 
-func UpdateAndExecute(jirix *jiri.X, force bool) error {
+func UpdateAndExecute(ctx context.Context, force bool) error {
+	jirix := jiri.FromContext(ctx)
 	// Capture executable path before it is replaced in Update func
 	path, err := osutil.Executable()
 	if err != nil {
 		return fmt.Errorf("cannot get executable path, %s", err)
 	}
-	if err := Update(jirix, force); err != nil {
+	if err := Update(ctx, force); err != nil {
 		if err != updateNotAvailableErr && err != updateVersionErr &&
 			err != updateTestVersionErr {
 			return err
@@ -115,8 +117,8 @@ func UpdateAndExecute(jirix *jiri.X, force bool) error {
 	return nil
 }
 
-func getCurrentCommit(jirix *jiri.X, repository string) (string, error) {
-	out, err := gitutil.New(jirix).LsRemote(repository, "refs/heads/main")
+func getCurrentCommit(ctx context.Context, repository string) (string, error) {
+	out, err := gitutil.New(ctx).LsRemote(repository, "refs/heads/main")
 	if err != nil {
 		return "", err
 	}

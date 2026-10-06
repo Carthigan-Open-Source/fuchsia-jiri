@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/project"
@@ -64,7 +65,7 @@ func TestBranch(t *testing.T) {
 
 	gitLocals := make([]*gitutil.Git, numProjects)
 	for i, localProject := range localProjects {
-		gitLocals[i] = gitutil.New(fake.X,
+		gitLocals[i] = gitutil.New(jiri.WithX(t.Context(), fake.X),
 			gitutil.RootDirOpt(localProject.Path),
 			gitutil.UserNameOpt("John Doe"),
 			gitutil.UserEmailOpt("john.doe@example.com"))
@@ -163,7 +164,7 @@ func testDeleteBranchWithProjectConfig(t *testing.T, overridePC bool) {
 
 	gitLocals := make([]*gitutil.Git, numProjects)
 	for i, localProject := range localProjects {
-		gitLocal := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProject.Path))
+		gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProject.Path))
 		gitLocals[i] = gitLocal
 	}
 
@@ -242,7 +243,7 @@ func TestDeleteBranch(t *testing.T) {
 
 	gitLocals := make([]*gitutil.Git, numProjects)
 	for i, localProject := range localProjects {
-		gitLocal := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProject.Path))
+		gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProject.Path))
 		gitLocals[i] = gitLocal
 	}
 
@@ -436,7 +437,7 @@ func TestDeleteMergedClsBranch(t *testing.T) {
 
 	gitLocals := make([]*gitutil.Git, numProjects)
 	for i, localProject := range localProjects {
-		gitLocal := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProject.Path))
+		gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProject.Path))
 		gitLocals[i] = gitLocal
 	}
 
@@ -546,7 +547,7 @@ func testDeleteMergedBranch(t *testing.T, overridePC bool) {
 
 	gitLocals := make([]*gitutil.Git, numProjects)
 	for i, localProject := range localProjects {
-		gitLocal := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProject.Path))
+		gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProject.Path))
 		gitLocals[i] = gitLocal
 	}
 

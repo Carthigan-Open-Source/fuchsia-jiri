@@ -291,7 +291,7 @@ func (c *editCmd) updateManifest(jirix *jiri.X, manifestPath string, projects, i
 	}
 	manifestContent := string(content)
 	editedProjects := make(map[string]string)
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(filepath.Dir(manifestPath)))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(filepath.Dir(manifestPath)))
 	for _, p := range m.Projects {
 		newRevision := ""
 		if rev, ok := projects[p.Name]; !ok {

@@ -5,6 +5,7 @@
 package jiritest
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -132,14 +133,14 @@ func (fake FakeJiriRoot) AddPackage(pkg project.Package) error {
 // repository.
 func (fake FakeJiriRoot) DisableRemoteManifestPush() error {
 	dir := gitutil.RootDirOpt(filepath.Join(fake.remote, ManifestProjectPath))
-	return gitutil.New(fake.X, dir).Checkout("main")
+	return gitutil.New(jiri.WithX(context.TODO(), fake.X), dir).Checkout("main")
 }
 
 // EnableRemoteManifestPush enables pushes to the remote manifest
 // repository.
 func (fake FakeJiriRoot) EnableRemoteManifestPush() error {
 	dir := filepath.Join(fake.remote, ManifestProjectPath)
-	scm := gitutil.New(fake.X, gitutil.RootDirOpt(dir))
+	scm := gitutil.New(jiri.WithX(context.TODO(), fake.X), gitutil.RootDirOpt(dir))
 	if ok, err := scm.BranchExists("non-main"); ok && err == nil {
 		if err := scm.CreateBranch("non-main"); err != nil {
 			return err
@@ -156,10 +157,10 @@ func (fake FakeJiriRoot) CreateRemoteProject(name string) error {
 	if err := os.MkdirAll(projectDir, os.FileMode(0700)); err != nil {
 		return err
 	}
-	if err := gitutil.New(fake.X).Init(projectDir); err != nil {
+	if err := gitutil.New(jiri.WithX(context.TODO(), fake.X)).Init(projectDir); err != nil {
 		return err
 	}
-	git := gitutil.New(fake.X, gitutil.RootDirOpt(projectDir))
+	git := gitutil.New(jiri.WithX(context.TODO(), fake.X), gitutil.RootDirOpt(projectDir))
 	if err := git.Config("user.email", "john.doe@example.com"); err != nil {
 		return err
 	}
@@ -217,7 +218,7 @@ func (fake FakeJiriRoot) WriteRemoteManifest(manifest *project.Manifest) error {
 }
 
 func (fake FakeJiriRoot) writeManifest(manifest *project.Manifest, dir, path string) error {
-	git := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(dir))
+	git := gitutil.New(jiri.WithX(context.TODO(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(dir))
 	if err := manifest.ToFile(fake.X, path); err != nil {
 		return err
 	}

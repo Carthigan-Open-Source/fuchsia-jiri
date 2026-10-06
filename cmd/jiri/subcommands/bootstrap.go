@@ -46,7 +46,7 @@ func (c *bootstrapCmd) run(jirix *jiri.X, args []string) error {
 	for _, v := range args {
 		switch strings.ToLower(v) {
 		case "cipd":
-			if err := cipd.Bootstrap(jirix); err != nil {
+			if err := cipd.Bootstrap(jiri.WithX(context.TODO(), jirix)); err != nil {
 				return err
 			}
 			fmt.Printf("cipd bootstrapped to path:%q\n", jirix.CIPDPath())

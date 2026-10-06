@@ -6,6 +6,7 @@ package project
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -242,12 +243,12 @@ func (p *Project) relativizePaths(basepath string) error {
 }
 
 func (p *Project) AbsoluteGitDir(jirix *jiri.X) (string, error) {
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(p.Path))
 	return scm.AbsoluteGitDir()
 }
 
 func (p *Project) CommonGitDir(jirix *jiri.X) (string, error) {
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(p.Path))
 	return scm.CommonGitDir()
 }
 
@@ -688,7 +689,7 @@ func (p *Project) CacheDirPath(jirix *jiri.X) (string, error) {
 }
 
 func (p *Project) writeJiriRevisionFiles(jirix *jiri.X) error {
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(p.Path))
 	head := "refs/remotes/origin/main"
 	if p.Revision != "" && p.Revision != "HEAD" {
 		head = p.Revision
@@ -740,7 +741,7 @@ func (p *Project) setDefaultConfigs(jirix *jiri.X) error {
 		"submodule.recurse":       "false",
 		"fetch.recurseSubmodules": "false",
 	}
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(p.Path))
 	for k, v := range configs {
 		if err := scm.ConfigSetIfNeeded(k, v); err != nil {
 			return err
@@ -754,7 +755,7 @@ func (p *Project) setupDefaultPushTarget(jirix *jiri.X) error {
 		// Skip projects w/o gerrit host
 		return nil
 	}
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(p.Path))
 	defaultPushRefSpec := "HEAD:refs/for/main"
 	if err := scm.ConfigSetIfNeeded("remote.origin.push", defaultPushRefSpec); err != nil {
 		return fmt.Errorf("not able to set remote.origin.push for project %s(%s) due to error: %v", p.Name, p.Path, err)
@@ -770,7 +771,7 @@ func (p *Project) setupDefaultPushTarget(jirix *jiri.X) error {
 }
 
 func (p *Project) setupPushURL(jirix *jiri.X) error {
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(p.Path))
 	targetURL := rewriteHTTPSToSSO(p.Remote)
 	if err := scm.ConfigSetIfNeeded("remote.origin.pushurl", targetURL); err != nil {
 		return fmt.Errorf("not able to set remote.origin.pushurl for project %s(%s) due to error: %v", p.Name, p.Path, err)
@@ -780,7 +781,7 @@ func (p *Project) setupPushURL(jirix *jiri.X) error {
 }
 
 func (p *Project) IsOnJiriHead(jirix *jiri.X) (bool, error) {
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(p.Path))
 	jiriHead := "refs/remotes/origin/main"
 	var err error
 	if p.Revision != "" && p.Revision != "HEAD" {
@@ -991,7 +992,7 @@ func LoadSnapshotFile(jirix *jiri.X, snapshot string) (Projects, Hooks, Packages
 // reading the jiri project metadata located in a directory at the root of the
 // current repository.
 func CurrentProject(jirix *jiri.X) (*Project, error) {
-	gitDir, err := gitutil.New(jirix).CommonGitDir()
+	gitDir, err := gitutil.New(jiri.WithX(context.TODO(), jirix)).CommonGitDir()
 	if err != nil {
 		return nil, nil
 	}
@@ -1025,7 +1026,7 @@ func setProjectRevisions(jirix *jiri.X, projects Projects) (Projects, error) {
 		g.Go(func() error {
 			defer func() { <-limit }()
 
-			scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
+			scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(p.Path))
 			revision, err := scm.CurrentRevision()
 			if err != nil {
 				return fmt.Errorf("Can't get revision for project %q: %v", p.Name, err)
@@ -1715,7 +1716,7 @@ func CleanupProjects(jirix *jiri.X, localProjects Projects, cleanupBranches bool
 // resetLocalProject checks out the detached_head, cleans up untracked files
 // and uncommitted changes, and optionally deletes all the branches except main.
 func resetLocalProject(jirix *jiri.X, local, remote Project, cleanupBranches bool) error {
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(local.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(local.Path))
 	headRev, err := GetHeadRevision(remote)
 	if err != nil {
 		return err
@@ -1758,7 +1759,7 @@ func IsLocalProject(jirix *jiri.X, path string) (bool, error) {
 	if _, err := os.Stat(dotGit); err != nil {
 		return false, nil
 	}
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(path))
 	gitDir, err := scm.CommonGitDir()
 	if err != nil {
 		return false, nil
@@ -1791,7 +1792,7 @@ func ProjectAtPath(jirix *jiri.X, path string) (Project, error) {
 	if evaluated, err := filepath.EvalSymlinks(path); err == nil {
 		path = evaluated
 	}
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(path))
 	gitDir, err := scm.CommonGitDir()
 	if err != nil {
 		return Project{}, err
@@ -1920,7 +1921,7 @@ func fetchAll(jirix *jiri.X, project Project) error {
 		return fmt.Errorf("project %q does not have a remote", project.Name)
 	}
 
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(project.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path))
 	remote := rewriteRemote(jirix, project.Remote)
 	r := remote
 	cachePath, err := project.CacheDirPath(jirix)
@@ -1965,7 +1966,7 @@ func checkoutHeadRevision(jirix *jiri.X, project Project, forceCheckout bool) er
 	if err != nil {
 		return err
 	}
-	git := gitutil.New(jirix, gitutil.RootDirOpt(project.Path))
+	git := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path))
 	opts := []gitutil.CheckoutOpt{
 		gitutil.DetachOpt(true),
 		gitutil.ForceOpt(forceCheckout),
@@ -2007,7 +2008,7 @@ func checkoutHeadRevision(jirix *jiri.X, project Project, forceCheckout bool) er
 }
 
 func tryRebase(jirix *jiri.X, project Project, branch string) (bool, error) {
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(project.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path))
 	if err := scm.Rebase(branch); err != nil {
 		err := scm.RebaseAbort()
 		return false, err
@@ -2029,7 +2030,7 @@ func syncProjectMaster(jirix *jiri.X, project Project, state ProjectState, rebas
 		return nil
 	}
 
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(project.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path))
 
 	if diff, err := scm.FilesWithUncommittedChanges(); err != nil {
 		return fmt.Errorf("Cannot get uncommitted changes for project %q: %s", project.Name, err)
@@ -2232,7 +2233,7 @@ func setRemoteHeadRevisions(jirix *jiri.X, remoteProjects Projects, localProject
 			for key := range keys {
 				local := localProjects[key]
 				remote := remoteProjects[key]
-				scm := gitutil.New(jirix, gitutil.RootDirOpt(local.Path))
+				scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(local.Path))
 				b := "main"
 				if remote.RemoteBranch != "" {
 					b = remote.RemoteBranch
@@ -2277,7 +2278,7 @@ func updateOrCreateCache(jirix *jiri.X, dir, remote, branch, revision string, de
 	}
 	errCacheCorruption := errors.New("git cache corrupted")
 	updateCache := func() error {
-		scm := gitutil.New(jirix, gitutil.RootDirOpt(dir))
+		scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(dir))
 		// Test if git cache is intact
 		var objectsDir string
 		if jirix.PartialCloneFilter(remote) != "" {
@@ -2330,13 +2331,13 @@ func updateOrCreateCache(jirix *jiri.X, dir, remote, branch, revision string, de
 		defer t.Done()
 		// Cache already present, update it
 		// TODO : update this after implementing FetchAll using g
-		if scm.IsRevAvailable(jirix, remote, revision) {
+		if scm.IsRevAvailable(jiri.WithX(context.TODO(), jirix), remote, revision) {
 			jirix.Logger.Debugf("%s(%s) cache up-to-date; skipping\n", remote, dir)
 			return nil
 		}
 		// We need to explicitly specify the ref for fetch to update in case
 		// the cache was created with a previous version and uses "refs/*"
-		if err := retry.Function(jirix, func() error {
+		if err := retry.Function(jiri.WithX(context.TODO(), jirix), func() error {
 			// Use --update-head-ok here to force fetch to update the current branch.
 			// This is used in the case of a partial clone having a working tree
 			// checked out in the cache.
@@ -2358,7 +2359,7 @@ func updateOrCreateCache(jirix *jiri.X, dir, remote, branch, revision string, de
 			// fall back to fetching tags with force. Skip this fallback if the
 			// revision is "HEAD", as HEAD is a branch reference and is
 			// guaranteed to be up-to-date after branch fetch.
-			if depth == 0 && revision != "HEAD" && !scm.IsRevAvailable(jirix, remote, revision) {
+			if depth == 0 && revision != "HEAD" && !scm.IsRevAvailable(jiri.WithX(context.TODO(), jirix), remote, revision) {
 				jirix.Logger.Debugf("Revision %s not available after branch fetch for project %s, trying tag fetch fallback", revision, remote)
 				if err := scm.FetchRefspec("origin", refspec, append(fetchOpts, gitutil.TagsOpt(true))...); err != nil {
 					return err
@@ -2393,11 +2394,11 @@ func updateOrCreateCache(jirix *jiri.X, dir, remote, branch, revision string, de
 		} else {
 			opts = append(opts, gitutil.BareOpt(true))
 		}
-		if err := gitutil.New(jirix).Clone(remote, dir, opts...); err != nil {
+		if err := gitutil.New(jiri.WithX(context.TODO(), jirix)).Clone(remote, dir, opts...); err != nil {
 			return err
 		}
 
-		git := gitutil.New(jirix, gitutil.RootDirOpt(dir))
+		git := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(dir))
 		if jirix.PartialCloneFilter(remote) != "" {
 			if err := git.Checkout(revision, gitutil.DetachOpt(true), gitutil.ForceOpt(true)); err != nil {
 				return err
@@ -2499,8 +2500,8 @@ func fetchLocalProjects(jirix *jiri.X, localProjects, remoteProjects Projects) e
 				defer wg.Done()
 
 				if sha1Re.MatchString(r.Revision) {
-					scm := gitutil.New(jirix, gitutil.RootDirOpt(project.Path))
-					if scm.IsRevAvailable(jirix, r.Remote, r.Revision) {
+					scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path))
+					if scm.IsRevAvailable(jiri.WithX(context.TODO(), jirix), r.Remote, r.Revision) {
 						jirix.Logger.Debugf("Revision %s already available for project %s, skipping fetch", r.Revision, project.Name)
 						return
 					}
@@ -2814,7 +2815,7 @@ func getProjectStatus(jirix *jiri.X, ps Projects) ([]ProjectStatus, error) {
 				if project.LocalConfig.Ignore || project.LocalConfig.NoUpdate {
 					continue
 				}
-				scm := gitutil.New(jirix, gitutil.RootDirOpt(project.Path))
+				scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path))
 				diff, err := scm.FilesWithUncommittedChanges()
 				if err != nil {
 					errs <- fmt.Errorf("Cannot get uncommitted changes for project %q: %s", project.Name, err)

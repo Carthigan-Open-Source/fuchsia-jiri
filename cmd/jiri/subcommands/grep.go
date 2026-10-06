@@ -138,7 +138,7 @@ func (c *grepCmd) doGrep(jirix *jiri.X, args []string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		git := gitutil.New(jirix, gitutil.RootDirOpt(project.Path))
+		git := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path))
 		lines, err := git.Grep(query, pathSpecs, flags...)
 		if err != nil {
 			continue

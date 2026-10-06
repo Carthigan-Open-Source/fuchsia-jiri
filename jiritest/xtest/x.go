@@ -57,7 +57,7 @@ func NewX(t *testing.T) *jiri.X {
 
 	downloadCIPDOnce.Do(func() {
 		binaryPath := filepath.Join(t.TempDir(), "cipd")
-		if err := cipd.FetchBinary(jirix, binaryPath); err != nil {
+		if err := cipd.FetchBinary(jiri.WithX(t.Context(), jirix), binaryPath); err != nil {
 			t.Fatal(err)
 		}
 		b, err := os.ReadFile(binaryPath)

@@ -56,7 +56,7 @@ func (c *checkCleanCmd) run(jirix *jiri.X, args []string) error {
 		if err != nil {
 			return err
 		}
-		scm := gitutil.New(jirix, gitutil.RootDirOpt(localProject.Path))
+		scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(localProject.Path))
 		changes, err := scm.ShortStatus()
 		if err != nil {
 			jirix.Logger.Errorf("%s :%s\n\n", fmt.Sprintf("getting changes for project %s(%s)", localProject.Name, relativePath), err)

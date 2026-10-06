@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/project"
@@ -96,7 +97,7 @@ func TestWorktreeSync(t *testing.T) {
 
 	// Modify project-0 in parent workspace.
 	parentProjPath := filepath.Join(fake.X.Root, "path-0")
-	parentGit := gitutil.New(fake.X, gitutil.RootDirOpt(parentProjPath))
+	parentGit := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(parentProjPath))
 
 	baseRev, err := parentGit.CurrentRevision()
 	if err != nil {
@@ -126,7 +127,7 @@ func TestWorktreeSync(t *testing.T) {
 	}
 
 	wtProjPath := filepath.Join(wtRoot, "path-0")
-	wtGit := gitutil.New(fake.X, gitutil.RootDirOpt(wtProjPath))
+	wtGit := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(wtProjPath))
 	wtRev, err := wtGit.CurrentRevision()
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +228,7 @@ func TestWorktreeRootProject(t *testing.T) {
 	}
 
 	// Modify root project in parent repository.
-	gitParent := gitutil.New(fake.X, gitutil.RootDirOpt(fake.X.Root))
+	gitParent := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.X.Root))
 	baseRev, err := gitParent.CurrentRevision()
 	if err != nil {
 		t.Fatal(err)
@@ -253,7 +254,7 @@ func TestWorktreeRootProject(t *testing.T) {
 		t.Fatalf("WorktreeSync failed: %v", err)
 	}
 
-	gitWt := gitutil.New(fake.X, gitutil.RootDirOpt(wtRoot))
+	gitWt := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(wtRoot))
 	wtRev, err := gitWt.CurrentRevision()
 	if err != nil {
 		t.Fatal(err)

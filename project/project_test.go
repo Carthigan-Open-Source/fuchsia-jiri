@@ -70,7 +70,7 @@ func checkReadme(t *testing.T, p project.Project, message string) {
 func checkJiriRevFiles(t *testing.T, p project.Project) {
 	fake := jiritest.NewFakeJiriRoot(t)
 
-	g := gitutil.New(fake.X, gitutil.RootDirOpt(p.Path))
+	g := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(p.Path))
 
 	gitDir, err := g.AbsoluteGitDir()
 	if err != nil {
@@ -107,7 +107,7 @@ func checkJiriRevFiles(t *testing.T, p project.Project) {
 }
 
 func commitFile(t *testing.T, jirix *jiri.X, dir, file, msg string) {
-	if err := gitutil.New(jirix, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(dir)).CommitFile(file, msg); err != nil {
+	if err := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(dir)).CommitFile(file, msg); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -207,7 +207,7 @@ func TestLocalProjects(t *testing.T) {
 
 		// Initialize empty git repository.  The commit is necessary, otherwise
 		// "git rev-parse main" fails.
-		git := gitutil.New(jirix, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(path))
+		git := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(path))
 		if err := git.Init(path); err != nil {
 			t.Fatal(err)
 		}
@@ -331,7 +331,7 @@ func TestUpdateUniverseSimple(t *testing.T) {
 		if err := dirExists(p.Path); err != nil {
 			t.Fatalf("expected project to exist at path %q but none found", p.Path)
 		}
-		if branches, _, err := gitutil.New(fake.X, gitutil.RootDirOpt(p.Path)).GetBranches(); err != nil {
+		if branches, _, err := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(p.Path)).GetBranches(); err != nil {
 			t.Fatal(err)
 		} else if len(branches) != 0 {
 			t.Fatalf("expected project %s(%s) to contain no branches but it contains %s", p.Name, p.Path, branches)
@@ -352,12 +352,12 @@ func TestUpdateUniverseWhenLocalTracksLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gitLocal := gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[1].Path))
+	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[1].Path))
 	gitLocal.CreateBranchWithUpstream("A", "origin/main")
 	gitLocal.CreateBranch("B")
 	gitLocal.SetUpstream("B", "A")
 	writeFile(t, fake.X, fake.Projects[localProjects[1].Name], "file1", "file1")
-	gitRemote := gitutil.New(fake.X, gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
+	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	remoteRev, _ := gitRemote.CurrentRevision()
 	if err := project.UpdateUniverse(fake.X, project.UpdateUniverseParams{
 		RebaseAll:            true,
@@ -395,13 +395,13 @@ func TestUpdateUniverseWhenLocalTracksEachOther(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gitLocal := gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[1].Path))
+	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[1].Path))
 	gitLocal.CreateBranch("A")
 	gitLocal.CreateBranch("B")
 	gitLocal.SetUpstream("B", "A")
 	gitLocal.SetUpstream("A", "B")
 
-	gitRemote := gitutil.New(fake.X, gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
+	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	oldRemoteRev, _ := gitRemote.CurrentRevision()
 	writeFile(t, fake.X, fake.Projects[localProjects[1].Name], "file1", "file1")
 	remoteRev, _ := gitRemote.CurrentRevision()
@@ -469,7 +469,7 @@ func TestUpdateUniverseWithCache(t *testing.T) {
 	// Commit to main branch of a project 1.
 	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
 
-	gitRemote := gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[1].Remote))
+	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[1].Remote))
 	remoteRev, err := gitRemote.CurrentRevision()
 	if err != nil {
 		t.Fatal(err)
@@ -489,7 +489,7 @@ func TestUpdateUniverseWithCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gCache := gitutil.New(fake.X, gitutil.RootDirOpt(cacheDirPath))
+	gCache := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(cacheDirPath))
 	cacheRev, err := gCache.CurrentRevision()
 	if err != nil {
 		t.Fatal(err)
@@ -512,13 +512,13 @@ func TestProjectUpdateWhenNoUpdate(t *testing.T) {
 	project.WriteLocalConfig(fake.X, localProjects[1], lc)
 	// Commit to main branch of a project 1.
 	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
-	gitRemote := gitutil.New(fake.X, gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
+	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	remoteRev, _ := gitRemote.CurrentRevision()
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Fatal(err)
 	}
 
-	gitLocal := gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[1].Path))
+	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[1].Path))
 	localRev, _ := gitLocal.CurrentRevision()
 
 	if remoteRev == localRev {
@@ -544,7 +544,7 @@ func TestRecursiveImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Fix last projet rev
-	lastPRev, _ := gitutil.New(fake.X, gitutil.RootDirOpt(fake.Projects[lastProject.Name])).CurrentRevision()
+	lastPRev, _ := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[lastProject.Name])).CurrentRevision()
 	lastProject.Revision = lastPRev
 	remoteManifest := &project.Manifest{
 		Projects: []project.Project{lastProject, {
@@ -558,7 +558,7 @@ func TestRecursiveImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	commitFile(t, fake.X, fake.Projects[remoteManifestStr], "manifest", "1")
-	rev, _ := gitutil.New(fake.X, gitutil.RootDirOpt(fake.Projects[remoteManifestStr])).CurrentRevision()
+	rev, _ := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[remoteManifestStr])).CurrentRevision()
 
 	// unpin last project in next commit
 	remoteManifest.Projects[0].Revision = ""
@@ -591,12 +591,12 @@ func TestRecursiveImport(t *testing.T) {
 	if err := dirExists(remoteManifestPath); err != nil {
 		t.Fatalf("expected project to exist at path %q but none found", remoteManifestPath)
 	}
-	currentRev, _ := gitutil.New(fake.X, gitutil.RootDirOpt(remoteManifestPath)).CurrentRevision()
+	currentRev, _ := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(remoteManifestPath)).CurrentRevision()
 	if currentRev != rev {
 		t.Fatalf("For project remotemanifest expected rev to be %q got %q", rev, currentRev)
 	}
 	// check last project revision
-	currentRev, _ = gitutil.New(fake.X, gitutil.RootDirOpt(filepath.Join(fake.X.Root, lastProject.Path))).CurrentRevision()
+	currentRev, _ = gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(filepath.Join(fake.X.Root, lastProject.Path))).CurrentRevision()
 	if currentRev != lastPRev {
 		t.Fatalf("For project %q expected rev to be %q got %q", lastProject.Name, lastPRev, currentRev)
 	}
@@ -609,12 +609,12 @@ func TestRecursiveImport(t *testing.T) {
 	}
 
 	//check that projects advances
-	currentRev, _ = gitutil.New(fake.X, gitutil.RootDirOpt(remoteManifestPath)).CurrentRevision()
+	currentRev, _ = gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(remoteManifestPath)).CurrentRevision()
 	if currentRev == rev {
 		t.Fatalf("For project remotemanifest expected rev to NOT be %q", rev)
 	}
 	// check last project revision
-	currentRev, _ = gitutil.New(fake.X, gitutil.RootDirOpt(filepath.Join(fake.X.Root, lastProject.Path))).CurrentRevision()
+	currentRev, _ = gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(filepath.Join(fake.X.Root, lastProject.Path))).CurrentRevision()
 	if currentRev == lastPRev {
 		t.Fatalf("For project %q expected rev to NOT be %q", lastProject.Name, lastPRev)
 	}
@@ -650,7 +650,7 @@ func TestLoadManifestFileRecursiveImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	commitFile(t, fake.X, fake.Projects[remoteManifestStr], "manifest", "1")
-	rev, _ := gitutil.New(fake.X, gitutil.RootDirOpt(fake.Projects[remoteManifestStr])).CurrentRevision()
+	rev, _ := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[remoteManifestStr])).CurrentRevision()
 
 	manifest.Imports = []project.Import{{
 		Name:     remoteManifestStr,
@@ -668,7 +668,7 @@ func TestLoadManifestFileRecursiveImport(t *testing.T) {
 	fake.WriteRemoteManifest(manifest)
 
 	// local fetch on manifest project
-	gitLocal := gitutil.New(fake.X, gitutil.RootDirOpt(filepath.Join(fake.X.Root, jiritest.ManifestProjectPath)))
+	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(filepath.Join(fake.X.Root, jiritest.ManifestProjectPath)))
 	if err := gitLocal.Fetch("origin"); err != nil {
 		t.Fatal(err)
 	}
@@ -694,13 +694,13 @@ func TestProjectUpdateWhenIgnore(t *testing.T) {
 	project.WriteLocalConfig(fake.X, localProjects[1], lc)
 	// Commit to main branch of a project 1.
 	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
-	gitRemote := gitutil.New(fake.X, gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
+	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	remoteRev, _ := gitRemote.CurrentRevision()
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Fatal(err)
 	}
 
-	gitLocal := gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[1].Path))
+	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[1].Path))
 	localRev, _ := gitLocal.CurrentRevision()
 
 	if remoteRev == localRev {
@@ -756,13 +756,13 @@ func TestProjectUpdateWhenNoRebase(t *testing.T) {
 	project.WriteLocalConfig(fake.X, localProjects[1], lc)
 	// Commit to main branch of a project 1.
 	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
-	gitRemote := gitutil.New(fake.X, gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
+	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	remoteRev, _ := gitRemote.CurrentRevision()
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Fatal(err)
 	}
 
-	gitLocal := gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[1].Path))
+	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[1].Path))
 	localRev, _ := gitLocal.CurrentRevision()
 
 	if remoteRev != localRev {
@@ -778,14 +778,14 @@ func TestBranchUpdateWhenNoRebase(t *testing.T) {
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Fatal(err)
 	}
-	gitLocal := gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[1].Path))
+	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[1].Path))
 	gitLocal.Checkout("main")
 
 	lc := project.LocalConfig{NoRebase: true}
 	project.WriteLocalConfig(fake.X, localProjects[1], lc)
 	// Commit to main branch of a project 1.
 	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
-	gitRemote := gitutil.New(fake.X, gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
+	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	remoteRev, _ := gitRemote.CurrentRevision()
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Fatal(err)
@@ -871,7 +871,7 @@ func TestUpdateUniverseWithRevision(t *testing.T) {
 	localProjects, fake := setupUniverse(t)
 
 	// Set project 1's revision in the manifest to the current revision.
-	g := gitutil.New(fake.X, gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
+	g := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	rev, err := g.CurrentRevision()
 	if err != nil {
 		t.Fatal(err)
@@ -942,7 +942,7 @@ func TestUpdateUniverseWithRevision(t *testing.T) {
 //}
 
 func commitChanges(t *testing.T, jirix *jiri.X, dir string) {
-	scm := gitutil.New(jirix, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(dir))
+	scm := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(dir))
 	if err := scm.AddUpdatedFiles(); err != nil {
 		t.Fatal(err)
 	}
@@ -1306,7 +1306,7 @@ func testUpdateUniverseDeletedProject(t *testing.T, testDirtyProjectDelete, test
 		writeUncommitedFile(t, localProjects[4].Path, "extra", "")
 	} else if testProjectWithBranch {
 		// Create and checkout main.
-		git := gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[4].Path))
+		git := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[4].Path))
 		if err := git.CreateAndCheckoutBranch("main"); err != nil {
 			t.Fatal(err)
 		}
@@ -1448,7 +1448,7 @@ func TestUpdateUniverseRemoteBranch(t *testing.T) {
 	// Commit to main branch of a project 1.
 	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
 	// Create and checkout a new branch of project 1 and make a new commit.
-	git := gitutil.New(fake.X, gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
+	git := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	if err := git.CreateAndCheckoutBranch("non-main"); err != nil {
 		t.Fatal(err)
 	}
@@ -1488,12 +1488,12 @@ func TestUpdateWhenRemoteChangesRebased(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gitRemote := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
+	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	if err := gitRemote.CreateAndCheckoutBranch("non-main"); err != nil {
 		t.Fatal(err)
 	}
 
-	gitLocal := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProjects[1].Path))
+	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProjects[1].Path))
 	if err := gitLocal.Fetch("origin", gitutil.PruneOpt(true)); err != nil {
 		t.Fatal(err)
 	}
@@ -1546,12 +1546,12 @@ func TestUpdateWhenConflictMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gitRemote := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
+	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	if err := gitRemote.CreateAndCheckoutBranch("non-main"); err != nil {
 		t.Fatal(err)
 	}
 
-	gitLocal := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProjects[1].Path))
+	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProjects[1].Path))
 	if err := gitLocal.Fetch("origin", gitutil.PruneOpt(true)); err != nil {
 		t.Fatal(err)
 	}
@@ -1598,7 +1598,7 @@ func TestTagNotContainedInBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gitRemote := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
+	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	if err := gitRemote.CreateAndCheckoutBranch("non-main"); err != nil {
 		t.Fatal(err)
 	}
@@ -1638,7 +1638,7 @@ func TestTagNotContainedInBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gitLocal := gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[1].Path))
+	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[1].Path))
 	// It rebased properly and pulled latest changes
 	localRev, _ := gitLocal.CurrentRevision()
 	if file1CommitRev != localRev {
@@ -1655,7 +1655,7 @@ func TestCommitOnlyReachableFromTag(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gitRemote := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
+	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	if err := gitRemote.CreateAndCheckoutBranch("temp-branch"); err != nil {
 		t.Fatal(err)
 	}
@@ -1705,7 +1705,7 @@ func TestCommitOnlyReachableFromTag(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gitLocal := gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[1].Path))
+	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[1].Path))
 	localRev, _ := gitLocal.CurrentRevision()
 	if commitRev != localRev {
 		t.Fatalf("Expected local revision %q, got %q", commitRev, localRev)
@@ -1733,7 +1733,7 @@ func testCheckoutSnapshot(t *testing.T, testURL bool) {
 	var latestCommitRevs []string
 
 	for i, localProject := range localProjects {
-		gitRemote := gitutil.New(fake.X, gitutil.RootDirOpt(fake.Projects[localProject.Name]))
+		gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProject.Name]))
 		writeFile(t, fake.X, fake.Projects[localProject.Name], "file1"+strconv.Itoa(i), "file1"+strconv.Itoa(i))
 		file1CommitRev, _ := gitRemote.CurrentRevision()
 		oldCommitRevs = append(oldCommitRevs, file1CommitRev)
@@ -1747,7 +1747,7 @@ func testCheckoutSnapshot(t *testing.T, testURL bool) {
 	}
 
 	for i, localProject := range localProjects {
-		gitLocal := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProject.Path))
+		gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProject.Path))
 		rev, _ := gitLocal.CurrentRevision()
 		if rev != latestCommitRevs[i] {
 			t.Fatalf("Current commit for project %q is %v, it should be %v\n", localProject.Name, rev, latestCommitRevs[i])
@@ -1795,7 +1795,7 @@ func testCheckoutSnapshot(t *testing.T, testURL bool) {
 	}
 	sort.Sort(project.ProjectsByPath(localProjects))
 	for i, localProject := range localProjects {
-		gitLocal := gitutil.New(fake.X, gitutil.RootDirOpt(localProject.Path))
+		gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProject.Path))
 		rev, _ := gitLocal.CurrentRevision()
 		expectedRev := manifest.Projects[i].Revision
 		if rev != expectedRev {
@@ -1811,7 +1811,7 @@ func testLocalBranchesAreUpdated(t *testing.T, shouldLocalBeOnABranch, rebaseAll
 		t.Fatal(err)
 	}
 
-	gitRemote := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
+	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	if err := gitRemote.CreateAndCheckoutBranch("non-main"); err != nil {
 		t.Fatal(err)
 	}
@@ -1828,7 +1828,7 @@ func testLocalBranchesAreUpdated(t *testing.T, shouldLocalBeOnABranch, rebaseAll
 	}
 	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
 
-	gitLocal := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProjects[1].Path))
+	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProjects[1].Path))
 
 	// This will create a local branch non-main
 	if err := gitLocal.Checkout("non-main"); err != nil {
@@ -2725,7 +2725,7 @@ func TestOverrideImport(t *testing.T) {
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Errorf("Update universe failed due to error: %v", err)
 	}
-	scm := gitutil.New(fake.X, gitutil.RootDirOpt(filepath.Join(fake.X.Root, jiritest.ManifestProjectPath)))
+	scm := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(filepath.Join(fake.X.Root, jiritest.ManifestProjectPath)))
 	currentHash, err := scm.CurrentRevision()
 	if err != nil {
 		t.Errorf("failed to get current hash due to error: %v", err)
@@ -2749,7 +2749,7 @@ func TestOverrideProject(t *testing.T) {
 	fake.AddProjectOverride(localProjects[0].Name, localProjects[0].Remote, testHash)
 
 	fake.UpdateUniverse(true)
-	scm := gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[0].Path))
+	scm := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[0].Path))
 	currentHash, err := scm.CurrentRevision()
 	if err != nil {
 		t.Errorf("failed to get current hash due to error: %v", err)
@@ -2996,7 +2996,7 @@ func TestImportRemoteBranch(t *testing.T) {
 	remoteManifestPath := fake.Projects["remote-manifest"]
 
 	// Create non-main branch on remote manifest project
-	gitRemote := gitutil.New(fake.X, gitutil.RootDirOpt(remoteManifestPath))
+	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(remoteManifestPath))
 	if err := gitRemote.CreateAndCheckoutBranch("feature-branch"); err != nil {
 		t.Fatal(err)
 	}

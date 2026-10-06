@@ -247,8 +247,8 @@ func (c *branchCmd) deleteProjectMergedClsBranches(jirix *jiri.X, local project.
 		retErr = errors.Join(retErr, err)
 		return nil, retErr
 	}
-	gerrit := gerrit.New(jirix, hostURL)
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(local.Path))
+	gerrit := gerrit.New(jiri.WithX(context.TODO(), jirix), hostURL)
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(local.Path))
 	branches, err := scm.GetAllBranchesInfo()
 	if err != nil {
 		retErr = errors.Join(retErr, err)
@@ -365,7 +365,7 @@ func (c *branchCmd) deleteProjectMergedBranches(jirix *jiri.X, local project.Pro
 	deletedBranches := make(map[string]string)
 	var retErr error
 	var mergedBranches map[string]bool
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(local.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(local.Path))
 	branches, err := scm.GetAllBranchesInfo()
 	if err != nil {
 		retErr = errors.Join(retErr, err)
@@ -482,7 +482,7 @@ func (c *branchCmd) deleteBranches(jirix *jiri.X, branchToDelete string) error {
 					break
 				}
 				fmt.Fprintf(jirix.Stdout(), "Project %s(%s): ", localProject.Name, relativePath)
-				scm := gitutil.New(jirix, gitutil.RootDirOpt(localProject.Path))
+				scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(localProject.Path))
 
 				if err := scm.DeleteBranch(branchToDelete, gitutil.ForceOpt(c.forceDelete)); err != nil {
 					errors = true

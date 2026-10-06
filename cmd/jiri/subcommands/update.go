@@ -112,8 +112,8 @@ func (c *updateCmd) run(jirix *jiri.X, args []string) error {
 
 	if c.autoupdate {
 		// Try to update Jiri itself.
-		if err := retry.Function(jirix, func() error {
-			return selfupdate.UpdateAndExecute(jirix, c.forceAutoupdate)
+		if err := retry.Function(jiri.WithX(context.TODO(), jirix), func() error {
+			return selfupdate.UpdateAndExecute(jiri.WithX(context.TODO(), jirix), c.forceAutoupdate)
 		}, "download jiri binary", retry.AttemptsOpt(jirix.Attempts)); err != nil {
 			fmt.Fprintf(jirix.Stdout(), "warning: automatic update failed: %v\n", err)
 		}

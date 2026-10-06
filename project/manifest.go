@@ -572,7 +572,7 @@ func (p *Packages) FilterACL(jirix *jiri.X) (Packages, bool, error) {
 		}
 	}
 	if len(pkgACLMap) != 0 {
-		if err := cipd.CheckPackageACL(jirix, pkgACLMap); err != nil {
+		if err := cipd.CheckPackageACL(jiri.WithX(context.TODO(), jirix), pkgACLMap); err != nil {
 			return nil, false, err
 		}
 	}
@@ -865,7 +865,7 @@ func resolvePackageLocks(jirix *jiri.X, pkgs Packages) (PackageLocks, error) {
 	}
 	defer os.Remove(ensureFilePath)
 
-	pkgInstances, err := cipd.ResolveEnsureFile(jirix, ensureFilePath)
+	pkgInstances, err := cipd.ResolveEnsureFile(jiri.WithX(context.TODO(), jirix), ensureFilePath)
 	if err != nil {
 		return nil, err
 	}
@@ -963,7 +963,7 @@ func FetchPackages(jirix *jiri.X, pkgs Packages, fetchTimeout uint) error {
 	}
 
 	if len(pkgs) > len(pkgsWAccess) {
-		cipdLoggedIn, err := cipd.CheckLoggedIn(jirix)
+		cipdLoggedIn, err := cipd.CheckLoggedIn(jiri.WithX(context.TODO(), jirix))
 		if err != nil {
 			return err
 		}
@@ -1234,10 +1234,10 @@ func RunHooks(jirix *jiri.X, hooks Hooks, runHookTimeout uint) error {
 			fmt.Fprintf(outFile, "output for hook(%v) for project %q\n", hook.Name, hook.ProjectName)
 			fmt.Fprintf(errFile, "Error for hook(%v) for project %q\n", hook.Name, hook.ProjectName)
 			cmdLine := filepath.Join(hook.ActionPath, hook.Action)
-			err = retry.Function(jirix, func() error {
-				ctx, cancel := context.WithTimeout(context.Background(), time.Duration(runHookTimeout)*time.Minute)
+			err = retry.Function(jiri.WithX(context.TODO(), jirix), func() error {
+				cmdCtx, cancel := context.WithTimeout(context.Background(), time.Duration(runHookTimeout)*time.Minute)
 				defer cancel()
-				command := exec.CommandContext(ctx, cmdLine)
+				command := exec.CommandContext(cmdCtx, cmdLine)
 				command.Dir = hook.ActionPath
 				command.Stdin = os.Stdin
 				command.Stdout = outFile
@@ -1246,10 +1246,10 @@ func RunHooks(jirix *jiri.X, hooks Hooks, runHookTimeout uint) error {
 				command.Env = envvar.MapToSlice(env)
 				jirix.Logger.Tracef("Run: %q", cmdLine)
 				err = command.Run()
-				if ctx.Err() == context.DeadlineExceeded {
-					err = ctx.Err()
+				if cmdCtx.Err() == context.DeadlineExceeded {
+					err = cmdCtx.Err()
 				}
-				scm := gitutil.New(jirix, gitutil.RootDirOpt(filepath.Dir(filepath.Dir(cmdLine))))
+				scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(filepath.Dir(filepath.Dir(cmdLine))))
 				revision, err2 := scm.CurrentRevisionOfBranch("HEAD")
 				if err2 == nil {
 					jirix.Logger.Debugf("  Invoked hook(%v) for project %q on revision %q", hook.Name, hook.ProjectName, revision)
@@ -1317,7 +1317,7 @@ func (f commitMsgFetcher) fetch(jirix *jiri.X, gerritHost string) ([]byte, error
 	bytes, ok := f[gerritHost]
 	if !ok {
 		jirix.Logger.Debugf("Fetching %q", gerritHost+"/tools/hooks/commit-msg")
-		data, err := gerrit.FetchFile(jirix, gerritHost, "/tools/hooks/commit-msg")
+		data, err := gerrit.FetchFile(jiri.WithX(context.TODO(), jirix), gerritHost, "/tools/hooks/commit-msg")
 		if err != nil {
 			if err != gerrit.ErrRedirectOnGerrit {
 				// Network or disk IO error, halt jiri
@@ -1357,7 +1357,7 @@ func (f commitMsgFetcher) fetch(jirix *jiri.X, gerritHost string) ([]byte, error
 			if data == nil {
 				// Could not find commit-msg in cache from domains with same eTLD and SLD.
 				// Fetch commit-msg from fuchsia's gerrit server.
-				data, err = gerrit.FetchFile(jirix, fuchsiaGerritHost, "/tools/hooks/commit-msg")
+				data, err = gerrit.FetchFile(jiri.WithX(context.TODO(), jirix), fuchsiaGerritHost, "/tools/hooks/commit-msg")
 				if err != nil {
 					// This will only happen if configuration error occurred on fuchsia gerrit server
 					return nil, fmt.Errorf("download commit-msg hook from host %q failed due to error %v", fuchsiaGerritHost, err)
@@ -1381,7 +1381,7 @@ func applyGitHooks(jirix *jiri.X, ops []operation) error {
 			continue
 		}
 		// Dynamically find githook directory.
-		scm := gitutil.New(jirix, gitutil.RootDirOpt(op.Project().Path))
+		scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(op.Project().Path))
 		gitHooksDstDir, err := scm.CurrentGitHooksPath()
 		if err != nil {
 			return err

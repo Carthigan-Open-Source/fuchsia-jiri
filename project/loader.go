@@ -6,6 +6,7 @@ package project
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -351,7 +352,7 @@ func (ld *loader) cloneManifestRepo(jirix *jiri.X, remote *Import, cacheDirPath 
 	if err := clone(jirix, remoteUrl, path, opts...); err != nil {
 		return err
 	}
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(p.Path))
 	if filter := jirix.PartialCloneFilter(p.Remote); filter != "" && cacheDirPath != "" {
 		// Set Cache Remote
 		if err := scm.Config("extensions.partialClone", "origin"); err != nil {
@@ -392,7 +393,7 @@ func (ld *loader) loadLockFile(jirix *jiri.X, repoPath, dir, lockFileName, ref s
 
 	var data []byte
 	if repoPath != "" {
-		s, err := gitutil.New(jirix, gitutil.RootDirOpt(repoPath)).Show(ref, lockfile)
+		s, err := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(repoPath)).Show(ref, lockfile)
 		if err != nil {
 			// It's fine if jiri.lock cannot be find, skip this jiri.lock
 			jirix.Logger.Debugf("Could not find %q in repository %q for ref %q", lockfile, repoPath, ref)
@@ -480,7 +481,7 @@ func (ld *loader) load(jirix *jiri.X, root, repoPath, file, ref string, parentIm
 			return m, err
 		}
 		// repoPath != ""
-		s, err := gitutil.New(jirix, gitutil.RootDirOpt(repoPath)).Show(ref, file)
+		s, err := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(repoPath)).Show(ref, file)
 		if err != nil {
 			return nil, fmt.Errorf("Unable to get manifest file for %s %s:%s:error(%s)", repoPath, ref, file, err)
 		}
@@ -724,7 +725,7 @@ func (ld *loader) loadImport(jirix *jiri.X, root string, imp Import, cacheDirPat
 				// local git as we anyways update all the projects later.
 				fetch := true
 				if project.Revision != "" && project.Revision != "HEAD" {
-					if _, err := gitutil.New(jirix, gitutil.RootDirOpt(project.Path)).Show(project.Revision, ""); err == nil {
+					if _, err := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path)).Show(project.Revision, ""); err == nil {
 						fetch = false
 					}
 				}
@@ -745,7 +746,7 @@ func (ld *loader) loadImport(jirix *jiri.X, root string, imp Import, cacheDirPat
 				}
 			} else {
 				// If not updating then try to get file from JIRI_HEAD
-				if _, err := gitutil.New(jirix, gitutil.RootDirOpt(project.Path)).Show("JIRI_HEAD", ""); err == nil {
+				if _, err := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path)).Show("JIRI_HEAD", ""); err == nil {
 					// JIRI_HEAD available, set ref
 					ref = "JIRI_HEAD"
 				}

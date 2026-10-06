@@ -67,7 +67,7 @@ func setupUploadTest(t *testing.T) (*jiritest.FakeJiriRoot, []project.Project) {
 func assertUploadPushedFilesToRef(t *testing.T, jirix *jiri.X, gerritPath, pushedRef string, files []string) {
 	t.Helper()
 
-	git := gitutil.New(jirix, gitutil.RootDirOpt(gerritPath))
+	git := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(gerritPath))
 	if err := git.Checkout(pushedRef); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func assertUploadPushedFilesToRef(t *testing.T, jirix *jiri.X, gerritPath, pushe
 func assertUploadFilesNotPushedToRef(t *testing.T, jirix *jiri.X, gerritPath, pushedRef string, files []string) {
 	t.Helper()
 
-	git := gitutil.New(jirix, gitutil.RootDirOpt(gerritPath))
+	git := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(gerritPath))
 	if err := git.Checkout(pushedRef); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestUpload(t *testing.T) {
 	fake, localProjects := setupUploadTest(t)
 
 	branch := "my-branch"
-	git := gitutil.New(fake.X,
+	git := gitutil.New(jiri.WithX(t.Context(), fake.X),
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
@@ -155,7 +155,7 @@ func TestUploadRef(t *testing.T) {
 	fake, localProjects := setupUploadTest(t)
 
 	branch := "my-branch"
-	git := gitutil.New(fake.X,
+	git := gitutil.New(jiri.WithX(t.Context(), fake.X),
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
@@ -224,7 +224,7 @@ func TestUploadMultipart(t *testing.T) {
 
 	branch := "my-branch"
 	for i := 0; i < 2; i++ {
-		git := gitutil.New(fake.X,
+		git := gitutil.New(jiri.WithX(t.Context(), fake.X),
 			gitutil.RootDirOpt(localProjects[i].Path),
 			gitutil.UserNameOpt("John Doe"),
 			gitutil.UserEmailOpt("john.doe@example.com"))
@@ -269,7 +269,7 @@ func TestUploadMultipartWithBranchFlagSimple(t *testing.T) {
 
 	branch := "my-branch"
 	for i := 0; i < 2; i++ {
-		git := gitutil.New(fake.X,
+		git := gitutil.New(jiri.WithX(t.Context(), fake.X),
 			gitutil.RootDirOpt(localProjects[i].Path),
 			gitutil.UserNameOpt("John Doe"),
 			gitutil.UserEmailOpt("john.doe@example.com"))
@@ -310,7 +310,7 @@ func TestUploadRebase(t *testing.T) {
 	fake, localProjects := setupUploadTest(t)
 
 	branch := "my-branch"
-	git := gitutil.New(fake.X,
+	git := gitutil.New(jiri.WithX(t.Context(), fake.X),
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
@@ -351,7 +351,7 @@ func TestUploadMultipleCommits(t *testing.T) {
 	fake, localProjects := setupUploadTest(t)
 
 	branch := "my-branch"
-	git := gitutil.New(fake.X,
+	git := gitutil.New(jiri.WithX(t.Context(), fake.X),
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
@@ -383,7 +383,7 @@ func TestUploadUntrackedBranch(t *testing.T) {
 	fake, localProjects := setupUploadTest(t)
 
 	branch := "my-branch"
-	git := gitutil.New(fake.X,
+	git := gitutil.New(jiri.WithX(t.Context(), fake.X),
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))
@@ -417,7 +417,7 @@ func TestGitOptions(t *testing.T) {
 
 	fake, localProjects := setupUploadTest(t)
 
-	git := gitutil.New(fake.X,
+	git := gitutil.New(jiri.WithX(t.Context(), fake.X),
 		gitutil.RootDirOpt(localProjects[1].Path),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com"))

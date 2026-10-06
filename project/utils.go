@@ -6,6 +6,7 @@ package project
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -103,8 +104,8 @@ func clone(jirix *jiri.X, repo, path string, opts ...gitutil.CloneOpt) error {
 	msg := fmt.Sprintf("Cloning %s", repo)
 	t := jirix.Logger.TrackTime("%s", msg)
 	defer t.Done()
-	return retry.Function(jirix, func() error {
-		return gitutil.New(jirix).Clone(repo, path, opts...)
+	return retry.Function(jiri.WithX(context.TODO(), jirix), func() error {
+		return gitutil.New(jiri.WithX(context.TODO(), jirix)).Clone(repo, path, opts...)
 	}, msg, retry.AttemptsOpt(jirix.Attempts))
 }
 
@@ -113,7 +114,7 @@ func fetch(jirix *jiri.X, path, remote string, opts ...gitutil.FetchOpt) error {
 	msg := fmt.Sprintf("Fetching for %s", path)
 	t := jirix.Logger.TrackTime("%s", msg)
 	defer t.Done()
-	return retry.Function(jirix, func() error {
-		return gitutil.New(jirix, gitutil.RootDirOpt(path)).Fetch(remote, opts...)
+	return retry.Function(jiri.WithX(context.TODO(), jirix), func() error {
+		return gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(path)).Fetch(remote, opts...)
 	}, msg, retry.AttemptsOpt(jirix.Attempts))
 }

@@ -5,6 +5,7 @@
 package project
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 
@@ -38,7 +39,7 @@ func Clean(jirix *jiri.X, root string) error {
 			return err
 		}
 
-		git := gitutil.New(jirix, gitutil.RootDirOpt(proj.Path))
+		git := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(proj.Path))
 
 		dirty, err := git.IsDirty()
 		if err != nil {

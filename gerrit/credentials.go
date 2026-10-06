@@ -6,6 +6,7 @@ package gerrit
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net/url"
@@ -13,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/collect"
 	"go.fuchsia.dev/jiri/gitutil"
 )
@@ -26,7 +26,7 @@ type credentials struct {
 // hostCredentials returns credentials for the given Gerrit host. The
 // function uses best effort to scan common locations where the
 // credentials could exist.
-func hostCredentials(jirix *jiri.X, hostUrl *url.URL) (_ *credentials, e error) {
+func hostCredentials(ctx context.Context, hostUrl *url.URL) (_ *credentials, e error) {
 	// Look for the host credentials in the .netrc file.
 	netrcPath := filepath.Join(os.Getenv("HOME"), ".netrc")
 	file, err := os.Open(netrcPath)
@@ -47,7 +47,7 @@ func hostCredentials(jirix *jiri.X, hostUrl *url.URL) (_ *credentials, e error) 
 	}
 
 	// Look for the host credentials in the git cookie file.
-	if cookieFilePath, err := gitutil.New(jirix).ConfigGetKey("http.cookiefile"); err == nil {
+	if cookieFilePath, err := gitutil.New(ctx).ConfigGetKey("http.cookiefile"); err == nil {
 		cookieFilePath = strings.TrimSpace(cookieFilePath)
 		file, err := os.Open(cookieFilePath)
 		if err != nil {

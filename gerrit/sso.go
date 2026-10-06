@@ -7,6 +7,7 @@ package gerrit
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -60,7 +61,8 @@ type ssoCookieJar struct {
 // path for master SSO cookie. Due to security concerns, we cannot hard code sso
 // cookie paths in jiri, instead, we ask user to supply path to master sso
 // cookie path using "jiri init --sso-cookie-path" command.
-func BootstrapGerritSSO(jirix *jiri.X) {
+func BootstrapGerritSSO(ctx context.Context) {
+	jirix := jiri.FromContext(ctx)
 	bootstrapOnce.Do(func() {
 		ssoCookiePath = jirix.SsoCookiePath
 		ssoCookieCachePath = path.Join(jirix.RootMetaDir(), "jiricookies.txt")
@@ -111,7 +113,7 @@ func (j *ssoCookieJar) GetSSOCookie(u *url.URL) (cookie *http.Cookie) {
 // FetchFile downloads a file and returns its content to a byte slice. It will
 // return ErrRedirectOnGerrit if redirection is detected, which indicates that
 // user authentication is required.
-func FetchFile(jirix *jiri.X, gerritHost, path string) ([]byte, error) {
+func FetchFile(ctx context.Context, gerritHost, path string) ([]byte, error) {
 	client := &http.Client{
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
@@ -124,7 +126,7 @@ func FetchFile(jirix *jiri.X, gerritHost, path string) ([]byte, error) {
 	// disabled even when HTTP file fetches should still be retried.
 	const maxAttempts = 3
 	var b []byte
-	err := retry.Function(jirix, func() error {
+	err := retry.Function(ctx, func() error {
 		resp, err := client.Get(downloadPath)
 		if err != nil {
 			return err
@@ -143,7 +145,8 @@ func FetchFile(jirix *jiri.X, gerritHost, path string) ([]byte, error) {
 	return b, err
 }
 
-func fetchFileWithJar(jirix *jiri.X, gerritHost, path string, jar http.CookieJar) ([]byte, error) {
+func fetchFileWithJar(ctx context.Context, gerritHost, path string, jar http.CookieJar) ([]byte, error) {
+	jirix := jiri.FromContext(ctx)
 	hostName := gerritHost[len("https://"):]
 	client := &http.Client{
 		Jar: jar,
@@ -203,19 +206,20 @@ func dumpHeaders(resp *http.Response) string {
 // and returns its content to a byte slice. Since it uses user's master SSO
 // cookie, the scheme of the url should always be HTTPS, otherwise an error
 // will be returned.
-func FetchFileSSO(jirix *jiri.X, gerritHost, path string) ([]byte, error) {
-	BootstrapGerritSSO(jirix)
+func FetchFileSSO(ctx context.Context, gerritHost, path string) ([]byte, error) {
+	jirix := jiri.FromContext(ctx)
+	BootstrapGerritSSO(ctx)
 	if !strings.HasPrefix(gerritHost, "https://") {
 		return nil, fmt.Errorf("Unsupported scheme for host %q", gerritHost)
 	}
 	hostName := gerritHost[len("https://"):]
 
-	fetcher := func(jirix *jiri.X, cookieCache, gerritHost string, cookieType CookieType) ([]byte, *ssoCookieJar, error) {
-		jar, err := LoadCookies(jirix, cookieCache, hostName, cookieType)
+	fetcher := func(ctx context.Context, cookieCache, gerritHost string, cookieType CookieType) ([]byte, *ssoCookieJar, error) {
+		jar, err := LoadCookies(ctx, cookieCache, hostName, cookieType)
 		if err != nil {
 			return nil, nil, err
 		}
-		data, err := fetchFileWithJar(jirix, gerritHost, path, jar)
+		data, err := fetchFileWithJar(ctx, gerritHost, path, jar)
 		return data, jar, err
 	}
 
@@ -223,7 +227,7 @@ func FetchFileSSO(jirix *jiri.X, gerritHost, path string) ([]byte, error) {
 	var data []byte
 	var jar *ssoCookieJar
 	var err error
-	for data, jar, err = fetcher(jirix, ssoCookieCachePath, gerritHost, cookieType); err != nil; {
+	for data, jar, err = fetcher(ctx, ssoCookieCachePath, gerritHost, cookieType); err != nil; {
 		switch cookieType {
 		case SiteSSO, MasterSSO:
 			jirix.Logger.Debugf("failed to fetch %s%s using sso cookies", gerritHost, path)
@@ -395,7 +399,7 @@ const (
 // gitcookies and cached jiricookies), returning a cookiejar that contains
 // necessary cookies to login to the hostName. An error will be returned
 // if no suitable cookie is found or if there is an I/O error.
-func LoadCookies(jirix *jiri.X, jiriCookiePath, hostName string, cookieType CookieType) (*ssoCookieJar, error) {
+func LoadCookies(ctx context.Context, jiriCookiePath, hostName string, cookieType CookieType) (*ssoCookieJar, error) {
 	cookieJar, err := newSSOCookieJar()
 
 	// Read jiriCookiePath, it may have cached cookies for gerrit host
@@ -447,7 +451,7 @@ func LoadCookies(jirix *jiri.X, jiriCookiePath, hostName string, cookieType Cook
 	}
 
 	// Read .gitcookies
-	gitCookiePath, err := getCookiePath(jirix)
+	gitCookiePath, err := getCookiePath(ctx)
 	if err != nil {
 		if err == ErrCookieNotExist {
 			return nil, fmt.Errorf("git cookies not found, please follow the instructions at %q", fmt.Sprintf(generatePasswordURL, hostName))
@@ -551,8 +555,8 @@ func loginRequired(cookie *http.Cookie) bool {
 	return false
 }
 
-func getCookiePath(jirix *jiri.X) (string, error) {
-	if cookieFilePath, err := gitutil.New(jirix).ConfigGetKey("http.cookiefile"); err == nil {
+func getCookiePath(ctx context.Context) (string, error) {
+	if cookieFilePath, err := gitutil.New(ctx).ConfigGetKey("http.cookiefile"); err == nil {
 		cookieFilePath = strings.TrimSpace(cookieFilePath)
 		if _, err := os.Stat(cookieFilePath); err != nil {
 			if os.IsNotExist(err) {

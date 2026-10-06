@@ -5,6 +5,7 @@
 package project
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -102,7 +103,7 @@ func fetchPackagesWithoutPackageCache(jirix *jiri.X, pkgs Packages, allPkgs Pack
 		defer os.Remove(versionFilePath)
 	}
 
-	return cipd.Ensure(jirix, ensureFilePath, jirix.Root, fetchTimeout)
+	return cipd.Ensure(jiri.WithX(context.TODO(), jirix), ensureFilePath, jirix.Root, fetchTimeout)
 }
 
 // garbageCollectObsoletePrebuilt walks the prebuilt directory and removes obsolete cached prebuilts or dangling symlinks.

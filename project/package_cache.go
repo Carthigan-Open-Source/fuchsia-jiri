@@ -5,6 +5,7 @@
 package project
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,7 +106,7 @@ func (c *PackageCache) Sync(ensureFile *CIPDEnsureFile, timeout uint) error {
 	c.jirix.TimerPush("cipd package cache sync")
 	defer c.jirix.TimerPop()
 
-	return cipd.Ensure(c.jirix, masterEnsurePath, c.root, timeout)
+	return cipd.Ensure(jiri.WithX(context.TODO(), c.jirix), masterEnsurePath, c.root, timeout)
 }
 
 // removeCIPDPkgForInstance removes the .cipd/pkgs metadata directory associated

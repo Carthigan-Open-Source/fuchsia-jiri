@@ -211,7 +211,7 @@ func (c *diffCmd) getDiff(jirix *jiri.X, snapshot1, snapshot2 string) (*Diff, er
 			} else if hostUrl, err := url.Parse(p1.GerritHost); err != nil {
 				diffP.Error = fmt.Sprintf("invalid gerrit host %q: %s", p2.GerritHost, err)
 			} else {
-				g := gerrit.New(jirix, hostUrl)
+				g := gerrit.New(jiri.WithX(context.TODO(), jirix), hostUrl)
 				revision := p2.Revision
 				for i := uint(0); i < c.maxCls && revision != p1.Revision; i++ {
 					cls, err := g.ListChangesByCommit(revision)

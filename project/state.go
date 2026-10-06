@@ -5,6 +5,7 @@
 package project
 
 import (
+	"context"
 	"fmt"
 
 	"go.fuchsia.dev/jiri"
@@ -31,7 +32,7 @@ type ProjectState struct {
 
 func setProjectState(jirix *jiri.X, state *ProjectState, checkDirty bool, ch chan<- error) {
 	var err error
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(state.Project.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(state.Project.Path))
 	branches, err := scm.GetAllBranchesInfo()
 	if err != nil {
 		ch <- err

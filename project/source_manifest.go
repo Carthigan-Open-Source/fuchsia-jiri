@@ -5,6 +5,7 @@
 package project
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -85,7 +86,7 @@ func getCLRefByCommit(jirix *jiri.X, gerritHost, revision string) (string, error
 	if err != nil {
 		return "", fmt.Errorf("invalid gerrit host %q: %s", gerritHost, err)
 	}
-	g := gerrit.New(jirix, hostUrl)
+	g := gerrit.New(jiri.WithX(context.TODO(), jirix), hostUrl)
 	cls, err := g.ListChangesByCommit(revision)
 	if err != nil {
 		return "", fmt.Errorf("not able to get CL for revision %s: %s", revision, err)
@@ -120,7 +121,7 @@ func NewSourceManifest(jirix *jiri.X, projects Projects) (*SourceManifest, error
 		gc := &SourceManifest_GitCheckout{
 			RepoUrl: rewriteRemote(jirix, proj.Remote),
 		}
-		scm := gitutil.New(jirix, gitutil.RootDirOpt(filepath.Join(jirix.Root, proj.Path)))
+		scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(filepath.Join(jirix.Root, proj.Path)))
 		if rev, err := scm.CurrentRevision(); err != nil {
 			return err
 		} else {

@@ -5,6 +5,7 @@
 package project
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,7 +14,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
@@ -271,7 +271,7 @@ func createWorktree(jirix *jiri.X, proj Project, parentRoot, wtRoot string) erro
 	}
 	wtProjPath := filepath.Join(wtRoot, relPath)
 
-	parentProjGit := gitutil.New(jirix, gitutil.RootDirOpt(proj.Path))
+	parentProjGit := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(proj.Path))
 	if err := parentProjGit.WorktreePrune(); err != nil {
 		return err
 	}
@@ -443,7 +443,7 @@ func checkoutProjects(jirix *jiri.X, worktreeProjects, parentProjects Projects) 
 
 	return runProjectsParallel(jirix, projs, func(wp Project) error {
 		parentProj := parentProjects[wp.Key()]
-		scm := gitutil.New(jirix, gitutil.RootDirOpt(wp.Path))
+		scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(wp.Path))
 		currentRev, err := scm.CurrentRevision()
 		if err != nil {
 			return err
@@ -505,7 +505,7 @@ func WorktreePrune(jirix *jiri.X) error {
 	var multiErr error
 	for _, proj := range manifestProjects {
 		if parentProj, ok := parentProjects[proj.Key()]; ok {
-			git := gitutil.New(jirix, gitutil.RootDirOpt(parentProj.Path))
+			git := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(parentProj.Path))
 			if err := git.WorktreePrune(); err != nil {
 				multiErr = errors.Join(multiErr, fmt.Errorf("failed to prune worktrees in %s: %v", parentProj.Name, err))
 			}
@@ -648,7 +648,7 @@ func removeProjectWorktree(jirix *jiri.X, wtProj Project, parentProjects Project
 		return nil
 	}
 
-	parentProjGit := gitutil.New(jirix, gitutil.RootDirOpt(parentProj.Path))
+	parentProjGit := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(parentProj.Path))
 
 	if err := parentProjGit.WorktreeRemove(wtProj.Path, gitutil.ForceOpt(force)); err != nil {
 		if force {
@@ -918,7 +918,7 @@ func cleanupJiriMetadata(jirix *jiri.X, wtRoot string, pkgPaths []string) {
 }
 
 func getDirtyFiles(jirix *jiri.X, wtProj Project, allProjects Projects, pkgPaths []string) ([]string, error) {
-	wtGit := gitutil.New(jirix, gitutil.RootDirOpt(wtProj.Path))
+	wtGit := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(wtProj.Path))
 	items, err := wtGit.Status()
 	if err != nil {
 		return nil, err

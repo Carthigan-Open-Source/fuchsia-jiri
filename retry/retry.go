@@ -7,6 +7,7 @@
 package retry
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"time"
@@ -56,7 +57,8 @@ func (e *exponentialBackoff) nextBackoff() time.Duration {
 
 // Function retries the given function for the given number of
 // attempts at the given interval.
-func Function(jirix *jiri.X, fn func() error, task string, opts ...RetryOpt) error {
+func Function(ctx context.Context, fn func() error, task string, opts ...RetryOpt) error {
+	jirix := jiri.FromContext(ctx)
 	attempts, interval := defaultAttempts, defaultInterval
 	for _, opt := range opts {
 		switch typedOpt := opt.(type) {

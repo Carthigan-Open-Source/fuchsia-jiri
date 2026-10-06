@@ -166,7 +166,7 @@ func (c *patchCmd) run(jirix *jiri.X, args []string) error {
 			if err != nil {
 				return fmt.Errorf("invalid Gerrit host %q: %s", host, err)
 			}
-			g := gerrit.New(jirix, hostUrl)
+			g := gerrit.New(jiri.WithX(context.TODO(), jirix), hostUrl)
 
 			change, err := g.GetChange(cl)
 			if err != nil {
@@ -193,7 +193,7 @@ func (c *patchCmd) run(jirix *jiri.X, args []string) error {
 		if err != nil {
 			return fmt.Errorf("invalid Gerrit host %q: %v", host, err)
 		}
-		g := gerrit.New(jirix, hostUrl)
+		g := gerrit.New(jiri.WithX(context.TODO(), jirix), hostUrl)
 
 		var changes gerrit.CLList
 		branch := c.branch
@@ -316,7 +316,7 @@ func (c *patchCmd) run(jirix *jiri.X, args []string) error {
 
 // patchProject checks out the given change.
 func (c *patchCmd) patchProject(jirix *jiri.X, local project.Project, ref, branch, remote string) (bool, error) {
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(local.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(local.Path))
 	if !c.detachedHead {
 		if branch == "" {
 			cl, ps, err := gerrit.ParseRefString(ref)
@@ -442,13 +442,13 @@ func (c *patchCmd) patchProject(jirix *jiri.X, local project.Project, ref, branc
 // rebaseProject rebases one branch of a project on top of a remote branch.
 func (c *patchCmd) rebaseProject(jirix *jiri.X, project project.Project, branch, remoteBranch string) error {
 	jirix.Logger.Infof("Rebasing branch %s in project %s(%s)\n", branch, project.Name, project.Path)
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(project.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path))
 	name, email, err := scm.UserInfoForCommit("HEAD")
 	if err != nil {
 		return fmt.Errorf("Rebase: cannot get user info for HEAD: %s", err)
 	}
 	// TODO: provide a way to set username and email
-	scm = gitutil.New(jirix, gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
+	scm = gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
 	if err := scm.FetchRefspec("origin", remoteBranch); err != nil {
 		jirix.Logger.Errorf("Not able to fetch branch %q: %s", remoteBranch, err)
 		jirix.IncrementFailures()
@@ -470,12 +470,12 @@ func (c *patchCmd) rebaseProject(jirix *jiri.X, project project.Project, branch,
 // rebaseProjectWRevision rebases one branch of a project on top of a revision.
 func (c *patchCmd) rebaseProjectWRevision(jirix *jiri.X, project project.Project, branch, revision string) error {
 	jirix.Logger.Infof("Rebasing branch %s in project %s(%s)\n", branch, project.Name, project.Path)
-	scm := gitutil.New(jirix, gitutil.RootDirOpt(project.Path))
+	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path))
 	name, email, err := scm.UserInfoForCommit("HEAD")
 	if err != nil {
 		return fmt.Errorf("Rebase: cannot get user info for HEAD: %s", err)
 	}
-	scm = gitutil.New(jirix, gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
+	scm = gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
 	if err := scm.Fetch("origin", gitutil.PruneOpt(true)); err != nil {
 		jirix.Logger.Errorf("Not able to fetch origin: %v", err)
 		jirix.IncrementFailures()

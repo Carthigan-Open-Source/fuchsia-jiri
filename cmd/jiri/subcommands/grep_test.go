@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/project"
@@ -81,7 +82,7 @@ func setup(t *testing.T, fake *jiritest.FakeJiriRoot) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		git := gitutil.New(fake.X, gitutil.RootDirOpt(project.Path))
+		git := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(project.Path))
 		if err := git.Add(path); err != nil {
 			t.Fatal(err)
 		}

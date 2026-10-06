@@ -147,7 +147,7 @@ func TestRunP(t *testing.T) {
 	}
 
 	git := func(dir string) *gitutil.Git {
-		return gitutil.New(fake.X, gitutil.RootDirOpt(dir))
+		return gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(dir))
 	}
 
 	newfile(rb, "untracked.go")

@@ -39,7 +39,7 @@ func (c *selfUpdateCmd) run(jirix *jiri.X, args []string) error {
 		return fmt.Errorf("unexpected number of arguments")
 	}
 
-	if err := selfupdate.Update(jirix, true); err != nil {
+	if err := selfupdate.Update(jiri.WithX(context.TODO(), jirix), true); err != nil {
 		return fmt.Errorf("Update failed: %s", err)
 	}
 	fmt.Println("Tool updated.")

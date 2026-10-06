@@ -34,7 +34,7 @@ func createCommits(t *testing.T, fake *jiritest.FakeJiriRoot, localProjects []pr
 	var relativePaths []string
 	for i, localProject := range localProjects {
 		setDummyUser(t, fake.X, fake.Projects[localProject.Name])
-		gitRemote := gitutil.New(fake.X, gitutil.RootDirOpt(fake.Projects[localProject.Name]))
+		gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProject.Name]))
 		writeFile(t, fake.X, fake.Projects[localProject.Name], "file1"+strconv.Itoa(i), "file1"+strconv.Itoa(i))
 		gitRemote.CreateAndCheckoutBranch("file-1")
 		gitRemote.Checkout("main")
@@ -85,7 +85,7 @@ func expectedOutput(t *testing.T, fake *jiritest.FakeJiriRoot, cmd *statusCmd, l
 		includeProject := (cmd.branch == "" && (includeForNotHead || includeForChanges || includeForCommits)) ||
 			(cmd.branch != "" && cmd.branch == currentBranch[i])
 		if includeProject {
-			gitLocal := gitutil.New(fake.X, gitutil.RootDirOpt(localProject.Path))
+			gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProject.Path))
 			currentLog, err := gitLocal.OneLineLog(currentCommits[i])
 			if err != nil {
 				t.Error(err)
@@ -147,9 +147,9 @@ func TestStatus(t *testing.T) {
 	}
 
 	// Test when HEAD is on different revsion
-	gitLocal := gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[1].Path))
+	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[1].Path))
 	gitLocal.Checkout("HEAD~1")
-	gitLocal = gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[2].Path))
+	gitLocal = gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[2].Path))
 	gitLocal.Checkout("file-2")
 	got = executeStatus(t, fake, cmd, "")
 	currentCommits := []string{latestCommitRevs[0], file2CommitRevs[1], file1CommitRevs[2]}
@@ -192,7 +192,7 @@ func TestStatusWhenUserUpdatesGitTree(t *testing.T) {
 	// write to remote
 	writeFile(t, fake.X, fake.Projects[localProjects[0].Name], "file", "file")
 	// git fetch
-	gitLocal := gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[0].Path))
+	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[0].Path))
 	if err := gitLocal.Fetch("origin"); err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func statusFlagsTest(t *testing.T, cmd *statusCmd) {
 	}
 	gitLocals := make([]*gitutil.Git, numProjects)
 	for i, localProject := range localProjects {
-		gitLocal := gitutil.New(fake.X, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProject.Path))
+		gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProject.Path))
 		gitLocals[i] = gitLocal
 	}
 
@@ -297,7 +297,7 @@ func statusFlagsTest(t *testing.T, cmd *statusCmd) {
 		}
 		extraCommits5 = append([]string{log}, extraCommits5...)
 	}
-	gl5 := gitutil.New(fake.X, gitutil.RootDirOpt(localProjects[5].Path))
+	gl5 := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[5].Path))
 	currentCommit5, err := gl5.CurrentRevision()
 	if err != nil {
 		t.Error(err)
@@ -414,7 +414,7 @@ func writeFile(t *testing.T, jirix *jiri.X, projectDir, fileName, message string
 	if err := os.WriteFile(path, []byte(message), perm); err != nil {
 		t.Fatalf("WriteFile(%s, %d) failed: %s", path, perm, err)
 	}
-	if err := gitutil.New(jirix, gitutil.RootDirOpt(projectDir),
+	if err := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(projectDir),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com")).CommitFile(path,
 		message); err != nil {
@@ -423,7 +423,7 @@ func writeFile(t *testing.T, jirix *jiri.X, projectDir, fileName, message string
 }
 
 func setDummyUser(t *testing.T, jirix *jiri.X, projectDir string) {
-	git := gitutil.New(jirix, gitutil.RootDirOpt(projectDir))
+	git := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(projectDir))
 	if err := git.Config("user.email", "john.doe@example.com"); err != nil {
 		t.Fatal(err)
 	}
