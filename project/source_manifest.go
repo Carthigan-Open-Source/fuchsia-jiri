@@ -17,6 +17,7 @@ import (
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gerrit"
 	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/log"
 )
 
 const (
@@ -152,9 +153,9 @@ func NewSourceManifest(ctx context.Context, projects Projects) (*SourceManifest,
 			if gc.FetchRef == "" && proj.GerritHost != "" {
 				if ref, err := getCLRefByCommit(ctx, proj.GerritHost, gc.Revision); err != nil {
 					// Don't fail
-					jirix.Logger.Debugf("Error while fetching from gerrit for project %q: %s", proj.Name, err)
+					log.Debugf(ctx, "Error while fetching from gerrit for project %q: %s", proj.Name, err)
 				} else if ref == "" {
-					jirix.Logger.Debugf("Cannot get ref for project: %q, revision: %q", proj.Name, gc.Revision)
+					log.Debugf(ctx, "Cannot get ref for project: %q, revision: %q", proj.Name, gc.Revision)
 				} else {
 					gc.FetchRef = ref
 				}

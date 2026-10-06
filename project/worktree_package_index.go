@@ -14,6 +14,7 @@ import (
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cipd"
+	"go.fuchsia.dev/jiri/log"
 )
 
 // WorktreePackageIndex represents the aggregated package requirements across the
@@ -65,25 +66,25 @@ func LoadWorktreePackageIndex(ctx context.Context, activePkgs Packages) (*Worktr
 	for _, rt := range roots {
 		wsJirix, err := getWorkspaceContext(ctx, rt)
 		if err != nil {
-			jirix.Logger.Warningf("Failed to get workspace context for worktree %s: %v", rt, err)
+			log.Warningf(ctx, "Failed to get workspace context for worktree %s: %v", rt, err)
 			continue
 		}
 
 		manifestFile := filepath.Join(rt, jiri.JiriManifestFile)
 		if _, err := os.Stat(manifestFile); err != nil {
-			jirix.Logger.Warningf("Failed to access manifest file %s for worktree %s: %v", manifestFile, rt, err)
+			log.Warningf(ctx, "Failed to access manifest file %s for worktree %s: %v", manifestFile, rt, err)
 			continue
 		}
 
 		projects, err := LocalProjects(jiri.WithX(ctx, wsJirix), FastScan)
 		if err != nil {
-			jirix.Logger.Warningf("Failed to scan local projects for worktree %s: %v", rt, err)
+			log.Warningf(ctx, "Failed to scan local projects for worktree %s: %v", rt, err)
 			continue
 		}
 		localManifestProjects, _ := getDefaultLocalManifestProjects(jiri.WithX(ctx, wsJirix))
 		manifestProjects, _, pkgs, err := LoadManifestFile(jiri.WithX(ctx, wsJirix), manifestFile, projects, localManifestProjects)
 		if err != nil {
-			jirix.Logger.Warningf("Failed to load manifest %s for worktree %s: %v", manifestFile, rt, err)
+			log.Warningf(ctx, "Failed to load manifest %s for worktree %s: %v", manifestFile, rt, err)
 			continue
 		}
 		if len(pkgs) == 0 {

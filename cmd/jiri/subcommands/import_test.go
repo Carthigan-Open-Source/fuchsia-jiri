@@ -348,7 +348,8 @@ func TestImport(t *testing.T) {
 }
 
 func testImport(t *testing.T, test importTestCase) error {
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
+	jirix := jiri.FromContext(ctx)
 
 	// Temporary directory in which to run `jiri import`.
 	tmpDir := t.TempDir()
@@ -375,7 +376,7 @@ func testImport(t *testing.T, test importTestCase) error {
 			test.Flags.name = "manifest"
 		}
 
-		stdout, _, err := collectStdio(jiri.WithX(t.Context(), jirix), test.Args, test.Flags.run)
+		stdout, _, err := collectStdio(ctx, test.Args, test.Flags.run)
 		if err != nil {
 			if test.WantErr == "" {
 				return err

@@ -297,7 +297,8 @@ func TestOverride(t *testing.T) {
 }
 
 func testOverride(t *testing.T, test overrideTestCase) error {
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
+	jirix := jiri.FromContext(ctx)
 
 	// Create a .jiri_manifest file which imports the manifest created above.
 	manifest := project.Manifest{
@@ -309,7 +310,7 @@ func testOverride(t *testing.T, test overrideTestCase) error {
 			},
 		},
 	}
-	if err := manifest.ToFile(jiri.WithX(t.Context(), jirix), jirix.JiriManifestFile()); err != nil {
+	if err := manifest.ToFile(ctx, jirix.JiriManifestFile()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -323,7 +324,7 @@ func testOverride(t *testing.T, test overrideTestCase) error {
 	}
 
 	run := func() error {
-		stdout, _, err := collectStdio(jiri.WithX(t.Context(), jirix), test.Args, test.Flags.run)
+		stdout, _, err := collectStdio(ctx, test.Args, test.Flags.run)
 		if err != nil {
 			if test.WantErr == "" {
 				return err

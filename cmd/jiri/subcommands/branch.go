@@ -18,8 +18,10 @@ import (
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/color"
 	"go.fuchsia.dev/jiri/gerrit"
 	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -111,7 +113,7 @@ func (c *branchCmd) displayProjects(ctx context.Context, branch string) error {
 			for _, b := range state.Branches {
 				name := b.Name
 				if state.CurrentBranch.Name == b.Name {
-					name = "*" + jirix.Color.Green("%s", b.Name)
+					name = "*" + color.FromContext(ctx).Green("%s", b.Name)
 				}
 				if b.Name != "main" {
 					branches = append(branches, name)
@@ -123,8 +125,8 @@ func (c *branchCmd) displayProjects(ctx context.Context, branch string) error {
 				if main != "" {
 					branches = append(branches, main)
 				}
-				fmt.Fprintf(jirix.Stdout(), "%s: %s(%s)\n", jirix.Color.Yellow("Project"), state.Project.Name, relativePath)
-				fmt.Fprintf(jirix.Stdout(), "%s: %s\n\n", jirix.Color.Yellow("Branch(es)"), strings.Join(branches, ", "))
+				fmt.Fprintf(jirix.Stdout(), "%s: %s(%s)\n", color.FromContext(ctx).Yellow("Project"), state.Project.Name, relativePath)
+				fmt.Fprintf(jirix.Stdout(), "%s: %s\n\n", color.FromContext(ctx).Yellow("Branch(es)"), strings.Join(branches, ", "))
 			}
 		} else {
 			for _, b := range state.Branches {
@@ -173,11 +175,11 @@ func (c *branchCmd) deleteMergedBranches(ctx context.Context, branchToDelete str
 			relativePath = state.Project.Path
 		}
 		if !c.overrideProjectConfig && (state.Project.LocalConfig.Ignore || state.Project.LocalConfig.NoUpdate) {
-			jirix.Logger.Warningf(" Not processing project %s(%s) due to its local-config. Use '-override-pc' flag\n\n", state.Project.Name, state.Project.Path)
+			log.Warningf(ctx, " Not processing project %s(%s) due to its local-config. Use '-override-pc' flag\n\n", state.Project.Name, state.Project.Path)
 			return
 		}
 		if !ok {
-			jirix.Logger.Debugf("Not processing project %s(%s) as it was not found in manifest\n\n", state.Project.Name, relativePath)
+			log.Debugf(ctx, "Not processing project %s(%s) as it was not found in manifest\n\n", state.Project.Name, relativePath)
 			return
 		}
 
@@ -197,18 +199,18 @@ func (c *branchCmd) deleteMergedBranches(ctx context.Context, branchToDelete str
 				for b, h := range deletedBranches {
 					dbs = append(dbs, fmt.Sprintf("%s(%s)", b, h))
 				}
-				buf = buf + fmt.Sprintf("%s: %s\n", jirix.Color.Green("Deleted branch(es)"), strings.Join(dbs, ", "))
+				buf = buf + fmt.Sprintf("%s: %s\n", color.FromContext(ctx).Green("Deleted branch(es)"), strings.Join(dbs, ", "))
 
 				if _, ok := deletedBranches[state.CurrentBranch.Name]; ok {
-					buf = buf + fmt.Sprintf("Current branch \"%s\" was deleted and project was put on JIRI_HEAD\n", jirix.Color.Yellow(state.CurrentBranch.Name))
+					buf = buf + fmt.Sprintf("Current branch \"%s\" was deleted and project was put on JIRI_HEAD\n", color.FromContext(ctx).Yellow(state.CurrentBranch.Name))
 				}
 			}
 			if multiErr != nil {
 				jirix.IncrementFailures()
 				buf = buf + fmt.Sprintf("%s\n", multiErr)
-				jirix.Logger.Errorf("%s\n", buf)
+				log.Errorf(ctx, "%s\n", buf)
 			} else {
-				jirix.Logger.Infof("%s\n", buf)
+				log.Infof(ctx, "%s\n", buf)
 			}
 		}
 	}
@@ -240,7 +242,6 @@ func (c *branchCmd) deleteMergedBranches(ctx context.Context, branchToDelete str
 }
 
 func (c *branchCmd) deleteProjectMergedClsBranches(ctx context.Context, local project.Project, remote project.Project, relativePath, branchToDelete string) (map[string]string, error) {
-	jirix := jiri.FromContext(ctx)
 	deletedBranches := make(map[string]string)
 	var retErr error
 	if remote.GerritHost == "" {
@@ -264,7 +265,7 @@ func (c *branchCmd) deleteProjectMergedClsBranches(ctx context.Context, local pr
 		}
 		// Only show this message when project has some local branch
 		if strings.HasPrefix(local.Remote, "sso://") {
-			jirix.Logger.Warningf("Skipping project %s(%s) as it uses sso protocol. Not querying gerrit\n\n", local.Name, relativePath)
+			log.Warningf(ctx, "Skipping project %s(%s) as it uses sso protocol. Not querying gerrit\n\n", local.Name, relativePath)
 			return nil, nil
 		}
 		if b.IsHead {
@@ -279,7 +280,7 @@ func (c *branchCmd) deleteProjectMergedClsBranches(ctx context.Context, local pr
 				continue
 			}
 			if untracked || uncommitted {
-				jirix.Logger.Debugf("Not deleting current branch %q for project %s(%s) as it has changes\n\n", b.Name, local.Name, relativePath)
+				log.Debugf(ctx, "Not deleting current branch %q for project %s(%s) as it has changes\n\n", b.Name, local.Name, relativePath)
 				continue
 			}
 		}
@@ -302,7 +303,7 @@ func (c *branchCmd) deleteProjectMergedClsBranches(ctx context.Context, local pr
 		}
 
 		if len(extraCommits) > 10 {
-			jirix.Logger.Debugf("Not deleting branch %q for project %s(%s) as it has more than 10 extra commits\n\n", b.Name, local.Name, relativePath)
+			log.Debugf(ctx, "Not deleting branch %q for project %s(%s) as it has more than 10 extra commits\n\n", b.Name, local.Name, relativePath)
 			continue
 		}
 
@@ -366,7 +367,6 @@ func (c *branchCmd) deleteProjectMergedClsBranches(ctx context.Context, local pr
 }
 
 func (c *branchCmd) deleteProjectMergedBranches(ctx context.Context, local project.Project, remote project.Project, relativePath, branchToDelete string) (map[string]string, error) {
-	jirix := jiri.FromContext(ctx)
 	deletedBranches := make(map[string]string)
 	var retErr error
 	var mergedBranches map[string]bool
@@ -418,7 +418,7 @@ func (c *branchCmd) deleteProjectMergedBranches(ctx context.Context, local proje
 				continue
 			}
 			if untracked || uncommitted {
-				jirix.Logger.Debugf("Not deleting current branch %q for project %s(%s) as it has changes\n\n", b.Name, local.Name, relativePath)
+				log.Debugf(ctx, "Not deleting current branch %q for project %s(%s) as it has changes\n\n", b.Name, local.Name, relativePath)
 				continue
 			}
 			revision, err := project.GetHeadRevision(remote)
@@ -484,7 +484,7 @@ func (c *branchCmd) deleteBranches(ctx context.Context, branchToDelete string) e
 					return err
 				}
 				if !c.overrideProjectConfig && (localProject.LocalConfig.Ignore || localProject.LocalConfig.NoUpdate) {
-					jirix.Logger.Warningf("Project %s(%s): branch %q won't be deleted due to its local-config. Use '-override-pc' flag\n\n", localProject.Name, localProject.Path, branchToDelete)
+					log.Warningf(ctx, "Project %s(%s): branch %q won't be deleted due to its local-config. Use '-override-pc' flag\n\n", localProject.Name, localProject.Path, branchToDelete)
 					break
 				}
 				fmt.Fprintf(jirix.Stdout(), "Project %s(%s): ", localProject.Name, relativePath)
@@ -492,13 +492,13 @@ func (c *branchCmd) deleteBranches(ctx context.Context, branchToDelete string) e
 
 				if err := scm.DeleteBranch(branchToDelete, gitutil.ForceOpt(c.forceDelete)); err != nil {
 					errors = true
-					fmt.Fprintf(jirix.Stdout(), "%s", jirix.Color.Red("Error while deleting branch: %s\n", err))
+					fmt.Fprintf(jirix.Stdout(), "%s", color.FromContext(ctx).Red("Error while deleting branch: %s\n", err))
 				} else {
 					shortHash, err := scm.ShortHash(branch.Revision)
 					if err != nil {
 						return err
 					}
-					fmt.Fprintf(jirix.Stdout(), "%s (was %s)\n", jirix.Color.Green("Deleted Branch %s", branchToDelete), jirix.Color.Yellow(shortHash))
+					fmt.Fprintf(jirix.Stdout(), "%s (was %s)\n", color.FromContext(ctx).Green("Deleted Branch %s", branchToDelete), color.FromContext(ctx).Yellow(shortHash))
 				}
 				break
 			}
@@ -511,7 +511,7 @@ func (c *branchCmd) deleteBranches(ctx context.Context, branchToDelete string) e
 		return nil
 	}
 	if errors {
-		fmt.Fprintln(jirix.Stdout(), jirix.Color.Yellow("Please check errors above"))
+		fmt.Fprintln(jirix.Stdout(), color.FromContext(ctx).Yellow("Please check errors above"))
 	}
 	return nil
 }

@@ -16,6 +16,7 @@ import (
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/osutil"
 	"go.fuchsia.dev/jiri/retry"
 )
@@ -103,7 +104,7 @@ func fmtRevision(r string) string {
 func clone(ctx context.Context, repo, path string, opts ...gitutil.CloneOpt) error {
 	jirix := jiri.FromContext(ctx)
 	msg := fmt.Sprintf("Cloning %s", repo)
-	t := jirix.Logger.TrackTime("%s", msg)
+	t := log.FromContext(ctx).TrackTime("%s", msg)
 	defer t.Done()
 	return retry.Function(ctx, func() error {
 		return gitutil.New(ctx).Clone(repo, path, opts...)
@@ -114,7 +115,7 @@ func clone(ctx context.Context, repo, path string, opts ...gitutil.CloneOpt) err
 func fetch(ctx context.Context, path, remote string, opts ...gitutil.FetchOpt) error {
 	jirix := jiri.FromContext(ctx)
 	msg := fmt.Sprintf("Fetching for %s", path)
-	t := jirix.Logger.TrackTime("%s", msg)
+	t := log.FromContext(ctx).TrackTime("%s", msg)
 	defer t.Done()
 	return retry.Function(ctx, func() error {
 		return gitutil.New(ctx, gitutil.RootDirOpt(path)).Fetch(remote, opts...)

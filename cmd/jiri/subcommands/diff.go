@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/color"
 	"go.fuchsia.dev/jiri/gerrit"
 	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
@@ -120,21 +121,19 @@ func (c *diffCmd) getDiff(ctx context.Context, snapshot1, snapshot2 string) (*Di
 		DeletedProjects: make([]DiffProject, 0),
 		UpdatedProjects: make([]DiffProject, 0),
 	}
-	oldLogger := jirix.Logger
-	defer func() {
-		jirix.Logger = oldLogger
-	}()
-	jirix.Logger = log.NewLogger(log.NoLogLevel, jirix.Color, false, 0, oldLogger.TimeLogThreshold(), nil, nil)
-	projects1, _, _, err := project.LoadSnapshotFile(ctx, snapshot1)
+	// Silence logging while loading the snapshots, since that would interleave
+	// noise with the diff output.
+	quiet := log.NewLogger(log.NoLogLevel, color.FromContext(ctx), false, 0, log.FromContext(ctx).TimeLogThreshold(), nil, nil)
+	quietCtx := log.WithLogger(ctx, quiet)
+	projects1, _, _, err := project.LoadSnapshotFile(quietCtx, snapshot1)
 	if err != nil {
 		return nil, err
 	}
-	projects2, _, _, err := project.LoadSnapshotFile(ctx, snapshot2)
+	projects2, _, _, err := project.LoadSnapshotFile(quietCtx, snapshot2)
 	if err != nil {
 		return nil, err
 	}
 	project.MatchLocalWithRemote(projects1, projects2)
-	jirix.Logger = oldLogger
 
 	// Get deleted projects
 	for key, p1 := range projects1 {

@@ -15,6 +15,7 @@ import (
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
+	"go.fuchsia.dev/jiri/log"
 )
 
 func TestWorktreeAdd(t *testing.T) {
@@ -231,7 +232,7 @@ func TestWorktreeList(t *testing.T) {
 	jirix := fake.X.Clone(jiri.ContextOpts{Stdout: &stdout})
 
 	listCmd := &worktreeListCmd{}
-	if err := listCmd.run(jiri.WithX(t.Context(), jirix), []string{}); err != nil {
+	if err := listCmd.run(jiri.WithX(fake.Context(), jirix), []string{}); err != nil {
 		t.Fatalf("worktree list failed: %v", err)
 	}
 
@@ -268,7 +269,7 @@ func TestWorktreeListStatus(t *testing.T) {
 	wtDir := filepath.Join(t.TempDir(), "wt")
 
 	addCmd := &worktreeAddCmd{}
-	if err := addCmd.run(jiri.WithX(t.Context(), jirix), []string{wtDir}); err != nil {
+	if err := addCmd.run(jiri.WithX(fake.Context(), jirix), []string{wtDir}); err != nil {
 		t.Fatalf("worktree add failed: %v", err)
 	}
 
@@ -277,7 +278,7 @@ func TestWorktreeListStatus(t *testing.T) {
 	listCmd := &worktreeListCmd{status: true}
 
 	// 1. Initially it should be Synced.
-	if err := listCmd.run(jiri.WithX(t.Context(), jirix), []string{}); err != nil {
+	if err := listCmd.run(jiri.WithX(fake.Context(), jirix), []string{}); err != nil {
 		t.Fatalf("worktree list failed: %v", err)
 	}
 	output := strings.TrimSpace(stdout.String())
@@ -293,7 +294,7 @@ func TestWorktreeListStatus(t *testing.T) {
 	}
 
 	stdout.Reset()
-	if err := listCmd.run(jiri.WithX(t.Context(), jirix), []string{}); err != nil {
+	if err := listCmd.run(jiri.WithX(fake.Context(), jirix), []string{}); err != nil {
 		t.Fatalf("worktree list failed: %v", err)
 	}
 	output = strings.TrimSpace(stdout.String())
@@ -309,7 +310,7 @@ func TestWorktreeListStatus(t *testing.T) {
 	}
 
 	stdout.Reset()
-	if err := listCmd.run(jiri.WithX(t.Context(), jirix), []string{}); err != nil {
+	if err := listCmd.run(jiri.WithX(fake.Context(), jirix), []string{}); err != nil {
 		t.Fatalf("worktree list failed: %v", err)
 	}
 	output = strings.TrimSpace(stdout.String())
@@ -339,7 +340,7 @@ func TestWorktreeAddWarning(t *testing.T) {
 		t.Fatalf("worktree add failed: %v", err)
 	}
 
-	logOutput := fake.X.Logger.GetLogBuffer().String()
+	logOutput := log.FromContext(fake.Context()).GetLogBuffer().String()
 	expectedWarning := "package-cache is not enabled. Enabling it makes 'jiri worktree add' faster"
 	if !strings.Contains(logOutput, expectedWarning) {
 		t.Errorf("Expected log to contain warning %q, but it didn't. Log: %q", expectedWarning, logOutput)
@@ -362,7 +363,7 @@ func TestWorktreeAddWarning(t *testing.T) {
 		t.Fatalf("worktree add failed: %v", err)
 	}
 
-	logOutput2 := fake2.X.Logger.GetLogBuffer().String()
+	logOutput2 := log.FromContext(fake2.Context()).GetLogBuffer().String()
 	if strings.Contains(logOutput2, expectedWarning) {
 		t.Errorf("Expected log NOT to contain warning %q, but it did. Log: %q", expectedWarning, logOutput2)
 	}

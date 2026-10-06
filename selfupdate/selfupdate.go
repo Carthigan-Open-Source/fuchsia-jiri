@@ -17,8 +17,8 @@ import (
 	"strings"
 	"syscall"
 
-	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/osutil"
 	"go.fuchsia.dev/jiri/version"
 )
@@ -86,7 +86,6 @@ func unarchiveJiri(b []byte) ([]byte, error) {
 }
 
 func UpdateAndExecute(ctx context.Context, force bool) error {
-	jirix := jiri.FromContext(ctx)
 	// Capture executable path before it is replaced in Update func
 	path, err := osutil.Executable()
 	if err != nil {
@@ -97,7 +96,7 @@ func UpdateAndExecute(ctx context.Context, force bool) error {
 			err != updateTestVersionErr {
 			return err
 		}
-		jirix.Logger.Debugf("selfupdate not possible: %s", err)
+		log.Debugf(ctx, "selfupdate not possible: %s", err)
 		// No update available, so continue normal execution with the current
 		// executable instead of doing a redundant exec of the same executable.
 		return nil

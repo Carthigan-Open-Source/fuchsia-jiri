@@ -15,7 +15,9 @@ import (
 	"strings"
 
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/color"
 	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/log"
 )
 
 type importCache struct {
@@ -312,9 +314,9 @@ func (ld *loader) Load(ctx context.Context, root, repoPath, file, ref, cycleKey 
 func (ld *loader) cloneManifestRepo(ctx context.Context, remote *Import, cacheDirPath string, localManifest bool) error {
 	jirix := jiri.FromContext(ctx)
 	if !ld.update || localManifest {
-		jirix.Logger.Warningf("import %q not found locally, getting from server. Please check your manifest file (default: .jiri_manifest).\nMake sure that the 'name' attributes on the 'import' and 'project' tags match and that there is a corresponding 'project' tag for every 'import' tag.\n\n", remote.Name)
+		log.Warningf(ctx, "import %q not found locally, getting from server. Please check your manifest file (default: .jiri_manifest).\nMake sure that the 'name' attributes on the 'import' and 'project' tags match and that there is a corresponding 'project' tag for every 'import' tag.\n\n", remote.Name)
 	}
-	jirix.Logger.Debugf("clone manifest project %q", remote.Name)
+	log.Debugf(ctx, "clone manifest project %q", remote.Name)
 	// The remote manifest project doesn't exist locally. Clone it into a
 	// temp directory that will be deleted after the Jiri operation, and add it
 	// to ld.localProjects.
@@ -333,12 +335,12 @@ func (ld *loader) cloneManifestRepo(ctx context.Context, remote *Import, cacheDi
 		return fmtError(err)
 	}
 	remoteUrl := rewriteRemote(ctx, p.Remote)
-	task := jirix.Logger.AddTaskMsg("Creating manifest: %s", remote.Name)
+	task := log.FromContext(ctx).AddTaskMsg("Creating manifest: %s", remote.Name)
 	defer task.Done()
 	if cacheDirPath != "" {
 		logStr := fmt.Sprintf("update/create cache for project %q", remote.Name)
-		jirix.Logger.Debugf("%s", logStr)
-		task := jirix.Logger.AddTaskMsg("%s", logStr)
+		log.Debugf(ctx, "%s", logStr)
+		task := log.FromContext(ctx).AddTaskMsg("%s", logStr)
 		defer task.Done()
 		if err := updateOrCreateCache(ctx, cacheDirPath, remoteUrl, remote.RemoteBranch, remote.Revision, 0); err != nil {
 			return err
@@ -399,14 +401,14 @@ func (ld *loader) loadLockFile(ctx context.Context, repoPath, dir, lockFileName,
 		s, err := gitutil.New(ctx, gitutil.RootDirOpt(repoPath)).Show(ref, lockfile)
 		if err != nil {
 			// It's fine if jiri.lock cannot be find, skip this jiri.lock
-			jirix.Logger.Debugf("Could not find %q in repository %q for ref %q", lockfile, repoPath, ref)
+			log.Debugf(ctx, "Could not find %q in repository %q for ref %q", lockfile, repoPath, ref)
 			return nil
 		}
 		data = []byte(s)
 	} else {
 		if _, err := os.Stat(lockfile); err != nil {
 			if !os.IsNotExist(err) {
-				jirix.Logger.Debugf("could not access lockfile %q: %s", lockfile, err)
+				log.Debugf(ctx, "could not access lockfile %q: %s", lockfile, err)
 			}
 			return nil
 		}
@@ -421,9 +423,9 @@ func (ld *loader) loadLockFile(ctx context.Context, repoPath, dir, lockFileName,
 		return err
 	}
 	if repoPath == "" {
-		jirix.Logger.Debugf("loaded lockfile at %s", lockfile)
+		log.Debugf(ctx, "loaded lockfile at %s", lockfile)
 	} else {
-		jirix.Logger.Debugf("loaded lockfile at %q in repository %q for ref %q", lockfile, repoPath, ref)
+		log.Debugf(ctx, "loaded lockfile at %q in repository %q for ref %q", lockfile, repoPath, ref)
 	}
 	ld.lockfiles[lockKey] = true
 	return nil
@@ -705,7 +707,6 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 }
 
 func (ld *loader) loadImport(ctx context.Context, root string, imp Import, cacheDirPath string, project Project, localManifestProjects []string) (e error) {
-	jirix := jiri.FromContext(ctx)
 	lm := slices.Contains(localManifestProjects, project.Name)
 	ref := ""
 
@@ -719,8 +720,8 @@ func (ld *loader) loadImport(ctx context.Context, root string, imp Import, cache
 				return err
 			} else if tref != ref {
 				return fmt.Errorf("Conflicting ref for import %s - %q and %q. There are conflicting imports in file:\n%s:\n%q and %q",
-					jirix.Color.Red(project.Remote), ref, tref, jirix.Color.Yellow(ld.parentFile),
-					jirix.Color.Yellow(v.parentImport), jirix.Color.Yellow(imp.Parent))
+					color.FromContext(ctx).Red(project.Remote), ref, tref, color.FromContext(ctx).Yellow(ld.parentFile),
+					color.FromContext(ctx).Yellow(v.parentImport), color.FromContext(ctx).Yellow(imp.Parent))
 			}
 		}
 	} else {
@@ -779,7 +780,6 @@ func (ld *loader) loadImport(ctx context.Context, root string, imp Import, cache
 }
 
 func (ld *loader) GenerateGitAttributesForProjects(ctx context.Context) {
-	jirix := jiri.FromContext(ctx)
 	ld.importTree.buildImportAttributes()
 	for k, v := range ld.Projects {
 		if treeNode, ok := ld.importTree.projectKeyMap[k]; ok {
@@ -787,5 +787,5 @@ func (ld *loader) GenerateGitAttributesForProjects(ctx context.Context) {
 			ld.Projects[k] = v
 		}
 	}
-	jirix.Logger.Debugf("Generated dot file: %s", ld.importTree.generateAttributeGraph())
+	log.Debugf(ctx, "Generated dot file: %s", ld.importTree.generateAttributeGraph())
 }

@@ -176,10 +176,11 @@ func TestInitPackageCache(t *testing.T) {
 			env := cmdline.EnvFromOS()
 			env.Stdout = io.Discard
 			env.Stderr = io.Discard
-			x, err := jiri.NewX(env, jiri.TopLevelFlags{Root: dir, Jobs: jiri.DefaultJobs, Color: "never"})
+			ctx, err := jiri.NewContext(cmdline.AddEnvToContext(t.Context(), env), jiri.TopLevelFlags{Root: dir, Jobs: jiri.DefaultJobs, Color: "never"})
 			if err != nil {
-				t.Fatalf("NewX failed: %v", err)
+				t.Fatalf("NewContext failed: %s", err)
 			}
+			x := jiri.FromContext(ctx)
 			if x.PackageCacheEnabled != tc.wantEnabled {
 				t.Errorf("PackageCacheEnabled on jiri.X = %v, want %v", x.PackageCacheEnabled, tc.wantEnabled)
 			}

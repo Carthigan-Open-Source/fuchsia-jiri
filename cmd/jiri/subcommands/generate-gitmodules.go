@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -74,7 +75,6 @@ func (c *genGitModuleCmd) run(ctx context.Context, args []string) error {
 }
 
 func (c *genGitModuleCmd) writeGitModules(ctx context.Context, projects project.Projects, gitmodulesPath, gitattributesPath string) error {
-	jirix := jiri.FromContext(ctx)
 	projEntries, treeRoot, err := project.GenerateSubmoduleTree(ctx, projects)
 	if err != nil {
 		return err
@@ -123,7 +123,7 @@ func (c *genGitModuleCmd) writeGitModules(ctx context.Context, projects project.
 			return fmt.Errorf("path collision for root repo and project %+v", v)
 		}
 		if _, ok := treeRoot.Dropped[v.Key()]; ok {
-			jirix.Logger.Debugf("dropped project %+v", v)
+			log.Debugf(ctx, "dropped project %+v", v)
 			continue
 		}
 		gitmoduleBuf.WriteString(moduleDecl(v))
@@ -135,20 +135,20 @@ func (c *genGitModuleCmd) writeGitModules(ctx context.Context, projects project.
 			gitattributeBuf.WriteString("\n")
 		}
 	}
-	jirix.Logger.Debugf("generated gitmodule content \n%v\n", gitmoduleBuf.String())
+	log.Debugf(ctx, "generated gitmodule content \n%v\n", gitmoduleBuf.String())
 	if err := os.WriteFile(gitmodulesPath, gitmoduleBuf.Bytes(), 0644); err != nil {
 		return err
 	}
 
 	if c.genScript != "" {
-		jirix.Logger.Debugf("generated set up script for gitmodule content \n%v\n", commandBuf.String())
+		log.Debugf(ctx, "generated set up script for gitmodule content \n%v\n", commandBuf.String())
 		if err := os.WriteFile(c.genScript, commandBuf.Bytes(), 0755); err != nil {
 			return err
 		}
 	}
 
 	if gitattributesPath != "" {
-		jirix.Logger.Debugf("generated gitattributes content \n%v\n", gitattributeBuf.String())
+		log.Debugf(ctx, "generated gitattributes content \n%v\n", gitattributeBuf.String())
 		if err := os.WriteFile(gitattributesPath, gitattributeBuf.Bytes(), 0644); err != nil {
 			return err
 		}

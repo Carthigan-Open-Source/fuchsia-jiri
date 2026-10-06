@@ -16,6 +16,7 @@ import (
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gerrit"
 	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -211,7 +212,7 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 			if r, ok := remoteProjects[project.Key()]; ok && r.RemoteBranch != "" {
 				remoteBranch = r.RemoteBranch
 			} else if !ok {
-				jirix.Logger.Warningf("Project %s(%s) not found in manifest, will upload change to %q", project.Name, relativePath, remoteBranch)
+				log.Warningf(ctx, "Project %s(%s) not found in manifest, will upload change to %q", project.Name, relativePath, remoteBranch)
 			}
 		}
 

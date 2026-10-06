@@ -165,8 +165,6 @@ type X struct {
 	UsingImportOverride     bool
 	OverrideOptional        bool
 	IgnoreLockConflicts     bool
-	Color                   color.Color
-	Logger                  *log.Logger
 	Attempts                uint
 	state                   *runState
 	AnalyticsSession        *analytics_util.AnalyticsSession
@@ -291,47 +289,8 @@ func init() {
 	}
 }
 
-func NewXFromContext(ctx context.Context, topLevelFlags TopLevelFlags) (*X, error) {
-	return NewX(cmdline.EnvFromContext(ctx), topLevelFlags)
-}
-
-// NewXFromContextWithoutRoot is like NewXFromContext, but returns a minimal execution
-// environment that does not search for or require a .jiri_root checkout root.
-//
-// CAUTION: This should ONLY be used in limited contexts (such as self-update) where
-// a .jiri_root checkout root is intentionally not required.
-func NewXFromContextWithoutRoot(ctx context.Context, topLevelFlags TopLevelFlags) (*X, error) {
-	return newX(cmdline.EnvFromContext(ctx), topLevelFlags, false /* requiresRoot */)
-}
-
-// NewX returns a new execution environment, given a cmdline env.
-// It also prepends .jiri_root/bin to the PATH.
-func NewX(env *cmdline.Env, flags TopLevelFlags) (*X, error) {
-	return newX(env, flags, true /* requiresRoot */)
-}
-
-func newX(env *cmdline.Env, flags TopLevelFlags, requiresRoot bool) (*X, error) {
-	cf := color.EnableColor(flags.Color)
-	if cf != color.ColorAuto && cf != color.ColorAlways && cf != color.ColorNever {
-		return nil, env.UsageErrorf("invalid value of -color flag")
-	}
-	color := color.NewColor(cf)
-
-	loggerLevel := log.InfoLevel
-	if flags.QuietVerbose {
-		loggerLevel = log.WarningLevel
-	} else if flags.TraceVerbose {
-		loggerLevel = log.TraceLevel
-	} else if flags.DebugVerbose {
-		loggerLevel = log.DebugLevel
-	}
-	if flags.ProgressWindowSize < 1 {
-		flags.ProgressWindowSize = 1
-	} else if flags.ProgressWindowSize > 10 {
-		flags.ProgressWindowSize = 10
-	}
-	logger := log.NewLogger(loggerLevel, color, flags.ShowProgress, flags.ProgressWindowSize, flags.TimeLogThreshold, env.Stdout, env.Stderr)
-
+func newX(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*X, error) {
+	env := cmdline.EnvFromContext(ctx)
 	if flags.Jobs == 0 {
 		return nil, fmt.Errorf("No of concurrent jobs should be more than zero")
 	}
@@ -360,8 +319,6 @@ func newX(env *cmdline.Env, flags TopLevelFlags, requiresRoot bool) (*X, error) 
 		Root:                root,
 		Usage:               env.UsageErrorf,
 		Jobs:                flags.Jobs,
-		Color:               color,
-		Logger:              logger,
 		Attempts:            1,
 		PackageCacheEnabled: true,
 		config:              &Config{},
@@ -456,12 +413,12 @@ func newX(env *cmdline.Env, flags TopLevelFlags, requiresRoot bool) (*X, error) 
 				return nil, err
 			}
 		}
-		setupAnalytics(x, env)
+		setupAnalytics(ctx, x, env)
 	}
 	x.AddCleanupFunc(func() {
 		// When an error interrupts program execution, there may be lingering progress messages.
 		// During cleanup, call the DisableProgress function to clear them in case they are present.
-		x.Logger.DisableProgress()
+		log.FromContext(ctx).DisableProgress()
 	})
 	return x, nil
 }
@@ -691,22 +648,22 @@ func (x *X) UpdateHistoryLogSecondLatestLink() string {
 	return filepath.Join(x.UpdateHistoryLogDir(), "second-latest")
 }
 
-func setupAnalytics(x *X, env *cmdline.Env) {
+func setupAnalytics(ctx context.Context, x *X, env *cmdline.Env) {
 	enabledAnalytics := false
 	var userID string
 	analyticsCommandMsg := fmt.Sprintf("To check what data we collect run: %s\n"+
 		"To opt-in run: %s\n"+
 		"To opt-out run: %s",
-		x.Color.Yellow("jiri init -show-analytics-data"),
-		x.Color.Yellow("jiri init -analytics-opt=true %q", x.Root),
-		x.Color.Yellow("jiri init -analytics-opt=false %q", x.Root))
+		color.FromContext(ctx).Yellow("jiri init -show-analytics-data"),
+		color.FromContext(ctx).Yellow("jiri init -analytics-opt=true %q", x.Root),
+		color.FromContext(ctx).Yellow("jiri init -analytics-opt=false %q", x.Root))
 	if x.config == nil || x.config.AnalyticsOptIn == "" {
-		x.Logger.Warningf("Please opt in or out of analytics collection. You will receive this warning until an option is selected.\n%s\n\n", analyticsCommandMsg)
+		log.Warningf(ctx, "Please opt in or out of analytics collection. You will receive this warning until an option is selected.\n%s\n\n", analyticsCommandMsg)
 	} else if x.config.AnalyticsOptIn == "yes" {
 		if x.config.AnalyticsUserId == "" || x.config.AnalyticsVersion == "" {
-			x.Logger.Warningf("Please opt in or out of analytics collection. You will receive this warning until an option is selected.\n%s\n\n", analyticsCommandMsg)
+			log.Warningf(ctx, "Please opt in or out of analytics collection. You will receive this warning until an option is selected.\n%s\n\n", analyticsCommandMsg)
 		} else if x.config.AnalyticsVersion != analytics_util.Version {
-			x.Logger.Warningf("You have opted in for old version of data collection. Please opt in/out again\n%s\n\n", analyticsCommandMsg)
+			log.Warningf(ctx, "You have opted in for old version of data collection. Please opt in/out again\n%s\n\n", analyticsCommandMsg)
 		} else {
 			userID = x.config.AnalyticsUserId
 			enabledAnalytics = true
@@ -718,7 +675,7 @@ func setupAnalytics(x *X, env *cmdline.Env) {
 
 	x.AddCleanupFunc(func() {
 		if enabledAnalytics {
-			x.Logger.Tracef("Finalizing analytics session")
+			log.Tracef(ctx, "Finalizing analytics session")
 		}
 		as.Done(id)
 		as.SendAllAndWaitToFinish()

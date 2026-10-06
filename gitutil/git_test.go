@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/jiritest/xtest"
@@ -23,12 +22,12 @@ func TestMain(m *testing.M) {
 }
 
 func TestWorktree(t *testing.T) {
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
 
 	// Create a temporary directory for the main repository.
 	repoDir := t.TempDir()
 
-	gMain := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(repoDir))
+	gMain := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
 	if err := gMain.Init(repoDir); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -75,7 +74,7 @@ func TestWorktree(t *testing.T) {
 	}
 
 	// Verify we can run git commands in worktree.
-	gWt := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(wtDir))
+	gWt := gitutil.New(ctx, gitutil.RootDirOpt(wtDir))
 	branch, err := gWt.CurrentBranchName()
 	if err != nil {
 		t.Fatalf("CurrentBranchName failed: %v", err)
@@ -96,10 +95,10 @@ func TestWorktree(t *testing.T) {
 }
 
 func TestClean(t *testing.T) {
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
 	repoDir := t.TempDir()
 
-	g := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(repoDir))
+	g := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
 	if err := g.Init(repoDir); err != nil {
 		t.Fatal(err)
 	}
@@ -190,10 +189,10 @@ func TestClean(t *testing.T) {
 }
 
 func TestRefreshIndex(t *testing.T) {
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
 	repoDir := t.TempDir()
 
-	g := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(repoDir))
+	g := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
 	if err := g.Init(repoDir); err != nil {
 		t.Fatal(err)
 	}
@@ -233,17 +232,17 @@ func TestRefreshIndex(t *testing.T) {
 
 	// Case 3: Run in non-git directory (should fail).
 	nonGitDir := t.TempDir()
-	gNonGit := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(nonGitDir))
+	gNonGit := gitutil.New(ctx, gitutil.RootDirOpt(nonGitDir))
 	if err := gNonGit.RefreshIndex(); err == nil {
 		t.Errorf("RefreshIndex expected to fail in non-git directory")
 	}
 }
 
 func TestCommonGitDir(t *testing.T) {
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
 
 	repoDir := t.TempDir()
-	gMain := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(repoDir))
+	gMain := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
 	if err := gMain.Init(repoDir); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -302,7 +301,7 @@ func TestCommonGitDir(t *testing.T) {
 	}
 
 	// Worktree common dir
-	gWt := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(wtDir))
+	gWt := gitutil.New(ctx, gitutil.RootDirOpt(wtDir))
 	wtCommonDir, err := gWt.CommonGitDir()
 	if err != nil {
 		t.Fatalf("Worktree CommonGitDir failed: %v", err)
@@ -336,9 +335,9 @@ func TestCommonGitDir(t *testing.T) {
 }
 
 func TestStatus(t *testing.T) {
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
 	repoDir := t.TempDir()
-	g := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(repoDir))
+	g := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
 	if err := g.Init(repoDir); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -454,10 +453,10 @@ func TestStatus(t *testing.T) {
 }
 
 func TestConfig(t *testing.T) {
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
 	repoDir := t.TempDir()
 
-	g := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(repoDir))
+	g := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
 	if err := g.Init(repoDir); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -503,10 +502,10 @@ func TestConfig(t *testing.T) {
 }
 
 func TestAddOrReplacePartialRemote(t *testing.T) {
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
 	repoDir := t.TempDir()
 
-	g := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(repoDir))
+	g := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
 	if err := g.Init(repoDir); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}

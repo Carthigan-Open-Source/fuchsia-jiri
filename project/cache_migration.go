@@ -13,6 +13,7 @@ import (
 	"strconv"
 
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/log"
 )
 
 // MigrateLegacyGroupCache inspects legacy package-group cache entries (.jiri_root/packages/<hex64>),
@@ -20,7 +21,6 @@ import (
 // directory upon adoption.
 // This completes the migration and retires the old schema in ~1-2s with 0 bytes of network traffic.
 func MigrateLegacyGroupCache(ctx context.Context, cache *PackageCache) error {
-	jirix := jiri.FromContext(ctx)
 	cacheRoot := cache.Root()
 	entries, err := os.ReadDir(cacheRoot)
 	if err != nil {
@@ -67,12 +67,12 @@ func MigrateLegacyGroupCache(ctx context.Context, cache *PackageCache) error {
 
 		// Immediately remove the legacy directory after adopting its packages
 		if allSuccess {
-			jirix.Logger.Debugf("Retiring legacy group cache entry: %s", name)
+			log.Debugf(ctx, "Retiring legacy group cache entry: %s", name)
 			if err := os.RemoveAll(legacyDir); err != nil {
-				jirix.Logger.Warningf("Failed to remove legacy directory %s: %v", legacyDir, err)
+				log.Warningf(ctx, "Failed to remove legacy directory %s: %v", legacyDir, err)
 			}
 		} else {
-			jirix.Logger.Warningf("Preserving legacy directory %s due to adoption errors", name)
+			log.Warningf(ctx, "Preserving legacy directory %s due to adoption errors", name)
 		}
 	}
 	return nil
@@ -103,10 +103,10 @@ func MigrateStandaloneToPackageCache(ctx context.Context, cache *PackageCache) e
 	pkgIndex, allSuccess := adoptCIPDPackages(ctx, standalonePkgs, instancesDir, cipdPkgsDir, pkgIndex, adoptedInstances)
 
 	if allSuccess {
-		jirix.Logger.Debugf("Retiring standalone .cipd directory after adoption")
+		log.Debugf(ctx, "Retiring standalone .cipd directory after adoption")
 		_ = os.RemoveAll(standaloneCipd)
 	} else {
-		jirix.Logger.Warningf("Preserving standalone .cipd directory due to adoption errors")
+		log.Warningf(ctx, "Preserving standalone .cipd directory due to adoption errors")
 	}
 	return nil
 }
@@ -169,7 +169,7 @@ func MigratePackageCacheToStandalone(ctx context.Context, activePkgs Packages, c
 					return nil
 				}()
 				if restoreErr != nil {
-					jirix.Logger.Warningf("Failed to restore package %s from cache to %s: %v", pkg.Name, wsDir, restoreErr)
+					log.Warningf(ctx, "Failed to restore package %s from cache to %s: %v", pkg.Name, wsDir, restoreErr)
 					os.RemoveAll(wsDir)
 				} else {
 					continue
@@ -206,7 +206,6 @@ func nextCIPDPkgIndex(cipdPkgsDir string) int {
 // By deduplicating on instanceID, each instance gets a single clean slot in `.cipd/pkgs`,
 // completely avoiding duplicate directory warnings and eliminating the ~3 minute verification overhead.
 func adoptCIPDPackages(ctx context.Context, sourceCipdPkgsDir, instancesDir, cipdPkgsDir string, pkgIndex int, adoptedInstances map[string]bool) (int, bool) {
-	jirix := jiri.FromContext(ctx)
 	allSuccess := true
 	pkgEntries, err := os.ReadDir(sourceCipdPkgsDir)
 	if err != nil {
@@ -254,7 +253,7 @@ func adoptCIPDPackages(ctx context.Context, sourceCipdPkgsDir, instancesDir, cip
 			if fi, err := os.Stat(actualSourceDir); err == nil && fi.IsDir() {
 				if _, err := os.Stat(targetInstDir); os.IsNotExist(err) {
 					if err := linkDirectoryTree(actualSourceDir, targetInstDir, ".cipd"); err != nil {
-						jirix.Logger.Warningf("Skipping adoption for %s: %v", instID, err)
+						log.Warningf(ctx, "Skipping adoption for %s: %v", instID, err)
 						allSuccess = false
 						continue
 					}
@@ -264,7 +263,7 @@ func adoptCIPDPackages(ctx context.Context, sourceCipdPkgsDir, instancesDir, cip
 				// Fall back to linking from the CIPD package slot directory if the deployed
 				// package directory does not exist, preserving any available package metadata.
 				if err := linkDirectoryTree(srcInstDir, targetInstDir, ".cipdpkg"); err != nil {
-					jirix.Logger.Warningf("Skipping adoption for %s: %v", instID, err)
+					log.Warningf(ctx, "Skipping adoption for %s: %v", instID, err)
 					allSuccess = false
 					continue
 				}
@@ -273,23 +272,23 @@ func adoptCIPDPackages(ctx context.Context, sourceCipdPkgsDir, instancesDir, cip
 			targetPkgDir := filepath.Join(cipdPkgsDir, strconv.Itoa(pkgIndex))
 			if _, err := os.Stat(targetPkgDir); os.IsNotExist(err) {
 				if err := os.MkdirAll(targetPkgDir, 0755); err != nil {
-					jirix.Logger.Warningf("Failed to create metadata dir for %s: %v", instID, err)
+					log.Warningf(ctx, "Failed to create metadata dir for %s: %v", instID, err)
 					allSuccess = false
 					continue
 				}
 				newDesc := fmt.Sprintf("{\n  \"subdir\": \"instances/%s\",\n  \"package_name\": %q\n}\n", instID, desc.PackageName)
 				if err := os.WriteFile(filepath.Join(targetPkgDir, "description.json"), []byte(newDesc), 0644); err != nil {
-					jirix.Logger.Warningf("Failed to write description.json for %s: %v", instID, err)
+					log.Warningf(ctx, "Failed to write description.json for %s: %v", instID, err)
 					allSuccess = false
 					continue
 				}
 				if err := os.WriteFile(filepath.Join(targetPkgDir, ".lock"), nil, 0644); err != nil {
-					jirix.Logger.Warningf("Failed to write .lock for %s: %v", instID, err)
+					log.Warningf(ctx, "Failed to write .lock for %s: %v", instID, err)
 					allSuccess = false
 					continue
 				}
 				if err := os.Symlink(instID, filepath.Join(targetPkgDir, "_current")); err != nil {
-					jirix.Logger.Warningf("Failed to symlink _current for %s: %v", instID, err)
+					log.Warningf(ctx, "Failed to symlink _current for %s: %v", instID, err)
 					allSuccess = false
 					continue
 				}

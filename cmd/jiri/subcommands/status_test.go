@@ -14,7 +14,6 @@ import (
 	"strings"
 	"testing"
 
-	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/project"
@@ -411,12 +410,11 @@ func executeStatus(t *testing.T, fake *jiritest.FakeJiriRoot, cmd *statusCmd, ar
 }
 
 func writeFile(t *testing.T, ctx context.Context, projectDir string, fileName string, message string) {
-	jirix := jiri.FromContext(ctx)
 	path, perm := filepath.Join(projectDir, fileName), os.FileMode(0644)
 	if err := os.WriteFile(path, []byte(message), perm); err != nil {
 		t.Fatalf("WriteFile(%s, %d) failed: %s", path, perm, err)
 	}
-	if err := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(projectDir),
+	if err := gitutil.New(ctx, gitutil.RootDirOpt(projectDir),
 		gitutil.UserNameOpt("John Doe"),
 		gitutil.UserEmailOpt("john.doe@example.com")).CommitFile(path,
 		message); err != nil {
@@ -425,8 +423,7 @@ func writeFile(t *testing.T, ctx context.Context, projectDir string, fileName st
 }
 
 func setDummyUser(t *testing.T, ctx context.Context, projectDir string) {
-	jirix := jiri.FromContext(ctx)
-	git := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(projectDir))
+	git := gitutil.New(ctx, gitutil.RootDirOpt(projectDir))
 	if err := git.Config("user.email", "john.doe@example.com"); err != nil {
 		t.Fatal(err)
 	}

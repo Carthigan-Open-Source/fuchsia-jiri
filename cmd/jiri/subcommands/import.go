@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -163,14 +164,14 @@ func (c *importCmd) run(ctx context.Context, args []string) error {
 				}
 				break
 			}
-			jirix.Logger.Infof("Deleted one import:\n%s", string(data))
+			log.Infof(ctx, "Deleted one import:\n%s", string(data))
 		}
 		manifest.Imports = tempImports
 	} else {
 		for _, imp := range manifest.Imports {
 			if imp.Manifest == args[0] && imp.Remote == args[1] && imp.Name == c.name {
 				//Already exists, skip
-				jirix.Logger.Debugf("Skip import. Duplicate entry")
+				log.Debugf(ctx, "Skip import. Duplicate entry")
 				return nil
 			}
 		}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.fuchsia.dev/jiri/color"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
@@ -85,9 +86,10 @@ func TestRunHookLocalManifest(t *testing.T) {
 	manifest.Hooks[0].Action = "action1.sh"
 	manifest.ToFile(fake.Context(), filepath.Join(fake.X.Root, jiritest.ManifestProjectPath, jiritest.ManifestFileName))
 	buf := bytes.NewBufferString("")
-	fake.X.Logger = log.NewLogger(fake.X.Logger.LoggerLevel, fake.X.Color, false, 0, 100, nil, buf)
+	ctx := fake.Context()
+	ctx = log.WithLogger(ctx, log.NewLogger(log.FromContext(ctx).LoggerLevel, color.FromContext(ctx), false, 0, 100, nil, buf))
 	cmd := &runHooksCmd{attempts: 1, localManifest: true, hookTimeout: project.DefaultHookTimeout}
-	if err := cmd.run(fake.Context(), nil); err == nil {
+	if err := cmd.run(ctx, nil); err == nil {
 		t.Fatal("runhooks should throw error as there is no action.sh script")
 	} else if !strings.Contains(buf.String(), "action1.sh") {
 		t.Log(err)

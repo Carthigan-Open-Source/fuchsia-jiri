@@ -41,12 +41,11 @@ func remoteProjectName(i int) string {
 }
 
 func writeReadme(t *testing.T, ctx context.Context, projectDir string, message string) {
-	jirix := jiri.FromContext(ctx)
 	path, perm := filepath.Join(projectDir, "README"), os.FileMode(0644)
 	if err := os.WriteFile(path, []byte(message), perm); err != nil {
 		t.Fatalf("%s", err)
 	}
-	if err := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(projectDir), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com")).CommitFile(path, "creating README"); err != nil {
+	if err := gitutil.New(ctx, gitutil.RootDirOpt(projectDir), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com")).CommitFile(path, "creating README"); err != nil {
 		t.Fatalf("%s", err)
 	}
 }

@@ -6,6 +6,7 @@
 package xtest
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -26,15 +27,16 @@ var (
 	cipdBinaryContents []byte
 )
 
-// NewX is similar to jiri.NewX, but is meant for usage in a testing environment.
-func NewX(t *testing.T) *jiri.X {
+// NewContext is similar to jiri.NewContext, but is meant for usage in a
+// testing environment. The checkout lives in a temporary directory.
+func NewContext(t *testing.T) context.Context {
 	env := cmdline.EnvFromOS()
 	// Don't write test output to the global stdout/stderr, since it causes
 	// noise.
 	env.Stdout = io.Discard
 	env.Stderr = io.Discard
-	color := color.NewColor(color.ColorNever)
-	logger := log.NewLogger(log.InfoLevel, color, false, 0, time.Second*100, env.Stdout, env.Stderr)
+	c := color.NewColor(color.ColorNever)
+	logger := log.NewLogger(log.InfoLevel, c, false, 0, time.Second*100, env.Stdout, env.Stderr)
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, jiri.RootMetaDir), 0o700); err != nil {
 		t.Fatalf("TempDir() failed: %v", err)
@@ -43,8 +45,6 @@ func NewX(t *testing.T) *jiri.X {
 		Root:            root,
 		Cwd:             root,
 		Jobs:            jiri.DefaultJobs,
-		Color:           color,
-		Logger:          logger,
 		Attempts:        1,
 		LockfileEnabled: false,
 	}).Clone(jiri.ContextOpts{
@@ -54,10 +54,14 @@ func NewX(t *testing.T) *jiri.X {
 		Stderr: env.Stderr,
 		Timer:  env.Timer,
 	})
+	ctx := cmdline.AddEnvToContext(t.Context(), env)
+	ctx = log.WithLogger(ctx, logger)
+	ctx = color.WithColor(ctx, c)
+	ctx = jiri.WithX(ctx, jirix)
 
 	downloadCIPDOnce.Do(func() {
 		binaryPath := filepath.Join(t.TempDir(), "cipd")
-		if err := cipd.FetchBinary(jiri.WithX(t.Context(), jirix), binaryPath); err != nil {
+		if err := cipd.FetchBinary(ctx, binaryPath); err != nil {
 			t.Fatal(err)
 		}
 		b, err := os.ReadFile(binaryPath)
@@ -75,5 +79,5 @@ func NewX(t *testing.T) *jiri.X {
 	if err := os.WriteFile(jirix.CIPDPath(), cipdBinaryContents, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return jirix
+	return ctx
 }

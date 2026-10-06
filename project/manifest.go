@@ -26,9 +26,11 @@ import (
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cipd"
+	"go.fuchsia.dev/jiri/color"
 	"go.fuchsia.dev/jiri/envvar"
 	"go.fuchsia.dev/jiri/gerrit"
 	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/retry"
 	"golang.org/x/net/publicsuffix"
 )
@@ -718,7 +720,7 @@ func (ld *loader) warnOverrides(ctx context.Context) {
 			if revision == "" {
 				revision = "HEAD"
 			}
-			jirix.Logger.Warningf("Project %s(remote: %s) is pinned to revision %s, if that is not what you want, please run \"jiri override --delete %s %s\" to unpin it.", v.Name, v.Remote, revision, v.Name, v.Remote)
+			log.Warningf(ctx, "Project %s(remote: %s) is pinned to revision %s, if that is not what you want, please run \"jiri override --delete %s %s\" to unpin it.", v.Name, v.Remote, revision, v.Name, v.Remote)
 			jirix.OverrideWarned = true
 		}
 	}
@@ -728,7 +730,7 @@ func (ld *loader) warnOverrides(ctx context.Context) {
 			if revision == "" {
 				revision = "HEAD"
 			}
-			jirix.Logger.Warningf("Import %s(remote: %s) is pinned to revision %s, if that is not what you want, please run \"jiri override --import-manifest=%s --delete %s %s\" to unpin it.", v.Name, v.Remote, revision, v.Manifest, v.Name, v.Remote)
+			log.Warningf(ctx, "Import %s(remote: %s) is pinned to revision %s, if that is not what you want, please run \"jiri override --import-manifest=%s --delete %s %s\" to unpin it.", v.Name, v.Remote, revision, v.Manifest, v.Name, v.Remote)
 			jirix.OverrideWarned = true
 		}
 	}
@@ -736,7 +738,6 @@ func (ld *loader) warnOverrides(ctx context.Context) {
 
 func (ld *loader) enforceLocks(ctx context.Context) error {
 	enforceProjLocks := func(ctx context.Context) (err error) {
-		jirix := jiri.FromContext(ctx)
 		for _, v := range ld.Projects {
 			if projectLock, ok := ld.ProjectLocks[ProjectLockKey(v.Key())]; ok {
 				if v.Revision == "" || v.Revision == "HEAD" {
@@ -744,7 +745,7 @@ func (ld *loader) enforceLocks(ctx context.Context) error {
 					ld.Projects[v.Key()] = v
 				} else if v.Revision != projectLock.Revision {
 					s := fmt.Sprintf("project %+v has conflicting revisions in manifest and jiri.lock: %s:%s", v, v.Revision, projectLock.Revision)
-					jirix.Logger.Debugf("%s", s)
+					log.Debugf(ctx, "%s", s)
 					err = errors.New(s)
 				}
 			}
@@ -772,7 +773,7 @@ func (ld *loader) enforceLocks(ctx context.Context) error {
 					if pkgLock.VersionTag != v.Version && !jirix.IgnoreLockConflicts {
 						// Package version conflicts detected. Treated it as an error.
 						s := fmt.Sprintf("package %q has conflicting version in manifest and jiri.lock: %s:%s", v.Name, v.Version, pkgLock.VersionTag)
-						jirix.Logger.Debugf("%s", s)
+						log.Debugf(ctx, "%s", s)
 						err = errors.New(s)
 					}
 					ins := PackageInstance{
@@ -783,7 +784,7 @@ func (ld *loader) enforceLocks(ctx context.Context) error {
 					ld.Packages[v.Key()] = v
 					usedPkgLocks[pkgLock.Key()] = true
 				} else {
-					jirix.Logger.Debugf("Package %q is not found in jiri.lock", pkg)
+					log.Debugf(ctx, "Package %q is not found in jiri.lock", pkg)
 				}
 			}
 			if err != nil {
@@ -792,7 +793,7 @@ func (ld *loader) enforceLocks(ctx context.Context) error {
 		}
 		for k, v := range usedPkgLocks {
 			if !v {
-				jirix.Logger.Debugf("PackageLock %v is not used", k)
+				log.Debugf(ctx, "PackageLock %v is not used", k)
 			}
 		}
 		return
@@ -977,7 +978,7 @@ func FetchPackages(ctx context.Context, pkgs Packages, fetchTimeout uint) error 
 			return err
 		}
 		if !cipdLoggedIn {
-			jirix.Logger.Warningf("Some packages are skipped by cipd due to lack of access, you might want to run \"%s auth-login\" and try again", jirix.CIPDPath())
+			log.Warningf(ctx, "Some packages are skipped by cipd due to lack of access, you might want to run \"%s auth-login\" and try again", jirix.CIPDPath())
 		}
 	}
 	return writeAttributesJSON(ctx)
@@ -1126,7 +1127,7 @@ func generateEnsureFile(ctx context.Context, pkgs Packages, ignoreCryptoCheck bo
 		ensureFileBuf.WriteString(cipdDecl)
 		ensureFileBuf.WriteString("\n")
 	}
-	jirix.Logger.Debugf("Generated ensure file content:\n%v", ensureFileBuf.String())
+	log.Debugf(ctx, "Generated ensure file content:\n%v", ensureFileBuf.String())
 	if _, err := ensureFileBuf.WriteTo(ensureFile); err != nil {
 		return "", err
 	}
@@ -1182,7 +1183,7 @@ func (p *Package) cipdDecl(ctx context.Context) (string, error) {
 			// in cipd.CipdPlatform. E.g.
 			// "example/linux-${arch=amd64}" expanded with "linux-arm64".
 			// Leave a log in Debug log.
-			jirix.Logger.Debugf("cipd.Expand failed to expand cipd path %q using platforms %v", p.Name, cipd.CurrentPlatform)
+			log.Debugf(ctx, "cipd.Expand failed to expand cipd path %q using platforms %v", p.Name, cipd.CurrentPlatform)
 		}
 	}
 	buf.WriteString(fmt.Sprintf("%s %s\n", cipdPath, version))
@@ -1190,7 +1191,6 @@ func (p *Package) cipdDecl(ctx context.Context) (string, error) {
 }
 
 func generateVersionFile(ctx context.Context, ensureFile string, pkgs Packages) (string, error) {
-	jirix := jiri.FromContext(ctx)
 	versionFileName := ensureFile[:len(ensureFile)-len(".ensure")] + ".version"
 
 	var versionFileBuf bytes.Buffer
@@ -1198,7 +1198,7 @@ func generateVersionFile(ctx context.Context, ensureFile string, pkgs Packages) 
 	// names. cipd will do the matching for us.
 	decls := make([]string, 0, len(pkgs))
 	for _, pkg := range pkgs {
-		jirix.Logger.Debugf("Generate version file using %+v", pkg)
+		log.Debugf(ctx, "Generate version file using %+v", pkg)
 		for _, ins := range pkg.Instances {
 			decls = append(decls, fmt.Sprintf("\n%s\n\t%s\n\t%s\n", ins.Name, pkg.Version, ins.ID))
 		}
@@ -1207,7 +1207,7 @@ func generateVersionFile(ctx context.Context, ensureFile string, pkgs Packages) 
 	for _, decl := range decls {
 		versionFileBuf.WriteString(decl)
 	}
-	jirix.Logger.Debugf("Generated version file content:\n%v", versionFileBuf.String())
+	log.Debugf(ctx, "Generated version file content:\n%v", versionFileBuf.String())
 	return versionFileName, os.WriteFile(versionFileName, versionFileBuf.Bytes(), 0655)
 }
 
@@ -1216,8 +1216,8 @@ func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
 	jirix := jiri.FromContext(ctx)
 	jirix.TimerPush("run hooks")
 	defer jirix.TimerPop()
-	jirix.Logger.Debugf("Running Jiri hooks")
-	defer jirix.Logger.Debugf("Running Jiri ")
+	log.Debugf(ctx, "Running Jiri hooks")
+	defer log.Debugf(ctx, "Running Jiri ")
 	type result struct {
 		outFile *os.File
 		errFile *os.File
@@ -1232,8 +1232,8 @@ func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
 	for _, hook := range hooks {
 		go func(hook Hook) {
 			logStr := fmt.Sprintf("running hook(%s) for project %q", hook.Name, hook.ProjectName)
-			jirix.Logger.Debugf("%s", logStr)
-			task := jirix.Logger.AddTaskMsg("%s", logStr)
+			log.Debugf(ctx, "%s", logStr)
+			task := log.FromContext(ctx).AddTaskMsg("%s", logStr)
 			defer task.Done()
 			outFile, err := os.CreateTemp(tmpDir, hook.Name+"-out")
 			if err != nil {
@@ -1259,7 +1259,7 @@ func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
 				command.Stderr = errFile
 				env := jirix.Env()
 				command.Env = envvar.MapToSlice(env)
-				jirix.Logger.Tracef("Run: %q", cmdLine)
+				log.Tracef(ctx, "Run: %q", cmdLine)
 				err = command.Run()
 				if cmdCtx.Err() == context.DeadlineExceeded {
 					err = cmdCtx.Err()
@@ -1267,7 +1267,7 @@ func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
 				scm := gitutil.New(ctx, gitutil.RootDirOpt(filepath.Dir(filepath.Dir(cmdLine))))
 				revision, err2 := scm.CurrentRevisionOfBranch("HEAD")
 				if err2 == nil {
-					jirix.Logger.Debugf("  Invoked hook(%v) for project %q on revision %q", hook.Name, hook.ProjectName, revision)
+					log.Debugf(ctx, "  Invoked hook(%v) for project %q on revision %q", hook.Name, hook.ProjectName, revision)
 				}
 				return err
 			}, fmt.Sprintf("running hook(%s) for project %s", hook.Name, hook.ProjectName),
@@ -1295,7 +1295,7 @@ func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
 			out.outFile.Seek(0, 0)
 			var buf bytes.Buffer
 			io.Copy(&buf, out.outFile)
-			jirix.Logger.Errorf("Timeout while executing hook\n%s\n\n", buf.String())
+			log.Errorf(ctx, "Timeout while executing hook\n%s\n\n", buf.String())
 			err = fmt.Errorf("Hooks execution failed.")
 			continue
 		}
@@ -1312,16 +1312,16 @@ func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
 				out.errFile.Seek(0, 0)
 				io.Copy(&buf, out.errFile)
 			}
-			jirix.Logger.Errorf("%s\n%s\n%s\n", out.err, buf.String(), outBuf.String())
+			log.Errorf(ctx, "%s\n%s\n%s\n", out.err, buf.String(), outBuf.String())
 			err = fmt.Errorf("Hooks execution failed.")
 		} else {
 			if outBuf.String() != "" {
-				jirix.Logger.Debugf("%s\n", outBuf.String())
+				log.Debugf(ctx, "%s\n", outBuf.String())
 			}
 		}
 	}
 	if timeout {
-		err = fmt.Errorf("%s Use %s flag to set timeout.", err, jirix.Color.Yellow("-hook-timeout"))
+		err = fmt.Errorf("%s Use %s flag to set timeout.", err, color.FromContext(ctx).Yellow("-hook-timeout"))
 	}
 	return err
 }
@@ -1329,10 +1329,9 @@ func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
 type commitMsgFetcher map[string][]byte
 
 func (f commitMsgFetcher) fetch(ctx context.Context, gerritHost string) ([]byte, error) {
-	jirix := jiri.FromContext(ctx)
 	bytes, ok := f[gerritHost]
 	if !ok {
-		jirix.Logger.Debugf("Fetching %q", gerritHost+"/tools/hooks/commit-msg")
+		log.Debugf(ctx, "Fetching %q", gerritHost+"/tools/hooks/commit-msg")
 		data, err := gerrit.FetchFile(ctx, gerritHost, "/tools/hooks/commit-msg")
 		if err != nil {
 			if err != gerrit.ErrRedirectOnGerrit {
@@ -1363,7 +1362,7 @@ func (f commitMsgFetcher) fetch(ctx context.Context, gerritHost string) ([]byte,
 				}
 
 				if etpoK == etpoG {
-					jirix.Logger.Debugf("use commit-msg hook from host %q for host %q due to access limitations", k, gerritHost)
+					log.Debugf(ctx, "use commit-msg hook from host %q for host %q due to access limitations", k, gerritHost)
 					data = v
 					err = nil
 					break
@@ -1378,13 +1377,13 @@ func (f commitMsgFetcher) fetch(ctx context.Context, gerritHost string) ([]byte,
 					// This will only happen if configuration error occurred on fuchsia gerrit server
 					return nil, fmt.Errorf("download commit-msg hook from host %q failed due to error %v", fuchsiaGerritHost, err)
 				}
-				jirix.Logger.Debugf("fallback to commit-msg from host %q for host %q due to access limitations", fuchsiaGerritHost, gerritHost)
+				log.Debugf(ctx, "fallback to commit-msg from host %q for host %q due to access limitations", fuchsiaGerritHost, gerritHost)
 			}
 		}
 		f[gerritHost] = data
 		return data, nil
 	}
-	jirix.Logger.Debugf("Cached %q", gerritHost+"/tools/hooks/commit-msg")
+	log.Debugf(ctx, "Cached %q", gerritHost+"/tools/hooks/commit-msg")
 	return bytes, nil
 }
 
@@ -1424,17 +1423,17 @@ func applyGitHooks(ctx context.Context, ops []operation) error {
 			if _, err := commitHook.Write(commitMsgHookBytes); err != nil {
 				return err
 			}
-			jirix.Logger.Debugf("Saved commit-msg hook to project %q", op.Project().Path)
+			log.Debugf(ctx, "Saved commit-msg hook to project %q", op.Project().Path)
 			commitHook.Close()
 			if err := os.Chmod(hookPath, 0750); err != nil {
 				return fmtError(err)
 			}
 		}
 		if op.Project().GitHooks == "" {
-			jirix.Logger.Debugf("GitHooks unset for %s", op.Project().Name)
+			log.Debugf(ctx, "GitHooks unset for %s", op.Project().Name)
 			continue
 		}
-		jirix.Logger.Debugf("GitHooks is %s for %s", op.Project().GitHooks, op.Project().Name)
+		log.Debugf(ctx, "GitHooks is %s for %s", op.Project().GitHooks, op.Project().Name)
 		// Apply git hooks, overwriting any existing hooks.  Jiri is in control of
 		// writing all hooks.
 
@@ -1462,11 +1461,11 @@ func applyGitHooks(ctx context.Context, ops []operation) error {
 			if err != nil {
 				return fmtError(err)
 			}
-			jirix.Logger.Debugf("Saved %s hook to hooksdir (%s) for project %s", filepath.Base(path), gitHooksDstDir, op.Project().Name)
+			log.Debugf(ctx, "Saved %s hook to hooksdir (%s) for project %s", filepath.Base(path), gitHooksDstDir, op.Project().Name)
 			return nil
 		}
 		if err := filepath.Walk(op.Project().GitHooks, copyFn); err != nil {
-			jirix.Logger.Debugf("Failed to copy hooks for %s: %v", op.Project().Name, err)
+			log.Debugf(ctx, "Failed to copy hooks for %s: %v", op.Project().Name, err)
 			return err
 		}
 	}

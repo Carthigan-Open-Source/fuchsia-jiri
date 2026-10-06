@@ -18,6 +18,7 @@ import (
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -127,9 +128,9 @@ func (c *editCmd) writeManifest(ctx context.Context, manifestPath, manifestConte
 	rewind := func() {
 		for k, v := range backup {
 			if err := os.Rename(v, k); err != nil {
-				jirix.Logger.Errorf("failed to revert changes to lockfile %q", k)
+				log.Errorf(ctx, "failed to revert changes to lockfile %q", k)
 			} else {
-				jirix.Logger.Debugf("reverted lockfile %q", k)
+				log.Debugf(ctx, "reverted lockfile %q", k)
 			}
 		}
 	}
@@ -150,7 +151,7 @@ func (c *editCmd) writeManifest(ctx context.Context, manifestPath, manifestConte
 			lockfile := path.Join(path.Dir(dir), jirix.LockfileName)
 
 			if _, err := os.Stat(lockfile); err != nil {
-				jirix.Logger.Debugf("lockfile could not be accessed at %q due to error %v", lockfile, err)
+				log.Debugf(ctx, "lockfile could not be accessed at %q due to error %v", lockfile, err)
 				continue
 			}
 			if err := updateLocks(ctx, tempDir, lockfile, backup, projects); err != nil {
@@ -168,8 +169,7 @@ func (c *editCmd) writeManifest(ctx context.Context, manifestPath, manifestConte
 }
 
 func updateLocks(ctx context.Context, tempDir, lockfile string, backup, projects map[string]string) error {
-	jirix := jiri.FromContext(ctx)
-	jirix.Logger.Debugf("try updating lockfile %q", lockfile)
+	log.Debugf(ctx, "try updating lockfile %q", lockfile)
 	bin, err := os.ReadFile(lockfile)
 	if err != nil {
 		return err
@@ -204,10 +204,10 @@ func updateLocks(ctx context.Context, tempDir, lockfile string, backup, projects
 		if err != nil {
 			return err
 		}
-		jirix.Logger.Debugf("updated lockfile %q", lockfile)
+		log.Debugf(ctx, "updated lockfile %q", lockfile)
 		return os.WriteFile(lockfile, ebin, info.Mode())
 	}
-	jirix.Logger.Debugf("skipped lockfile %q, no matching projects", lockfile)
+	log.Debugf(ctx, "skipped lockfile %q, no matching projects", lockfile)
 	return nil
 }
 

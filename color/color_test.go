@@ -68,3 +68,20 @@ func TestColorsDisabled(t *testing.T) {
 		}
 	}
 }
+
+func TestContextRoundTrip(t *testing.T) {
+	c := NewColor(ColorNever)
+	ctx := WithColor(t.Context(), c)
+	if got := FromContext(ctx); got != c {
+		t.Errorf("FromContext() = %v, want %v", got, c)
+	}
+}
+
+func TestFromContextPanicsWithoutColor(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Errorf("FromContext() did not panic")
+		}
+	}()
+	FromContext(t.Context())
+}

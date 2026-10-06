@@ -6,6 +6,7 @@ package cipd
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"io"
 	"os"
@@ -61,16 +62,16 @@ var (
 	cipdBinaryContents []byte
 )
 
-// newX is copied from `jiritest/xtest/x.go` to avoid circular dependencies
-// between this Go package and the `xtest` Go package.
-func newX(t *testing.T) *jiri.X {
+// newContext is copied from `jiritest/xtest/x.go` to avoid circular
+// dependencies between this Go package and the `xtest` Go package.
+func newContext(t *testing.T) context.Context {
 	env := cmdline.EnvFromOS()
 	// Don't write test output to the global stdout/stderr, since it
 	// causes noise.
 	env.Stdout = io.Discard
 	env.Stderr = io.Discard
-	color := color.NewColor(color.ColorNever)
-	logger := log.NewLogger(log.InfoLevel, color, false, 0, time.Second*100, env.Stdout, env.Stderr)
+	c := color.NewColor(color.ColorNever)
+	logger := log.NewLogger(log.InfoLevel, c, false, 0, time.Second*100, env.Stdout, env.Stderr)
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, jiri.RootMetaDir), 0o700); err != nil {
 		t.Fatalf("TempDir() failed: %v", err)
@@ -79,8 +80,6 @@ func newX(t *testing.T) *jiri.X {
 		Root:            root,
 		Cwd:             root,
 		Jobs:            jiri.DefaultJobs,
-		Color:           color,
-		Logger:          logger,
 		Attempts:        1,
 		LockfileEnabled: false,
 	}).Clone(jiri.ContextOpts{
@@ -90,10 +89,14 @@ func newX(t *testing.T) *jiri.X {
 		Stderr: env.Stderr,
 		Timer:  env.Timer,
 	})
+	ctx := cmdline.AddEnvToContext(t.Context(), env)
+	ctx = log.WithLogger(ctx, logger)
+	ctx = color.WithColor(ctx, c)
+	ctx = jiri.WithX(ctx, jirix)
 
 	downloadCIPDOnce.Do(func() {
 		binaryPath := filepath.Join(t.TempDir(), "cipd")
-		if err := FetchBinary(jiri.WithX(t.Context(), jirix), binaryPath); err != nil {
+		if err := FetchBinary(ctx, binaryPath); err != nil {
 			t.Fatal(err)
 		}
 		b, err := os.ReadFile(binaryPath)
@@ -111,7 +114,7 @@ func newX(t *testing.T) *jiri.X {
 	if err := writeFile(jirix.CIPDPath(), cipdBinaryContents); err != nil {
 		t.Fatal(err)
 	}
-	return jirix
+	return ctx
 }
 
 // TestFetchBinary tests fetchBinary method by fetching a set of
@@ -119,7 +122,7 @@ func newX(t *testing.T) *jiri.X {
 func TestFetchBinary(t *testing.T) {
 	t.Parallel()
 
-	fakex := newX(t)
+	ctx := newContext(t)
 	tmpDir := t.TempDir()
 
 	tests := []struct {
@@ -133,7 +136,7 @@ func TestFetchBinary(t *testing.T) {
 	for i, test := range tests {
 		for platform, digest := range test.digest {
 			cipdPath := path.Join(tmpDir, "cipd"+platform+test.version)
-			if err := fetchBinaryImpl(jiri.WithX(t.Context(), fakex), cipdPath, platform, test.version, digest); err != nil {
+			if err := fetchBinaryImpl(ctx, cipdPath, platform, test.version, digest); err != nil {
 				t.Errorf("test %d failed while retrieving cipd binary for platform %q on version %q with digest %q: %v", i, platform, test.version, digest, err)
 			}
 		}
@@ -176,15 +179,15 @@ func TestFetchDigest(t *testing.T) {
 
 func TestSelfUpdate(t *testing.T) {
 	t.Parallel()
-	fakex := newX(t)
+	ctx := newContext(t)
 	tmpDir := t.TempDir()
 	// Bootstrap cipd to version A
 	cipdPath := path.Join(tmpDir, "cipd")
-	if err := fetchBinaryImpl(jiri.WithX(t.Context(), fakex), cipdPath, CurrentPlatform.String(), cipdVersionForTestA, digestMapA[CurrentPlatform.String()]); err != nil {
+	if err := fetchBinaryImpl(ctx, cipdPath, CurrentPlatform.String(), cipdVersionForTestA, digestMapA[CurrentPlatform.String()]); err != nil {
 		t.Fatalf("failed to bootstrap cipd with version %q: %v", cipdVersionForTestA, err)
 	}
 	// Perform cipd self update to version B
-	if err := selfUpdate(jiri.WithX(t.Context(), fakex), cipdPath, cipdVersionForTestB); err != nil {
+	if err := selfUpdate(ctx, cipdPath, cipdVersionForTestB); err != nil {
 		t.Fatalf("failed to perform cipd self update: %v", err)
 	}
 	// Verify self updated cipd
@@ -203,8 +206,9 @@ func TestSelfUpdate(t *testing.T) {
 
 func TestBootstrap(t *testing.T) {
 	t.Parallel()
-	fakex := newX(t)
-	if err := Bootstrap(jiri.WithX(t.Context(), fakex)); err != nil {
+	ctx := newContext(t)
+	fakex := jiri.FromContext(ctx)
+	if err := Bootstrap(ctx); err != nil {
 		t.Fatal(err)
 	}
 	fileInfo, err := os.Stat(fakex.CIPDPath())
@@ -221,8 +225,8 @@ func TestBootstrap(t *testing.T) {
 
 func TestEnsure(t *testing.T) {
 	t.Parallel()
-	fakex := newX(t)
-	if err := Bootstrap(jiri.WithX(t.Context(), fakex)); err != nil {
+	ctx := newContext(t)
+	if err := Bootstrap(ctx); err != nil {
 		t.Fatalf("bootstrap failed due to error: %v", err)
 	}
 	// Write test ensure file
@@ -243,7 +247,7 @@ gn/gn/${platform} git_revision:bdb0fd02324b120cacde634a9235405061c8ea06
 	testEnsureFile.Sync()
 	tmpDir := t.TempDir()
 	// Invoke Ensure on test ensure file
-	if err := Ensure(jiri.WithX(t.Context(), fakex), testEnsureFile.Name(), tmpDir, 30); err != nil {
+	if err := Ensure(ctx, testEnsureFile.Name(), tmpDir, 30); err != nil {
 		t.Fatalf("ensure failed due to error: %v", err)
 	}
 	// Check the existence downloaded package
@@ -258,8 +262,8 @@ gn/gn/${platform} git_revision:bdb0fd02324b120cacde634a9235405061c8ea06
 
 func TestEnsureFileVerify(t *testing.T) {
 	t.Parallel()
-	fakex := newX(t)
-	if err := Bootstrap(jiri.WithX(t.Context(), fakex)); err != nil {
+	ctx := newContext(t)
+	if err := Bootstrap(ctx); err != nil {
 		t.Fatalf("bootstrap failed due to error: %v", err)
 	}
 	// Write test ensure file
@@ -280,14 +284,14 @@ gn/gn/${platform} git_revision:bdb0fd02324b120cacde634a9235405061c8ea06
 		t.Fatalf("failed to write test ensure file: %v", err)
 	}
 	testEnsureFile.Sync()
-	if err := EnsureFileVerify(jiri.WithX(t.Context(), fakex), testEnsureFile.Name()); err != nil {
+	if err := EnsureFileVerify(ctx, testEnsureFile.Name()); err != nil {
 		t.Error("ensure file failed verification")
 	}
 }
 
 func TestEnsureFileVerifyInvalid(t *testing.T) {
 	t.Parallel()
-	fakex := newX(t)
+	ctx := newContext(t)
 	// Write test ensure file
 	testEnsureFile, err := os.CreateTemp(t.TempDir(), "test_jiri*.ensure")
 	if err != nil {
@@ -306,19 +310,19 @@ gn/gn/${platform} git_revision:not_a_real_version
 		t.Fatalf("failed to write test ensure file: %v", err)
 	}
 	testEnsureFile.Sync()
-	if err := EnsureFileVerify(jiri.WithX(t.Context(), fakex), testEnsureFile.Name()); err == nil {
+	if err := EnsureFileVerify(ctx, testEnsureFile.Name()); err == nil {
 		t.Error("ensure file passed verification, should have failed")
 	}
 }
 
 func TestCheckACL(t *testing.T) {
 	t.Parallel()
-	fakex := newX(t)
+	ctx := newContext(t)
 
 	pkgMap := make(map[string]bool)
 	pkgMap[cipdPkgPathA] = false
 	pkgMap[cipdPkgPathB] = false
-	if err := CheckPackageACL(jiri.WithX(t.Context(), fakex), pkgMap); err != nil {
+	if err := CheckPackageACL(ctx, pkgMap); err != nil {
 		t.Fatalf("CheckPackageACL failed due to error: %v", err)
 	}
 
@@ -334,7 +338,7 @@ func TestCheckACL(t *testing.T) {
 
 func TestResolve(t *testing.T) {
 	t.Parallel()
-	fakex := newX(t)
+	ctx := newContext(t)
 
 	// Write test ensure file
 	testEnsureFile, err := os.CreateTemp(t.TempDir(), "test_jiri*.ensure")
@@ -360,7 +364,7 @@ gn/gn/${platform} git_revision:bdb0fd02324b120cacde634a9235405061c8ea06
 	}
 
 	testEnsureFile.Sync()
-	instances, err := ResolveEnsureFile(jiri.WithX(t.Context(), fakex), testEnsureFile.Name())
+	instances, err := ResolveEnsureFile(ctx, testEnsureFile.Name())
 	if err != nil {
 		t.Fatalf("resolve failed due to error: %v", err)
 	}

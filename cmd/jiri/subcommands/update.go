@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
 	"go.fuchsia.dev/jiri/retry"
 	"go.fuchsia.dev/jiri/selfupdate"
@@ -89,8 +90,8 @@ func (c *updateCmd) run(ctx context.Context, args []string) error {
 	// parent repository root so that 'jiri update' updates the parent root's
 	// state rather than mutating checkouts inside the worktree.
 	if jirix.WorktreeParentRoot != "" {
-		jirix.Logger.Infof("Running inside a worktree; " +
-			"updating parent checkout state. To update checkouts " +
+		log.Infof(ctx, "Running inside a worktree; "+
+			"updating parent checkout state. To update checkouts "+
 			"in this worktree, run 'jiri worktree sync'.")
 		parentJirix := *jirix
 		parentJirix.Root = jirix.WorktreeParentRoot
@@ -121,7 +122,7 @@ func (c *updateCmd) run(ctx context.Context, args []string) error {
 		}
 	}
 	if c.rebaseCurrent {
-		jirix.Logger.Warningf("c. -rebase-current has been deprecated, please use -rebase-tracked.\n\n")
+		log.Warningf(ctx, "c. -rebase-current has been deprecated, please use -rebase-tracked.\n\n")
 		c.rebaseTracked = true
 	}
 
@@ -181,7 +182,7 @@ func (c *updateCmd) run(ctx context.Context, args []string) error {
 	}
 
 	if err := project.WriteUpdateHistoryLog(ctx); err != nil {
-		jirix.Logger.Errorf("Failed to save jiri logs: %v", err)
+		log.Errorf(ctx, "Failed to save jiri logs: %v", err)
 	}
 	return nil
 }

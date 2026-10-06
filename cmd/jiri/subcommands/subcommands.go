@@ -95,12 +95,12 @@ func NewCommander(args []string) (*subcommands.Commander, error) {
 //	}
 func executeWrapper(ctx context.Context, f func(ctx context.Context, args []string) error, topLevelFlags jiri.TopLevelFlags, args []string) subcommands.ExitStatus {
 	err := func() error {
-		jirix, err := jiri.NewXFromContext(ctx, topLevelFlags)
+		ctx, err := jiri.NewContext(ctx, topLevelFlags)
 		if err != nil {
 			return err
 		}
-		defer jirix.RunCleanup()
-		return f(jiri.WithX(ctx, jirix), args)
+		defer jiri.FromContext(ctx).RunCleanup()
+		return f(ctx, args)
 	}()
 	return errToExitStatus(ctx, err)
 }
@@ -112,12 +112,12 @@ func executeWrapper(ctx context.Context, f func(ctx context.Context, args []stri
 // intended to run anywhere, including outside a Jiri checkout.
 func executeWithoutRootWrapper(ctx context.Context, f func(ctx context.Context, args []string) error, topLevelFlags jiri.TopLevelFlags, args []string) subcommands.ExitStatus {
 	err := func() error {
-		jirix, err := jiri.NewXFromContextWithoutRoot(ctx, topLevelFlags)
+		ctx, err := jiri.NewContextWithoutRoot(ctx, topLevelFlags)
 		if err != nil {
 			return err
 		}
-		defer jirix.RunCleanup()
-		return f(jiri.WithX(ctx, jirix), args)
+		defer jiri.FromContext(ctx).RunCleanup()
+		return f(ctx, args)
 	}()
 	return errToExitStatus(ctx, err)
 }

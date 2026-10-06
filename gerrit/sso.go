@@ -23,6 +23,7 @@ import (
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/retry"
 	"golang.org/x/net/publicsuffix"
 )
@@ -176,8 +177,8 @@ func fetchFileWithJar(ctx context.Context, gerritHost, path string, jar http.Coo
 	if resp.StatusCode != http.StatusOK {
 		// Unexpected response from server, log HTTP headers.
 		if jirix != nil {
-			jirix.Logger.Debugf("got HTTP %d when accessing %q", resp.StatusCode, downloadPath)
-			jirix.Logger.Debugf("%s", dumpHeaders(resp))
+			log.Debugf(ctx, "got HTTP %d when accessing %q", resp.StatusCode, downloadPath)
+			log.Debugf(ctx, "%s", dumpHeaders(resp))
 		}
 		if resp.StatusCode == http.StatusForbidden {
 			return nil, ErrHTTPForbidden
@@ -215,7 +216,6 @@ func dumpHeaders(resp *http.Response) string {
 // cookie, the scheme of the url should always be HTTPS, otherwise an error
 // will be returned.
 func FetchFileSSO(ctx context.Context, gerritHost, path string) ([]byte, error) {
-	jirix := jiri.FromContext(ctx)
 	BootstrapGerritSSO(ctx)
 	if !strings.HasPrefix(gerritHost, "https://") {
 		return nil, fmt.Errorf("Unsupported scheme for host %q", gerritHost)
@@ -238,9 +238,9 @@ func FetchFileSSO(ctx context.Context, gerritHost, path string) ([]byte, error) 
 	for data, jar, err = fetcher(ctx, ssoCookieCachePath, gerritHost, cookieType); err != nil; {
 		switch cookieType {
 		case SiteSSO, MasterSSO:
-			jirix.Logger.Debugf("failed to fetch %s%s using sso cookies", gerritHost, path)
+			log.Debugf(ctx, "failed to fetch %s%s using sso cookies", gerritHost, path)
 		case GitCookieOnly:
-			jirix.Logger.Debugf("failed to fetch %s%s using git cookies", gerritHost, path)
+			log.Debugf(ctx, "failed to fetch %s%s using git cookies", gerritHost, path)
 		}
 
 		switch err {
@@ -274,14 +274,14 @@ func FetchFileSSO(ctx context.Context, gerritHost, path string) ([]byte, error) 
 	// Successfully fetched the target file
 	switch cookieType {
 	case SiteSSO, MasterSSO:
-		jirix.Logger.Debugf("fetched %s:%s using sso cookies", gerritHost, path)
+		log.Debugf(ctx, "fetched %s:%s using sso cookies", gerritHost, path)
 		// Cache the SSO cookies if the file is fetched using SSO cookies
 		if err := CacheCookies(ssoCookieCachePath, hostName, jar); err != nil {
 			return nil, err
 		}
 
 	case GitCookieOnly:
-		jirix.Logger.Debugf("fetched %s:%s using git cookies", gerritHost, path)
+		log.Debugf(ctx, "fetched %s:%s using git cookies", gerritHost, path)
 	}
 
 	return data, nil

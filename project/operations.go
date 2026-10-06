@@ -19,6 +19,7 @@ import (
 	"sync"
 
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/color"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/osutil"
@@ -150,7 +151,7 @@ func (op createOperation) checkoutProject(ctx context.Context, cache string) err
 			r = cache
 			defer func() {
 				if err := scm.AddOrReplaceRemote("origin", remote); err != nil {
-					jirix.Logger.Errorf("failed to set remote back to %v for project %+v", remote, op.project)
+					log.Errorf(ctx, "failed to set remote back to %v for project %+v", remote, op.project)
 				}
 			}()
 		}
@@ -188,12 +189,12 @@ func (op createOperation) checkoutProject(ctx context.Context, cache string) err
 	}
 	// Delete initial branch(es)
 	if branches, _, err := scm.GetBranches(); err != nil {
-		jirix.Logger.Warningf("not able to get branches for newly created project %s(%s)\n\n", op.project.Name, op.project.Path)
+		log.Warningf(ctx, "not able to get branches for newly created project %s(%s)\n\n", op.project.Name, op.project.Path)
 	} else {
 		scm := gitutil.New(ctx, gitutil.RootDirOpt(op.project.Path))
 		for _, b := range branches {
 			if err := scm.DeleteBranch(b); err != nil {
-				jirix.Logger.Warningf("not able to delete branch %s for project %s(%s)\n\n", b, op.project.Name, op.project.Path)
+				log.Warningf(ctx, "not able to delete branch %s for project %s(%s)\n\n", b, op.project.Name, op.project.Path)
 			}
 		}
 	}
@@ -238,7 +239,7 @@ func (op createOperation) Run(ctx context.Context) (e error) {
 	if err := op.checkoutProject(ctx, cache); err != nil {
 		if op.destination != jirix.Root {
 			if err := os.RemoveAll(op.destination); err != nil {
-				jirix.Logger.Warningf("Not able to remove %q after create failed: %s", op.destination, err)
+				log.Warningf(ctx, "Not able to remove %q after create failed: %s", op.destination, err)
 			}
 		}
 		return err
@@ -267,11 +268,11 @@ func (op deleteOperation) Kind() string {
 func (op deleteOperation) Run(ctx context.Context) error {
 	jirix := jiri.FromContext(ctx)
 	if op.source == jirix.Root {
-		jirix.Logger.Warningf("Project %s(%s) won't be deleted as it is the Jiri root directory\n\n", op.project.Name, op.source)
+		log.Warningf(ctx, "Project %s(%s) won't be deleted as it is the Jiri root directory\n\n", op.project.Name, op.source)
 		return nil
 	}
 	if op.project.LocalConfig.Ignore {
-		jirix.Logger.Warningf("Project %s(%s) won't be deleted due to its local-config\n\n", op.project.Name, op.source)
+		log.Warningf(ctx, "Project %s(%s) won't be deleted due to its local-config\n\n", op.project.Name, op.source)
 		return nil
 	}
 	// Never delete projects with non-main branches, uncommitted work,
@@ -303,8 +304,8 @@ func (op deleteOperation) Run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		rmCommand := jirix.Color.Yellow("rm -rf %q", op.source)
-		unManageCommand := jirix.Color.Yellow("rm -rf %q", filepath.Join(gitDir, jiri.ProjectMetaDir))
+		rmCommand := color.FromContext(ctx).Yellow("rm -rf %q", op.source)
+		unManageCommand := color.FromContext(ctx).Yellow("rm -rf %q", filepath.Join(gitDir, jiri.ProjectMetaDir))
 		msg := ""
 		if extraBranches {
 			msg = fmt.Sprintf("Project %q won't be deleted as it contains branches", op.project.Name)
@@ -315,7 +316,7 @@ func (op deleteOperation) Run(ctx context.Context) error {
 		}
 		msg += fmt.Sprintf("\nIf you no longer need it, invoke '%s'", rmCommand)
 		msg += fmt.Sprintf("\nIf you no longer want jiri to manage it, invoke '%s'\n\n", unManageCommand)
-		jirix.Logger.Warningf("%s", msg)
+		log.Warningf(ctx, "%s", msg)
 		return nil
 	}
 
@@ -354,7 +355,7 @@ func removeEmptyParents(ctx context.Context, dir string) error {
 		if err := os.Remove(dir); err != nil {
 			return err
 		}
-		jirix.Logger.Debugf("gc deleted empty parent directory: %v", dir)
+		log.Debugf(ctx, "gc deleted empty parent directory: %v", dir)
 		return removeEmptyParents(ctx, path.Dir(dir))
 	}
 	return nil
@@ -419,9 +420,8 @@ func (op moveOperation) Kind() string {
 }
 
 func (op moveOperation) Run(ctx context.Context) error {
-	jirix := jiri.FromContext(ctx)
 	if op.project.LocalConfig.Ignore {
-		jirix.Logger.Warningf("Project %s(%s) won't be moved or updated  due to its local-config\n\n", op.project.Name, op.source)
+		log.Warningf(ctx, "Project %s(%s) won't be moved or updated  due to its local-config\n\n", op.project.Name, op.source)
 		return nil
 	}
 	// If it was nested project it might have been moved with its parent project
@@ -502,9 +502,8 @@ func (op changeRemoteOperation) Kind() string {
 }
 
 func (op changeRemoteOperation) Run(ctx context.Context) error {
-	jirix := jiri.FromContext(ctx)
 	if op.project.LocalConfig.Ignore || op.project.LocalConfig.NoUpdate {
-		jirix.Logger.Warningf("Project %s(%s) won't be updated due to its local-config. It has a changed remote\n\n", op.project.Name, op.project.Path)
+		log.Warningf(ctx, "Project %s(%s) won't be updated due to its local-config. It has a changed remote\n\n", op.project.Name, op.project.Path)
 		return nil
 	}
 	git := gitutil.New(ctx, gitutil.RootDirOpt(op.project.Path))
@@ -532,9 +531,9 @@ func (op changeRemoteOperation) Run(ctx context.Context) error {
 				}
 			}
 			if !foundBranch {
-				jirix.Logger.Errorf("Note: For project %q(%v), remote url has changed. Its branch %q is on a commit", op.project.Name, op.project.Path, branch.Name)
-				jirix.Logger.Errorf("which is not in new remote(%v). Please manually reset your branches or move", op.project.Remote)
-				jirix.Logger.Errorf("your project folder out of the root and try again")
+				log.Errorf(ctx, "Note: For project %q(%v), remote url has changed. Its branch %q is on a commit", op.project.Name, op.project.Path, branch.Name)
+				log.Errorf(ctx, "which is not in new remote(%v). Please manually reset your branches or move", op.project.Remote)
+				log.Errorf(ctx, "your project folder out of the root and try again")
 				return nil
 			}
 
@@ -993,8 +992,8 @@ func runCreateOperations(ctx context.Context, ops []createOperation) error {
 		defer wg.Done()
 		for _, op := range tree.ops {
 			logMsg := fmt.Sprintf("Creating project %q", op.Project().Name)
-			task := jirix.Logger.AddTaskMsg("%s", logMsg)
-			jirix.Logger.Debugf("%v", op)
+			task := log.FromContext(ctx).AddTaskMsg("%s", logMsg)
+			log.Debugf(ctx, "%v", op)
 			if err := op.Run(ctx); err != nil {
 				task.Done()
 				errs <- fmt.Errorf("%s: %s", logMsg, err)
@@ -1079,17 +1078,17 @@ func runDeleteOperations(ctx context.Context, ops []deleteOperation, gc bool) er
 	}
 	notDeleted := NewPathTrie()
 	if !gc {
-		msg := fmt.Sprintf("%d project(s) is/are marked to be deleted. Run '%s' to delete them.", len(ops), jirix.Color.Yellow("jiri update -gc"))
-		if jirix.Logger.LoggerLevel < log.DebugLevel {
-			msg = fmt.Sprintf("%s\nOr run '%s' or '%s' to see the list of projects.", msg, jirix.Color.Yellow("jiri update -v"), jirix.Color.Yellow("jiri status -d"))
+		msg := fmt.Sprintf("%d project(s) is/are marked to be deleted. Run '%s' to delete them.", len(ops), color.FromContext(ctx).Yellow("jiri update -gc"))
+		if log.FromContext(ctx).LoggerLevel < log.DebugLevel {
+			msg = fmt.Sprintf("%s\nOr run '%s' or '%s' to see the list of projects.", msg, color.FromContext(ctx).Yellow("jiri update -v"), color.FromContext(ctx).Yellow("jiri status -d"))
 		}
-		jirix.Logger.Warningf("%s\n\n", msg)
-		if jirix.Logger.LoggerLevel >= log.DebugLevel {
+		log.Warningf(ctx, "%s\n\n", msg)
+		if log.FromContext(ctx).LoggerLevel >= log.DebugLevel {
 			msg = "List of project(s) marked to be deleted:"
 			for _, op := range ops {
-				msg = fmt.Sprintf("%s\nName: %s, Path: '%s'", msg, jirix.Color.Yellow(op.project.Name), jirix.Color.Yellow(op.source))
+				msg = fmt.Sprintf("%s\nName: %s, Path: '%s'", msg, color.FromContext(ctx).Yellow(op.project.Name), color.FromContext(ctx).Yellow(op.source))
 			}
-			jirix.Logger.Debugf("%s\n\n", msg)
+			log.Debugf(ctx, "%s\n\n", msg)
 		}
 		return nil
 	}
@@ -1097,15 +1096,15 @@ func runDeleteOperations(ctx context.Context, ops []deleteOperation, gc bool) er
 		if notDeleted.Contains(op.Project().Path) {
 			// not deleting project, add it to trie
 			notDeleted.Insert(op.source)
-			rmCommand := jirix.Color.Yellow("rm -rf %q", op.source)
+			rmCommand := color.FromContext(ctx).Yellow("rm -rf %q", op.source)
 			msg := fmt.Sprintf("Project %q won't be deleted because of its sub project(s)", op.project.Name)
 			msg += fmt.Sprintf("\nIf you no longer need it, invoke '%s'\n\n", rmCommand)
-			jirix.Logger.Warningf("%s", msg)
+			log.Warningf(ctx, "%s", msg)
 			continue
 		}
 		logMsg := fmt.Sprintf("Deleting project %q", op.Project().Name)
-		task := jirix.Logger.AddTaskMsg("%s", logMsg)
-		jirix.Logger.Debugf("%s", op)
+		task := log.FromContext(ctx).AddTaskMsg("%s", logMsg)
+		log.Debugf(ctx, "%s", op)
 		if err := op.Run(ctx); err != nil {
 			task.Done()
 			return fmt.Errorf("%s: %s", logMsg, err)
@@ -1135,8 +1134,8 @@ func runMoveOperations(ctx context.Context, ops []moveOperation) error {
 			parentDestPath = op.destination
 		}
 		logMsg := fmt.Sprintf("Moving and updating project %q", op.Project().Name)
-		task := jirix.Logger.AddTaskMsg("%s", logMsg)
-		jirix.Logger.Debugf("%s", op)
+		task := log.FromContext(ctx).AddTaskMsg("%s", logMsg)
+		log.Debugf(ctx, "%s", op)
 		if err := op.Run(ctx); err != nil {
 			task.Done()
 			return fmt.Errorf("%s: %s", logMsg, err)
@@ -1152,8 +1151,8 @@ func runCommonOperations(ctx context.Context, ops operations, loglevel log.LogLe
 	defer jirix.TimerPop()
 	for _, op := range ops {
 		logMsg := fmt.Sprintf("Updating project %q", op.Project().Name)
-		task := jirix.Logger.AddTaskMsg("%s", logMsg)
-		jirix.Logger.Logf(loglevel, "%s", op)
+		task := log.FromContext(ctx).AddTaskMsg("%s", logMsg)
+		log.FromContext(ctx).Logf(loglevel, "%s", op)
 		if err := op.Run(ctx); err != nil {
 			task.Done()
 			return fmt.Errorf("%s: %s", logMsg, err)
@@ -1184,7 +1183,7 @@ func renameDir(ctx context.Context, src, dst string) error {
 	}
 
 	if err := removeEmptyParents(ctx, dst); err != nil {
-		jirix.Logger.Tracef("Could not remove empty directories for %s", dst)
+		log.Tracef(ctx, "Could not remove empty directories for %s", dst)
 	}
 
 	// Ensure the dst's parent exists, it may have
@@ -1197,7 +1196,7 @@ func renameDir(ctx context.Context, src, dst string) error {
 	// Move tmp -> dst
 	if err := osutil.Rename(tmp, dst); err != nil {
 		if err := osutil.Rename(tmp, src); err != nil {
-			jirix.Logger.Errorf("Could not move %s to %s, original contents are in %s. Please complete the move manually", src, dst, tmp)
+			log.Errorf(ctx, "Could not move %s to %s, original contents are in %s. Please complete the move manually", src, dst, tmp)
 		}
 		return err
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -60,7 +61,7 @@ func (c *checkCleanCmd) run(ctx context.Context, args []string) error {
 		scm := gitutil.New(ctx, gitutil.RootDirOpt(localProject.Path))
 		changes, err := scm.ShortStatus()
 		if err != nil {
-			jirix.Logger.Errorf("%s :%s\n\n", fmt.Sprintf("getting changes for project %s(%s)", localProject.Name, relativePath), err)
+			log.Errorf(ctx, "%s :%s\n\n", fmt.Sprintf("getting changes for project %s(%s)", localProject.Name, relativePath), err)
 			jirix.IncrementFailures()
 			continue
 		}

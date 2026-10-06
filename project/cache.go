@@ -13,6 +13,7 @@ import (
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cipd"
+	"go.fuchsia.dev/jiri/log"
 )
 
 // RunUnifiedPackageCachePipeline orchestrates package fetching for Jiri checkouts.
@@ -52,10 +53,10 @@ func RunUnifiedPackageCachePipeline(ctx context.Context, activePkgs Packages, fe
 
 	// Migrations & Adoption (cache_migration.go)
 	if err := MigrateLegacyGroupCache(ctx, cache); err != nil {
-		jirix.Logger.Warningf("Legacy group cache migration encountered error: %v", err)
+		log.Warningf(ctx, "Legacy group cache migration encountered error: %v", err)
 	}
 	if err := MigrateStandaloneToPackageCache(ctx, cache); err != nil {
-		jirix.Logger.Warningf("Standalone CIPD migration encountered error: %v", err)
+		log.Warningf(ctx, "Standalone CIPD migration encountered error: %v", err)
 	}
 
 	// Discover required packages and destinations across all active worktrees (worktree_package_index.go)
@@ -158,9 +159,9 @@ func garbageCollectObsoletePrebuilt(ctx context.Context, pkgs Packages) error {
 			// If this directory is not an active package destination but has a cache stamp,
 			// it is an obsolete cached package directory and can be cleaned up.
 			if NewCacheStamp(path).Exists() {
-				jirix.Logger.Infof("Removing obsolete cached prebuilt directory %s", path)
+				log.Infof(ctx, "Removing obsolete cached prebuilt directory %s", path)
 				if err := os.RemoveAll(path); err != nil {
-					jirix.Logger.Warningf("Failed to remove obsolete prebuilt %s: %v", path, err)
+					log.Warningf(ctx, "Failed to remove obsolete prebuilt %s: %v", path, err)
 				}
 				return filepath.SkipDir
 			}
@@ -201,9 +202,9 @@ func cleanObsoletePrebuiltSymlink(ctx context.Context, path, cachePrefix string,
 	}
 	cleanRel := filepath.Clean(rel)
 	if !neededRelPaths[cleanRel] {
-		jirix.Logger.Infof("Removing obsolete prebuilt symlink %s", path)
+		log.Infof(ctx, "Removing obsolete prebuilt symlink %s", path)
 		if err := os.Remove(path); err != nil {
-			jirix.Logger.Warningf("Failed to remove obsolete symlink %s: %v", path, err)
+			log.Warningf(ctx, "Failed to remove obsolete symlink %s: %v", path, err)
 		}
 	}
 	return nil

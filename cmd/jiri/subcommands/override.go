@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -190,7 +191,7 @@ func (c *overrideCmd) run(ctx context.Context, args []string) error {
 		for _, p := range deletedImportOverrides {
 			names = append(names, p.Name)
 		}
-		jirix.Logger.Infof("Deleted overrides: %s\n", strings.Join(names, " "))
+		log.Infof(ctx, "Deleted overrides: %s\n", strings.Join(names, " "))
 
 		manifest.ProjectOverrides = projectOverrides
 		manifest.ImportOverrides = importOverrides
@@ -226,7 +227,7 @@ func (c *overrideCmd) run(ctx context.Context, args []string) error {
 				manifest.ProjectOverrides = append(manifest.ProjectOverrides, projectOverride)
 			}
 		} else {
-			jirix.Logger.Infof("Override \"%s:%s\" is already exist, no modification will be made.", name, remote)
+			log.Infof(ctx, "Override \"%s:%s\" is already exist, no modification will be made.", name, remote)
 		}
 	}
 

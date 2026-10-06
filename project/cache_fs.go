@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/log"
 )
 
 var errBrokenSymlink = fmt.Errorf("broken symlink found")
@@ -102,7 +102,6 @@ func linkDirectoryTreeWithOverwrite(src, dst string) error {
 // directory and rewrites any relative symlinks whose targets resolved within the source
 // package instance to point to the corresponding paths in the destination directory.
 func fixSymlinksAfterRestoration(ctx context.Context, destDir string, cache *PackageCache) error {
-	jirix := jiri.FromContext(ctx)
 	destDirClean := filepath.Clean(destDir)
 	// All cached instances reside at <cache.Root()>/instances/<instance_id> at the same
 	// directory depth. Since cacheDirClean is only used to check whether a relative symlink
@@ -154,7 +153,7 @@ func fixSymlinksAfterRestoration(ctx context.Context, destDir string, cache *Pac
 				finalAbsoluteTarget = newResolvedTarget
 				needToRewriteSymlink = (finalRelativeTarget != target)
 				if !needToRewriteSymlink {
-					jirix.Logger.Debugf("Keeping internal relative symlink after restoration: %s -> %s", path, target)
+					log.Debugf(ctx, "Keeping internal relative symlink after restoration: %s -> %s", path, target)
 				}
 			} else {
 				finalRelativeTarget, err = filepath.Rel(destContainingDir, resolvedTarget)
@@ -173,7 +172,7 @@ func fixSymlinksAfterRestoration(ctx context.Context, destDir string, cache *Pac
 			if err := os.Symlink(finalRelativeTarget, path); err != nil {
 				return err
 			}
-			jirix.Logger.Debugf("Adjusted relative symlink after restoration: %s -> %s (was %s)", path, finalRelativeTarget, target)
+			log.Debugf(ctx, "Adjusted relative symlink after restoration: %s -> %s (was %s)", path, finalRelativeTarget, target)
 		}
 
 		if _, err := os.Stat(finalAbsoluteTarget); os.IsNotExist(err) {

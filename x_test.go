@@ -5,7 +5,6 @@
 package jiri
 
 import (
-	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +13,8 @@ import (
 	"testing"
 
 	"go.fuchsia.dev/jiri/cmdline"
+	"go.fuchsia.dev/jiri/color"
+	"go.fuchsia.dev/jiri/log"
 )
 
 // TestFindRootEnvSymlink checks that FindRoot interprets the value of the
@@ -103,14 +104,18 @@ func TestConfig(t *testing.T) {
 			env.Stderr = io.Discard
 
 			flags := TopLevelFlags{Root: tmpDir, Jobs: DefaultJobs, Color: "never"}
-			x, err := NewX(env, flags)
+			ctx, err := NewContext(cmdline.AddEnvToContext(t.Context(), env), flags)
+			var x *X
+			if err == nil {
+				x = FromContext(ctx)
+			}
 			if tc.expectErr {
 				if err == nil {
 					t.Error("expected error, got nil")
 				}
 			} else {
 				if err != nil {
-					t.Fatalf("NewX failed: %v", err)
+					t.Fatalf("NewContext failed: %s", err)
 				}
 				if x.PackageCacheEnabled != tc.wantEnabled {
 					t.Errorf("PackageCacheEnabled: got %t, want %t", x.PackageCacheEnabled, tc.wantEnabled)
@@ -128,11 +133,11 @@ func TestConfig(t *testing.T) {
 		env.Stdout = io.Discard
 		env.Stderr = io.Discard
 		flags := TopLevelFlags{Root: missingConfigDir, Jobs: DefaultJobs, Color: "never"}
-		x, err := NewX(env, flags)
+		ctx, err := NewContext(cmdline.AddEnvToContext(t.Context(), env), flags)
 		if err != nil {
-			t.Fatalf("NewX failed: %v", err)
+			t.Fatalf("NewContext failed: %s", err)
 		}
-		if !x.PackageCacheEnabled {
+		if !FromContext(ctx).PackageCacheEnabled {
 			t.Errorf("PackageCacheEnabled for missing config: got false, want true")
 		}
 	})
@@ -254,7 +259,11 @@ func TestConfigPartialFilter(t *testing.T) {
 			env.Stderr = io.Discard
 
 			flags := TopLevelFlags{Root: tmpDir, Jobs: DefaultJobs, Color: "never"}
-			x, err := NewX(env, flags)
+			ctx, err := NewContext(cmdline.AddEnvToContext(t.Context(), env), flags)
+			var x *X
+			if err == nil {
+				x = FromContext(ctx)
+			}
 			if tc.expectErr {
 				if err == nil {
 					t.Error("expected error, got nil")
@@ -262,7 +271,7 @@ func TestConfigPartialFilter(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("NewX failed: %v", err)
+				t.Fatalf("NewContext failed: %s", err)
 			}
 			if x.PartialFilter != tc.wantPartialFilter {
 				t.Errorf("PartialFilter: got %q, want %q", x.PartialFilter, tc.wantPartialFilter)
@@ -274,18 +283,21 @@ func TestConfigPartialFilter(t *testing.T) {
 	}
 }
 
-func TestNewXFromContextWithoutRoot(t *testing.T) {
+func TestNewContextWithoutRoot(t *testing.T) {
 	t.Parallel()
 	env := cmdline.EnvFromOS()
 	env.Stdout = io.Discard
 	env.Stderr = io.Discard
-	ctx := cmdline.AddEnvToContext(context.Background(), env)
+	ctx := cmdline.AddEnvToContext(t.Context(), env)
 
 	flags := TopLevelFlags{Jobs: DefaultJobs, Color: "never"}
-	x, err := NewXFromContextWithoutRoot(ctx, flags)
+	ctx, err := NewContextWithoutRoot(ctx, flags)
 	if err != nil {
-		t.Fatalf("NewXFromContextWithoutRoot failed: %v", err)
+		t.Fatalf("NewContextWithoutRoot failed: %s", err)
 	}
+	x := FromContext(ctx)
+	log.FromContext(ctx)
+	color.FromContext(ctx)
 	if x.Root != "" {
 		t.Errorf("expected empty Root, got %q", x.Root)
 	}

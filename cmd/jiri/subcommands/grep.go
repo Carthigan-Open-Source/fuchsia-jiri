@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/color"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/project"
 )
@@ -121,7 +122,7 @@ func (c *grepCmd) doGrep(ctx context.Context, args []string) ([]string, error) {
 	// TODO(ianloic): only run grep on projects under the cwd.
 	var results []string
 	flags := c.buildFlags()
-	if jirix.Color.Enabled() {
+	if color.FromContext(ctx).Enabled() {
 		flags = append(flags, "--color=always")
 	}
 	query := ""

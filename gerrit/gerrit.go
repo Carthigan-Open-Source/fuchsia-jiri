@@ -24,6 +24,7 @@ import (
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/collect"
 	"go.fuchsia.dev/jiri/envvar"
+	"go.fuchsia.dev/jiri/log"
 )
 
 var (
@@ -601,7 +602,7 @@ func Push(ctx context.Context, dir string, clOpts CLOpts) error {
 	command.Stderr = &stderr
 	env := jirix.Env()
 	command.Env = envvar.MapToSlice(env)
-	jirix.Logger.Debugf("invoking git with \"%v\"", args)
+	log.Debugf(ctx, "invoking git with \"%v\"", args)
 	if err := command.Run(); err != nil {
 		return PushError{args, stdout.String(), stderr.String()}
 	}

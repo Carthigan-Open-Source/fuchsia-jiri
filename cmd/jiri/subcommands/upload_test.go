@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"testing"
 
-	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gerrit"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
@@ -66,10 +65,9 @@ func setupUploadTest(t *testing.T) (*jiritest.FakeJiriRoot, []project.Project) {
 }
 
 func assertUploadPushedFilesToRef(t *testing.T, ctx context.Context, gerritPath string, pushedRef string, files []string) {
-	jirix := jiri.FromContext(ctx)
 	t.Helper()
 
-	git := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(gerritPath))
+	git := gitutil.New(ctx, gitutil.RootDirOpt(gerritPath))
 	if err := git.Checkout(pushedRef); err != nil {
 		t.Fatal(err)
 	}
@@ -87,10 +85,9 @@ func assertUploadPushedFilesToRef(t *testing.T, ctx context.Context, gerritPath 
 }
 
 func assertUploadFilesNotPushedToRef(t *testing.T, ctx context.Context, gerritPath string, pushedRef string, files []string) {
-	jirix := jiri.FromContext(ctx)
 	t.Helper()
 
-	git := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(gerritPath))
+	git := gitutil.New(ctx, gitutil.RootDirOpt(gerritPath))
 	if err := git.Checkout(pushedRef); err != nil {
 		t.Fatal(err)
 	}

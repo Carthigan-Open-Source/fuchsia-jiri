@@ -7,6 +7,7 @@ package log
 import (
 	"bytes"
 	"container/list"
+	"context"
 	"fmt"
 	"io"
 	glog "log"
@@ -289,4 +290,49 @@ func (l *Logger) WriteLogToFile(filename string) error {
 // GetLogBuffer returns current buffer for the logger.
 func (l *Logger) GetLogBuffer() *bytes.Buffer {
 	return l.logBuffer
+}
+
+type loggerContextKey struct{}
+
+// WithLogger returns a copy of ctx that carries l, retrievable with
+// FromContext.
+func WithLogger(ctx context.Context, l *Logger) context.Context {
+	return context.WithValue(ctx, loggerContextKey{}, l)
+}
+
+// FromContext returns the Logger attached to ctx by WithLogger.
+//
+// It panics if ctx has no Logger, since jiri always attaches one when it
+// starts a command, and silently dropping log messages would hide bugs.
+func FromContext(ctx context.Context) *Logger {
+	l, ok := ctx.Value(loggerContextKey{}).(*Logger)
+	if !ok || l == nil {
+		panic("log.FromContext: context has no *log.Logger attached; use log.WithLogger")
+	}
+	return l
+}
+
+// Infof logs at InfoLevel using the Logger attached to ctx.
+func Infof(ctx context.Context, format string, a ...any) {
+	FromContext(ctx).Infof(format, a...)
+}
+
+// Debugf logs at DebugLevel using the Logger attached to ctx.
+func Debugf(ctx context.Context, format string, a ...any) {
+	FromContext(ctx).Debugf(format, a...)
+}
+
+// Tracef logs at TraceLevel using the Logger attached to ctx.
+func Tracef(ctx context.Context, format string, a ...any) {
+	FromContext(ctx).Tracef(format, a...)
+}
+
+// Warningf logs at WarningLevel using the Logger attached to ctx.
+func Warningf(ctx context.Context, format string, a ...any) {
+	FromContext(ctx).Warningf(format, a...)
+}
+
+// Errorf logs at ErrorLevel using the Logger attached to ctx.
+func Errorf(ctx context.Context, format string, a ...any) {
+	FromContext(ctx).Errorf(format, a...)
 }

@@ -17,8 +17,10 @@ import (
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cmdline"
+	"go.fuchsia.dev/jiri/color"
 	"go.fuchsia.dev/jiri/gerrit"
 	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -141,7 +143,7 @@ func (c *patchCmd) run(ctx context.Context, args []string) error {
 		}
 		p = c.findProject(ctx, c.project, projects, host, hostUrl, changeRef)
 		if p == nil {
-			jirix.Logger.Errorf("Cannot find project for %q", c.project)
+			log.Errorf(ctx, "Cannot find project for %q", c.project)
 			return noSuchProjectErr
 		}
 		// TODO: TO-592 - remove this hardcode
@@ -299,7 +301,7 @@ func (c *patchCmd) run(ctx context.Context, args []string) error {
 				}
 				fmt.Fprintln(jirix.Stdout())
 			} else {
-				jirix.Logger.Errorf("Cannot find project to patch CL %s\n", g.GetChangeURL(change.Number))
+				log.Errorf(ctx, "Cannot find project to patch CL %s\n", g.GetChangeURL(change.Number))
 				jirix.IncrementFailures()
 				fmt.Fprintln(jirix.Stdout())
 			}
@@ -327,7 +329,7 @@ func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref,
 			}
 			branch = fmt.Sprintf("change/%v/%v", cl, ps)
 		}
-		jirix.Logger.Infof("Patching project %s(%s) on branch %q to ref %q\n", local.Name, local.Path, branch, ref)
+		log.Infof(ctx, "Patching project %s(%s) on branch %q to ref %q\n", local.Name, local.Path, branch, ref)
 		branchExists, err := scm.BranchExists(branch)
 		if err != nil {
 			return false, err
@@ -344,18 +346,18 @@ func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref,
 					}
 				}
 				if err := scm.DeleteBranch(branch, gitutil.ForceOpt(c.force)); err != nil {
-					jirix.Logger.Errorf("Cannot delete branch %q: %s", branch, err)
+					log.Errorf(ctx, "Cannot delete branch %q: %s", branch, err)
 					jirix.IncrementFailures()
 					return false, nil
 				}
 			} else {
-				jirix.Logger.Errorf("Branch %q already exists in project %q", branch, local.Name)
+				log.Errorf(ctx, "Branch %q already exists in project %q", branch, local.Name)
 				jirix.IncrementFailures()
 				return false, nil
 			}
 		}
 	} else {
-		jirix.Logger.Infof("Patching project %s(%s) to ref %q\n", local.Name, local.Path, ref)
+		log.Infof(ctx, "Patching project %s(%s) to ref %q\n", local.Name, local.Path, ref)
 	}
 	if err := scm.FetchRefspec("origin", ref); err != nil {
 		return false, err
@@ -413,22 +415,22 @@ func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref,
 	}
 	if c.cherryPick {
 		if err := scm.CherryPick("FETCH_HEAD"); err != nil {
-			jirix.Logger.Errorf("Error: %s\n", err)
+			log.Errorf(ctx, "Error: %s\n", err)
 			jirix.IncrementFailures()
 
-			jirix.Logger.Infof("Aborting and checking out last ref: %s\n", lastRef)
+			log.Infof(ctx, "Aborting and checking out last ref: %s\n", lastRef)
 
 			// abort cherry-pick
 			if err := scm.CherryPickAbort(); err != nil {
-				jirix.Logger.Errorf("Cherry-pick abort failed. Error:%s\nPlease do it manually:'%s'\n\n", err,
-					jirix.Color.Yellow("git -C %q cherry-pick --abort && git -C %q checkout %s", local.Path, local.Path, lastRef))
+				log.Errorf(ctx, "Cherry-pick abort failed. Error:%s\nPlease do it manually:'%s'\n\n", err,
+					color.FromContext(ctx).Yellow("git -C %q cherry-pick --abort && git -C %q checkout %s", local.Path, local.Path, lastRef))
 				return false, nil
 			}
 
 			// checkout last ref
 			if err := scm.Checkout(lastRef); err != nil {
-				jirix.Logger.Errorf("Not able to checkout last ref. Error:%s\nPlease do it manually:'%s'\n\n", err,
-					jirix.Color.Yellow("git -C %q checkout %s", local.Path, lastRef))
+				log.Errorf(ctx, "Not able to checkout last ref. Error:%s\nPlease do it manually:'%s'\n\n", err,
+					color.FromContext(ctx).Yellow("git -C %q checkout %s", local.Path, lastRef))
 				return false, nil
 			}
 
@@ -437,14 +439,14 @@ func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref,
 			return false, nil
 		}
 	}
-	jirix.Logger.Infof("Project patched\n")
+	log.Infof(ctx, "Project patched\n")
 	return true, nil
 }
 
 // rebaseProject rebases one branch of a project on top of a remote branch.
 func (c *patchCmd) rebaseProject(ctx context.Context, project project.Project, branch, remoteBranch string) error {
 	jirix := jiri.FromContext(ctx)
-	jirix.Logger.Infof("Rebasing branch %s in project %s(%s)\n", branch, project.Name, project.Path)
+	log.Infof(ctx, "Rebasing branch %s in project %s(%s)\n", branch, project.Name, project.Path)
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
 	name, email, err := scm.UserInfoForCommit("HEAD")
 	if err != nil {
@@ -453,7 +455,7 @@ func (c *patchCmd) rebaseProject(ctx context.Context, project project.Project, b
 	// TODO: provide a way to set username and email
 	scm = gitutil.New(ctx, gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
 	if err := scm.FetchRefspec("origin", remoteBranch); err != nil {
-		jirix.Logger.Errorf("Not able to fetch branch %q: %s", remoteBranch, err)
+		log.Errorf(ctx, "Not able to fetch branch %q: %s", remoteBranch, err)
 		jirix.IncrementFailures()
 		return nil
 	}
@@ -461,19 +463,19 @@ func (c *patchCmd) rebaseProject(ctx context.Context, project project.Project, b
 		if err2 := scm.RebaseAbort(); err2 != nil {
 			return err2
 		}
-		jirix.Logger.Errorf("Cannot rebase the change: %s", err)
+		log.Errorf(ctx, "Cannot rebase the change: %s", err)
 		jirix.IncrementFailures()
 		atomic.AddUint32(&c.rebaseFailures, 1)
 		return nil
 	}
-	jirix.Logger.Infof("Project rebased\n")
+	log.Infof(ctx, "Project rebased\n")
 	return nil
 }
 
 // rebaseProjectWRevision rebases one branch of a project on top of a revision.
 func (c *patchCmd) rebaseProjectWRevision(ctx context.Context, project project.Project, branch, revision string) error {
 	jirix := jiri.FromContext(ctx)
-	jirix.Logger.Infof("Rebasing branch %s in project %s(%s)\n", branch, project.Name, project.Path)
+	log.Infof(ctx, "Rebasing branch %s in project %s(%s)\n", branch, project.Name, project.Path)
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
 	name, email, err := scm.UserInfoForCommit("HEAD")
 	if err != nil {
@@ -481,12 +483,12 @@ func (c *patchCmd) rebaseProjectWRevision(ctx context.Context, project project.P
 	}
 	scm = gitutil.New(ctx, gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
 	if err := scm.Fetch("origin", gitutil.PruneOpt(true)); err != nil {
-		jirix.Logger.Errorf("Not able to fetch origin: %v", err)
+		log.Errorf(ctx, "Not able to fetch origin: %v", err)
 		jirix.IncrementFailures()
 		return nil
 	}
 	if err := scm.FetchRefspec("origin", revision); err != nil {
-		jirix.Logger.Errorf("Not able to fetch revision %q: %s", revision, err)
+		log.Errorf(ctx, "Not able to fetch revision %q: %s", revision, err)
 		jirix.IncrementFailures()
 		return nil
 	}
@@ -494,17 +496,16 @@ func (c *patchCmd) rebaseProjectWRevision(ctx context.Context, project project.P
 		if err2 := scm.RebaseAbort(); err2 != nil {
 			return err2
 		}
-		jirix.Logger.Errorf("Cannot rebase the change: %s", err)
+		log.Errorf(ctx, "Cannot rebase the change: %s", err)
 		jirix.IncrementFailures()
 		atomic.AddUint32(&c.rebaseFailures, 1)
 		return nil
 	}
-	jirix.Logger.Infof("Project rebased\n")
+	log.Infof(ctx, "Project rebased\n")
 	return nil
 }
 
 func (c *patchCmd) findProject(ctx context.Context, projectName string, projects project.Projects, host string, hostUrl *url.URL, ref string) *project.Project {
-	jirix := jiri.FromContext(ctx)
 	var projectToPatch *project.Project
 	var projectToPatchNoGerritHost *project.Project
 	for _, p := range projects {
@@ -518,10 +519,10 @@ func (c *patchCmd) findProject(ctx context.Context, projectName string, projects
 				} else {
 					u, err := url.Parse(p.GerritHost)
 					if err != nil {
-						jirix.Logger.Warningf("invalid Gerrit host %q for project %s: %s", p.GerritHost, p.Name, err)
+						log.Warningf(ctx, "invalid Gerrit host %q for project %s: %s", p.GerritHost, p.Name, err)
 					}
 					if u.Host != hostUrl.Host {
-						jirix.Logger.Debugf("skipping project %s(%s) for CL %s\n\n", p.Name, p.Path, ref)
+						log.Debugf(ctx, "skipping project %s(%s) for CL %s\n\n", p.Name, p.Path, ref)
 						continue
 					}
 				}

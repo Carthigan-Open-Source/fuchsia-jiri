@@ -14,7 +14,9 @@ import (
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/color"
 	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -55,16 +57,14 @@ func (c *statusCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subc
 }
 
 func colorFormatGitLog(ctx context.Context, log string) string {
-	jirix := jiri.FromContext(ctx)
 	strs := strings.SplitN(log, " ", 2)
-	strs[0] = jirix.Color.Green(strs[0])
+	strs[0] = color.FromContext(ctx).Green(strs[0])
 	return strings.Join(strs, " ")
 }
 
 func colorFormatGitiStatusLog(ctx context.Context, log string) string {
-	jirix := jiri.FromContext(ctx)
 	strs := strings.SplitN(log, " ", 2)
-	strs[0] = jirix.Color.Red(strs[0])
+	strs[0] = color.FromContext(ctx).Red(strs[0])
 	return strings.Join(strs, " ")
 }
 
@@ -86,7 +86,7 @@ func (c *statusCmd) run(ctx context.Context, args []string) error {
 				if err != nil {
 					return err
 				}
-				fmt.Fprintf(jirix.Stdout(), "Name: '%s', Path: '%s'\n", jirix.Color.Red(localProject.Name), jirix.Color.Red(relativePath))
+				fmt.Fprintf(jirix.Stdout(), "Name: '%s', Path: '%s'\n", color.FromContext(ctx).Red(localProject.Name), color.FromContext(ctx).Red(relativePath))
 			}
 			continue
 		}
@@ -124,7 +124,7 @@ func (c *statusCmd) run(ctx context.Context, args []string) error {
 		errorMsg := fmt.Sprintf("getting status for project %s(%s)", localProject.Name, relativePath)
 		changes, headRev, extraCommits, err := c.getStatus(ctx, localProject, remoteProject, state.CurrentBranch)
 		if err != nil {
-			jirix.Logger.Errorf("%s :%s\n\n", errorMsg, err)
+			log.Errorf(ctx, "%s :%s\n\n", errorMsg, err)
 			jirix.IncrementFailures()
 			continue
 		}
@@ -132,7 +132,7 @@ func (c *statusCmd) run(ctx context.Context, args []string) error {
 		git := gitutil.New(ctx, gitutil.RootDirOpt(state.Project.Path))
 		currentLog, err := git.OneLineLog(state.CurrentBranch.Revision)
 		if err != nil {
-			jirix.Logger.Errorf("%s :%s\n\n", errorMsg, err)
+			log.Errorf(ctx, "%s :%s\n\n", errorMsg, err)
 			jirix.IncrementFailures()
 			continue
 		}
@@ -141,26 +141,26 @@ func (c *statusCmd) run(ctx context.Context, args []string) error {
 			if headRev != state.CurrentBranch.Revision {
 				headLog, err := git.OneLineLog(headRev)
 				if err != nil {
-					jirix.Logger.Errorf("%s :%s\n\n", errorMsg, err)
+					log.Errorf(ctx, "%s :%s\n\n", errorMsg, err)
 					jirix.IncrementFailures()
 					continue
 				}
 				headLog = colorFormatGitLog(ctx, headLog)
-				revisionMessage = fmt.Sprintf("\n%s: %s", jirix.Color.Yellow("JIRI_HEAD"), headLog)
-				revisionMessage = fmt.Sprintf("%s\n%s: %s", revisionMessage, jirix.Color.Yellow("Current Revision"), currentLog)
+				revisionMessage = fmt.Sprintf("\n%s: %s", color.FromContext(ctx).Yellow("JIRI_HEAD"), headLog)
+				revisionMessage = fmt.Sprintf("%s\n%s: %s", revisionMessage, color.FromContext(ctx).Yellow("Current Revision"), currentLog)
 			}
 		}
 		if c.branch != "" || changes != "" || revisionMessage != "" ||
 			len(extraCommits) != 0 {
-			fmt.Fprintf(jirix.Stdout(), "%s: %s", jirix.Color.Yellow(relativePath), revisionMessage)
+			fmt.Fprintf(jirix.Stdout(), "%s: %s", color.FromContext(ctx).Yellow(relativePath), revisionMessage)
 			fmt.Fprintln(jirix.Stdout())
 			branch := state.CurrentBranch.Name
 			if branch == "" {
 				branch = fmt.Sprintf("DETACHED-HEAD(%s)", currentLog)
 			}
-			fmt.Fprintf(jirix.Stdout(), "%s: %s\n", jirix.Color.Yellow("Branch"), branch)
+			fmt.Fprintf(jirix.Stdout(), "%s: %s\n", color.FromContext(ctx).Yellow("Branch"), branch)
 			if len(extraCommits) != 0 {
-				fmt.Fprintf(jirix.Stdout(), "%s: %d commit(s) not merged to remote\n", jirix.Color.Yellow("Commits"), len(extraCommits))
+				fmt.Fprintf(jirix.Stdout(), "%s: %d commit(s) not merged to remote\n", color.FromContext(ctx).Yellow("Commits"), len(extraCommits))
 				for _, commitLog := range extraCommits {
 					fmt.Fprintln(jirix.Stdout(), colorFormatGitLog(ctx, commitLog))
 				}
@@ -176,7 +176,7 @@ func (c *statusCmd) run(ctx context.Context, args []string) error {
 
 	}
 	if deletedProjects != 0 {
-		jirix.Logger.Warningf("Found %d deleted project(s), run with -d flag to list them.\n\n", deletedProjects)
+		log.Warningf(ctx, "Found %d deleted project(s), run with -d flag to list them.\n\n", deletedProjects)
 	}
 	if jirix.Failures() != 0 {
 		return fmt.Errorf("completed with non-fatal errors")

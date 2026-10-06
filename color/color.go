@@ -5,6 +5,7 @@
 package color
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -118,4 +119,24 @@ func NewColor(enableColor EnableColor) Color {
 	} else {
 		return monochrome{}
 	}
+}
+
+type colorContextKey struct{}
+
+// WithColor returns a copy of ctx that carries c, retrievable with
+// FromContext.
+func WithColor(ctx context.Context, c Color) context.Context {
+	return context.WithValue(ctx, colorContextKey{}, c)
+}
+
+// FromContext returns the Color attached to ctx by WithColor.
+//
+// It panics if ctx has no Color, since jiri always attaches one when it
+// starts a command.
+func FromContext(ctx context.Context) Color {
+	c, ok := ctx.Value(colorContextKey{}).(Color)
+	if !ok || c == nil {
+		panic("color.FromContext: context has no color.Color attached; use color.WithColor")
+	}
+	return c
 }

@@ -4,7 +4,13 @@
 
 package jiri
 
-import "context"
+import (
+	"context"
+
+	"go.fuchsia.dev/jiri/cmdline"
+	"go.fuchsia.dev/jiri/color"
+	"go.fuchsia.dev/jiri/log"
+)
 
 type xContextKey struct{}
 
@@ -24,4 +30,52 @@ func FromContext(ctx context.Context) *X {
 		panic("jiri.FromContext: context has no *jiri.X attached; use jiri.WithX")
 	}
 	return x
+}
+
+// NewContext returns a copy of ctx that carries the checkout enclosing the
+// current directory (or the one named by flags.Root), along with the logger
+// and color configured by flags. ctx must already carry a cmdline.Env.
+func NewContext(ctx context.Context, flags TopLevelFlags) (context.Context, error) {
+	return newContext(ctx, flags, true /* requiresRoot */)
+}
+
+// NewContextWithoutRoot is like NewContext, but doesn't search for or require
+// a .jiri_root checkout root.
+//
+// CAUTION: This should ONLY be used in limited contexts (such as self-update)
+// where a .jiri_root checkout root is intentionally not required.
+func NewContextWithoutRoot(ctx context.Context, flags TopLevelFlags) (context.Context, error) {
+	return newContext(ctx, flags, false /* requiresRoot */)
+}
+
+func newContext(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (context.Context, error) {
+	env := cmdline.EnvFromContext(ctx)
+	cf := color.EnableColor(flags.Color)
+	if cf != color.ColorAuto && cf != color.ColorAlways && cf != color.ColorNever {
+		return nil, env.UsageErrorf("invalid value of -color flag")
+	}
+	c := color.NewColor(cf)
+
+	loggerLevel := log.InfoLevel
+	if flags.QuietVerbose {
+		loggerLevel = log.WarningLevel
+	} else if flags.TraceVerbose {
+		loggerLevel = log.TraceLevel
+	} else if flags.DebugVerbose {
+		loggerLevel = log.DebugLevel
+	}
+	if flags.ProgressWindowSize < 1 {
+		flags.ProgressWindowSize = 1
+	} else if flags.ProgressWindowSize > 10 {
+		flags.ProgressWindowSize = 10
+	}
+	logger := log.NewLogger(loggerLevel, c, flags.ShowProgress, flags.ProgressWindowSize, flags.TimeLogThreshold, env.Stdout, env.Stderr)
+
+	ctx = color.WithColor(ctx, c)
+	ctx = log.WithLogger(ctx, logger)
+	x, err := newX(ctx, flags, requiresRoot)
+	if err != nil {
+		return nil, err
+	}
+	return WithX(ctx, x), nil
 }

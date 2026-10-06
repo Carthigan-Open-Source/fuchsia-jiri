@@ -22,7 +22,11 @@ type FakeJiriRoot struct {
 	Projects      map[string]string
 	ProjectHashes map[string][]string
 	remote        string
-	t             *testing.T
+
+	// baseCtx carries everything except the checkout itself, which Context
+	// attaches from X on each call. Test fixtures are short-lived, so keeping
+	// a context here is simpler than threading one through every method.
+	baseCtx context.Context
 }
 
 const (
@@ -39,12 +43,12 @@ const (
 // environment; typically it is run as a defer function.
 func NewFakeJiriRoot(t *testing.T) *FakeJiriRoot {
 	// lockfiles are disabled in tests by defaults
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
 	fake := &FakeJiriRoot{
-		X:             jirix,
+		X:             jiri.FromContext(ctx),
 		Projects:      map[string]string{},
 		ProjectHashes: make(map[string][]string),
-		t:             t,
+		baseCtx:       ctx,
 	}
 
 	// Create fake remote manifest projects.
@@ -96,7 +100,7 @@ func NewFakeJiriRoot(t *testing.T) *FakeJiriRoot {
 // ctx derives from t.Context(), so it's already canceled by the time
 // t.Cleanup functions run.
 func (fake FakeJiriRoot) Context() context.Context {
-	return jiri.WithX(fake.t.Context(), fake.X)
+	return jiri.WithX(fake.baseCtx, fake.X)
 }
 
 // AddProject adds the given project to a remote manifest.

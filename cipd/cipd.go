@@ -251,7 +251,6 @@ func getUserAgent() string {
 }
 
 func fetchFile(ctx context.Context, url string) ([]byte, error) {
-	jirix := jiri.FromContext(ctx)
 	// Retry the fetch a hardcoded number of times. jirix.Attempts is intended
 	// to only apply to Git operations, and Git operation retries may be
 	// disabled even when HTTP file fetches should still be retried.
@@ -276,7 +275,7 @@ func fetchFile(ctx context.Context, url string) ([]byte, error) {
 		contents, err = io.ReadAll(resp.Body)
 		return err
 	}, "bootstrapping cipd binary", retry.AttemptsOpt(maxAttempts)); err != nil {
-		jirix.Logger.Errorf("error: failed to download cipd client: %v\n", err)
+		log.Errorf(ctx, "error: failed to download cipd client: %v\n", err)
 		return nil, err
 	}
 	return contents, nil
@@ -291,7 +290,7 @@ func checkPackageACL(ctx context.Context, cipdPath, jsonDir string, c chan<- pac
 	jirix := jiri.FromContext(ctx)
 	jsonFile, err := os.CreateTemp(jsonDir, "cipd*.json")
 	if err != nil {
-		jirix.Logger.Warningf("Error while creating temporary file for cipd")
+		log.Warningf(ctx, "Error while creating temporary file for cipd")
 		c <- packageACL{path: cipdPath, access: false}
 		return
 	}
@@ -299,7 +298,7 @@ func checkPackageACL(ctx context.Context, cipdPath, jsonDir string, c chan<- pac
 	jsonFile.Close()
 
 	args := []string{"acl-check", "-reader", "-json-output", jsonFileName, cipdPath}
-	jirix.Logger.Debugf("Invoke cipd with %v", args)
+	log.Debugf(ctx, "Invoke cipd with %v", args)
 
 	var stdoutBuf, stderrBuf bytes.Buffer
 	// Return false if cipd cannot be executed or output jsonfile contains false.
@@ -311,7 +310,7 @@ func checkPackageACL(ctx context.Context, cipdPath, jsonDir string, c chan<- pac
 		command.Stderr = &stderrBuf
 		return command
 	}); err != nil {
-		jirix.Logger.Debugf("Error while executing cipd, err: %q, stderr: %q", err, stderrBuf.String())
+		log.Debugf(ctx, "Error while executing cipd, err: %q, stderr: %q", err, stderrBuf.String())
 		c <- packageACL{path: cipdPath, access: false}
 		return
 	}
@@ -396,7 +395,7 @@ func CheckLoggedIn(ctx context.Context) (bool, error) {
 		return command
 	}); err != nil {
 		stdErrMsg := strings.TrimSpace(stderrBuf.String())
-		jirix.Logger.Debugf("Error happened while executing cipd, err: %q, stderr: %q", err, stdErrMsg)
+		log.Debugf(ctx, "Error happened while executing cipd, err: %q, stderr: %q", err, stdErrMsg)
 		if err, ok := err.(*exec.ExitError); ok && err.ExitCode() == exitCodeNoValidToken {
 			return false, nil
 		}
@@ -421,10 +420,10 @@ func Ensure(ctx context.Context, file, projectRoot string, timeout uint) error {
 		"-max-threads", strconv.Itoa(jirix.CipdMaxThreads),
 	}
 
-	if jirix.Logger.LoggerLevel <= log.WarningLevel {
+	if log.FromContext(ctx).LoggerLevel <= log.WarningLevel {
 		// If jiri is running with -quiet, use cipd's "warning" log-level.
 		args = append(args, "-log-level", "warning")
-	} else if jirix.Logger.LoggerLevel >= log.DebugLevel {
+	} else if log.FromContext(ctx).LoggerLevel >= log.DebugLevel {
 		// If jiri is running with -v or louder, use cipd's "debug" log-level.
 		args = append(args, "-log-level", "debug")
 	}
@@ -432,15 +431,15 @@ func Ensure(ctx context.Context, file, projectRoot string, timeout uint) error {
 	env := os.Environ()
 	// Add User-Agent info for cipd
 	env = append(env, "CIPD_HTTP_USER_AGENT_PREFIX="+getUserAgent())
-	if !jirix.Logger.IsProgressEnabled() {
+	if !log.FromContext(ctx).IsProgressEnabled() {
 		// Force CIPD to use the simple UI (without progress bars) when Jiri
 		// progress bars are disabled. See
 		// https://chromium.googlesource.com/infra/luci/luci-go/+/59c5d4cd5499a35251cad9e0bcad659766f0e411/cipd/client/cli/main.go#70
 		env = append(env, "CIPD_SIMPLE_TERMINAL_UI=1")
 	}
 
-	jirix.Logger.Infof("Fetching CIPD packages")
-	jirix.Logger.Debugf("Invoke cipd with %v", args)
+	log.Infof(ctx, "Fetching CIPD packages")
+	log.Debugf(ctx, "Invoke cipd with %v", args)
 
 	// Construct arguments and invoke cipd for ensure file
 	err := runCommandWithRetry(ctx, func() *exec.Cmd {
@@ -468,17 +467,17 @@ func EnsureFileVerify(ctx context.Context, file string) error {
 		"-ensure-file", file,
 	}
 
-	if (jirix.Logger.LoggerLevel <= log.WarningLevel) || (!jirix.Logger.IsProgressEnabled()) {
+	if (log.FromContext(ctx).LoggerLevel <= log.WarningLevel) || (!log.FromContext(ctx).IsProgressEnabled()) {
 		// If jiri is running with -quiet or -show-progess=false, use cipd's "warning" log-level.
 		args = append(args, "-log-level", "warning")
-	} else if jirix.Logger.LoggerLevel >= log.DebugLevel {
+	} else if log.FromContext(ctx).LoggerLevel >= log.DebugLevel {
 		// If jiri is running with -v or louder, use cipd's "debug" log-level.
 		args = append(args, "-log-level", "debug")
 	}
 
-	task := jirix.Logger.AddTaskMsg("Verifying CIPD ensure file")
+	task := log.FromContext(ctx).AddTaskMsg("Verifying CIPD ensure file")
 	defer task.Done()
-	jirix.Logger.Debugf("Invoke cipd with %v", args)
+	log.Debugf(ctx, "Invoke cipd with %v", args)
 
 	// Construct arguments and invoke cipd for ensure file
 	var stdoutBuf, stderrBuf bytes.Buffer
@@ -493,7 +492,7 @@ func EnsureFileVerify(ctx context.Context, file string) error {
 		command.Stderr = &stderrBuf
 		return command
 	}); err != nil {
-		jirix.Logger.Errorf("`cipd ensure-file-verify` failed: stdout: %s\nstderr: %s", stdoutBuf.String(), stderrBuf.String())
+		log.Errorf(ctx, "`cipd ensure-file-verify` failed: stdout: %s\nstderr: %s", stdoutBuf.String(), stderrBuf.String())
 		return cipdManifestInvalidErr
 	}
 
@@ -532,10 +531,10 @@ func CheckInstalled(ctx context.Context, file, projectRoot string) bool {
 		return true
 	}
 	if err == nil {
-		jirix.Logger.Debugf("CIPD packages are not up to date")
+		log.Debugf(ctx, "CIPD packages are not up to date")
 		return false
 	}
-	jirix.Logger.Debugf("CIPD check installed failed: %v, stderr: %s", err, stderrBuf.String())
+	log.Debugf(ctx, "CIPD check installed failed: %v, stderr: %s", err, stderrBuf.String())
 	return false
 }
 
@@ -558,7 +557,7 @@ func ResolveEnsureFile(ctx context.Context, file string) ([]PackageInstance, err
 		return nil, err
 	}
 	args := []string{"ensure-file-resolve", "-ensure-file", file, "-log-level", "warning"}
-	jirix.Logger.Debugf("Invoke cipd with %v", args)
+	log.Debugf(ctx, "Invoke cipd with %v", args)
 
 	var stdoutBuf, stderrBuf bytes.Buffer
 	if err := runCommandWithRetry(ctx, func() *exec.Cmd {
@@ -571,7 +570,7 @@ func ResolveEnsureFile(ctx context.Context, file string) ([]PackageInstance, err
 		command.Stderr = &stderrBuf
 		return command
 	}); err != nil {
-		jirix.Logger.Errorf("cipd returned error: %v", stderrBuf.String())
+		log.Errorf(ctx, "cipd returned error: %v", stderrBuf.String())
 		return nil, err
 	}
 
@@ -910,7 +909,6 @@ func DefaultPlatforms() []Platform {
 }
 
 func runCommandWithRetry(ctx context.Context, cmdFn func() *exec.Cmd) error {
-	jirix := jiri.FromContext(ctx)
 	var err error
 	for i := range 5 {
 		cmd := cmdFn()
@@ -922,7 +920,7 @@ func runCommandWithRetry(ctx context.Context, cmdFn func() *exec.Cmd) error {
 		// bootstrap/write on some environments (e.g. tmpfs, or when antivirus
 		// scanners hold a lock on the newly written binary).
 		if errors.Is(err, syscall.ETXTBSY) {
-			jirix.Logger.Warningf("cipd binary busy, retrying... (%d/5)", i+1)
+			log.Warningf(ctx, "cipd binary busy, retrying... (%d/5)", i+1)
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}

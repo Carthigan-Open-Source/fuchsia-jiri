@@ -12,7 +12,7 @@ import (
 	"math"
 	"time"
 
-	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/log"
 )
 
 type RetryOpt interface {
@@ -58,7 +58,6 @@ func (e *exponentialBackoff) nextBackoff() time.Duration {
 // Function retries the given function for the given number of
 // attempts at the given interval.
 func Function(ctx context.Context, fn func() error, task string, opts ...RetryOpt) error {
-	jirix := jiri.FromContext(ctx)
 	attempts, interval := defaultAttempts, defaultInterval
 	for _, opt := range opts {
 		switch typedOpt := opt.(type) {
@@ -74,7 +73,7 @@ func Function(ctx context.Context, fn func() error, task string, opts ...RetryOp
 	var err error
 	for i := 1; i <= attempts; i++ {
 		if i > 1 {
-			jirix.Logger.Infof("Attempt %d/%d: %s\n\n", i, attempts, task)
+			log.Infof(ctx, "Attempt %d/%d: %s\n\n", i, attempts, task)
 		}
 		if err = fn(); err == nil {
 			return nil
@@ -85,9 +84,9 @@ func Function(ctx context.Context, fn func() error, task string, opts ...RetryOp
 			return fmt.Errorf("%q canceled after %d attempts: %w (last error: %w)", task, i, context.Cause(ctx), err)
 		}
 		if i < attempts {
-			jirix.Logger.Errorf("%s\n\n", err)
+			log.Errorf(ctx, "%s\n\n", err)
 			backoffInterval := backoff.nextBackoff()
-			jirix.Logger.Infof("Wait for %s before next attempt...: %s\n\n", backoffInterval, task)
+			log.Infof(ctx, "Wait for %s before next attempt...: %s\n\n", backoffInterval, task)
 			select {
 			case <-ctx.Done():
 				return fmt.Errorf("%q canceled after %d attempts: %w (last error: %w)", task, i, context.Cause(ctx), err)

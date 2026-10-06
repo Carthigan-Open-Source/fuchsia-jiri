@@ -198,7 +198,7 @@ func TestRunProjectsParallelWithDepth(t *testing.T) {
 // directories always precede nested child directories.
 func TestCollectWorkspaceDestinations_SortedPaths(t *testing.T) {
 	t.Parallel()
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
 
 	pkg1 := Package{
 		Name:      "pkg1",
@@ -231,7 +231,7 @@ func TestCollectWorkspaceDestinations_SortedPaths(t *testing.T) {
 		pkg4.Key(): pkg4,
 	}
 
-	dests, err := collectWorkspaceDestinations(jiri.WithX(t.Context(), jirix), pkgs)
+	dests, err := collectWorkspaceDestinations(ctx, pkgs)
 	if err != nil {
 		t.Fatalf("collectWorkspaceDestinations failed: %v", err)
 	}

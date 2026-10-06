@@ -72,7 +72,7 @@ func TestUpdateInWorktree(t *testing.T) {
 		rebaseTracked: true,
 	}
 
-	if err := cmd.run(jiri.WithX(t.Context(), &wtX), []string{}); err != nil {
+	if err := cmd.run(jiri.WithX(fake.Context(), &wtX), []string{}); err != nil {
 		t.Fatalf("update command in worktree failed: %v", err)
 	}
 }

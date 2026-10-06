@@ -17,6 +17,7 @@ import (
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/log"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -68,10 +69,10 @@ func WorktreeAdd(ctx context.Context, wtRoot string) error {
 	}
 
 	if !jirix.PackageCacheEnabled {
-		jirix.Logger.Warningf("package-cache is not enabled. Enabling it makes 'jiri worktree add' faster by sharing packages with the main tree.\n" +
-			"To enable it, run:\n" +
-			"  jiri init -package-cache=true\n" +
-			"After enabling, run the following to migrate:\n" +
+		log.Warningf(ctx, "package-cache is not enabled. Enabling it makes 'jiri worktree add' faster by sharing packages with the main tree.\n"+
+			"To enable it, run:\n"+
+			"  jiri init -package-cache=true\n"+
+			"After enabling, run the following to migrate:\n"+
 			"  jiri fetch-packages -local-manifest")
 	}
 
@@ -80,9 +81,9 @@ func WorktreeAdd(ctx context.Context, wtRoot string) error {
 		return err
 	}
 
-	jirix.Logger.Debugf("Projects that need worktrees: %d", len(projectsThatNeedWorktrees))
+	log.Debugf(ctx, "Projects that need worktrees: %d", len(projectsThatNeedWorktrees))
 	for _, p := range projectsThatNeedWorktrees {
-		jirix.Logger.Debugf("Needing worktree: %s", p.Name)
+		log.Debugf(ctx, "Needing worktree: %s", p.Name)
 	}
 
 	if rootProj == nil && len(projectsThatNeedWorktrees) == 0 {
@@ -429,7 +430,7 @@ func WorktreeSync(ctx context.Context, wtRoot string) error {
 		if parentID, err := jiri.GetParentUpdateID(jirix.WorktreeParentRoot); err == nil {
 			cfg.WorktreeCurrentUpdateID = parentID
 			if err := cfg.Write(cfgPath); err != nil {
-				jirix.Logger.Warningf("Failed to write config: %v", err)
+				log.Warningf(ctx, "Failed to write config: %v", err)
 			} else {
 				jirix.WorktreeCurrentUpdateID = parentID
 			}
@@ -494,7 +495,7 @@ func WorktreePrune(ctx context.Context) error {
 	for _, p := range paths {
 		if _, err := os.Stat(p); os.IsNotExist(err) {
 			if err := deregisterWorktree(ctx, p); err != nil {
-				jirix.Logger.Warningf("Failed to deregister missing worktree %s: %v", p, err)
+				log.Warningf(ctx, "Failed to deregister missing worktree %s: %v", p, err)
 			}
 		}
 	}
@@ -518,7 +519,7 @@ func WorktreePrune(ctx context.Context) error {
 		}
 	}
 	if err := PackageGC(ctx); err != nil {
-		jirix.Logger.Warningf("Package garbage collection failed: %v", err)
+		log.Warningf(ctx, "Package garbage collection failed: %v", err)
 	}
 	return multiErr
 }
@@ -649,10 +650,9 @@ func WorktreeRemove(ctx context.Context, wtRoot string, force bool) error {
 // removed in a recent manifest update), git worktree deregistration is skipped with a warning
 // since the parent repository no longer exists to perform cleanup.
 func removeProjectWorktree(ctx context.Context, wtProj Project, parentProjects Projects, force bool) error {
-	jirix := jiri.FromContext(ctx)
 	parentProj, ok := parentProjects[wtProj.Key()]
 	if !ok {
-		jirix.Logger.Warningf("Parent project for %s not found in parent workspace. Skipping git worktree cleanup.", wtProj.Name)
+		log.Warningf(ctx, "Parent project for %s not found in parent workspace. Skipping git worktree cleanup.", wtProj.Name)
 		return nil
 	}
 
@@ -660,9 +660,9 @@ func removeProjectWorktree(ctx context.Context, wtProj Project, parentProjects P
 
 	if err := parentProjGit.WorktreeRemove(wtProj.Path, gitutil.ForceOpt(force)); err != nil {
 		if force {
-			jirix.Logger.Warningf("git worktree remove failed for %s (%v); proceeding with directory cleanup", wtProj.Name, err)
+			log.Warningf(ctx, "git worktree remove failed for %s (%v); proceeding with directory cleanup", wtProj.Name, err)
 			if err := os.RemoveAll(wtProj.Path); err != nil && !os.IsNotExist(err) {
-				jirix.Logger.Warningf("failed to delete worktree directory %s: %v", wtProj.Name, err)
+				log.Warningf(ctx, "failed to delete worktree directory %s: %v", wtProj.Name, err)
 			}
 			return nil
 		}
@@ -795,7 +795,7 @@ func cleanObsoletePrebuiltsForWorkspace(ctx context.Context, wsRoot string) {
 	}
 	_ = FilterOptionalProjectsPackages(jiri.WithX(ctx, wsJirix), wsJirix.FetchingAttrs, manifestProjects, pkgs)
 	if err := garbageCollectObsoletePrebuilt(jiri.WithX(ctx, wsJirix), pkgs); err != nil {
-		wsJirix.Logger.Warningf("Failed to clean obsolete prebuilts in %s: %v", wsRoot, err)
+		log.Warningf(ctx, "Failed to clean obsolete prebuilts in %s: %v", wsRoot, err)
 	}
 }
 
@@ -896,14 +896,13 @@ func writeRegistry(regPath string, wts []string) error {
 }
 
 func cleanupJiriMetadata(ctx context.Context, wtRoot string, pkgPaths []string) {
-	jirix := jiri.FromContext(ctx)
 	// Remove package symlinks (old style worktrees) or hard-linked directories (new style).
 	for _, pkgPath := range pkgPaths {
 		if fi, err := os.Lstat(pkgPath); err == nil {
 			if fi.Mode()&os.ModeSymlink != 0 {
 				// Old style worktree used symlinks for packages.
 				if err := os.Remove(pkgPath); err != nil {
-					jirix.Logger.Warningf("Failed to remove package symlink %s: %v", pkgPath, err)
+					log.Warningf(ctx, "Failed to remove package symlink %s: %v", pkgPath, err)
 				}
 			} else if fi.IsDir() {
 				// New style worktree uses hard-linked directories.
@@ -911,7 +910,7 @@ func cleanupJiriMetadata(ctx context.Context, wtRoot string, pkgPaths []string) 
 				hashFile := filepath.Join(pkgPath, ".jiri_cache_hash")
 				if _, err := os.Stat(hashFile); err == nil {
 					if err := os.RemoveAll(pkgPath); err != nil {
-						jirix.Logger.Warningf("Failed to remove package directory %s: %v", pkgPath, err)
+						log.Warningf(ctx, "Failed to remove package directory %s: %v", pkgPath, err)
 					}
 				}
 			}
@@ -921,13 +920,13 @@ func cleanupJiriMetadata(ctx context.Context, wtRoot string, pkgPaths []string) 
 	// Remove .jiri_manifest
 	manifestPath := filepath.Join(wtRoot, jiri.JiriManifestFile)
 	if err := os.Remove(manifestPath); err != nil && !os.IsNotExist(err) {
-		jirix.Logger.Warningf("Failed to remove %s: %v", manifestPath, err)
+		log.Warningf(ctx, "Failed to remove %s: %v", manifestPath, err)
 	}
 
 	// Remove .jiri_root
 	jiriRootPath := filepath.Join(wtRoot, jiri.RootMetaDir)
 	if err := os.RemoveAll(jiriRootPath); err != nil {
-		jirix.Logger.Warningf("Failed to remove %s: %v", jiriRootPath, err)
+		log.Warningf(ctx, "Failed to remove %s: %v", jiriRootPath, err)
 	}
 }
 
@@ -1081,7 +1080,7 @@ func relocateMovedWorktreeProjects(ctx context.Context, parentJirix *jiri.X, par
 			return fmt.Errorf("renaming worktree project %s directory from %s to %s: %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
 		}
 
-		jirix.Logger.Debugf("Moved worktree project %s from %s to %s and repaired gitlink", prevProj.Name, prevProj.Path, newWtProjPath)
+		log.Debugf(ctx, "Moved worktree project %s from %s to %s and repaired gitlink", prevProj.Name, prevProj.Path, newWtProjPath)
 	}
 	return nil
 }

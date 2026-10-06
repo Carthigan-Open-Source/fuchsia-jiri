@@ -28,6 +28,7 @@ import (
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cipd"
+	"go.fuchsia.dev/jiri/color"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/retry"
@@ -755,7 +756,6 @@ func (p *Project) setDefaultConfigs(ctx context.Context) error {
 }
 
 func (p *Project) setupDefaultPushTarget(ctx context.Context) error {
-	jirix := jiri.FromContext(ctx)
 	if p.GerritHost == "" {
 		// Skip projects w/o gerrit host
 		return nil
@@ -771,18 +771,17 @@ func (p *Project) setupDefaultPushTarget(ctx context.Context) error {
 			return fmt.Errorf("not able to set push.default for project %s(%s) due to error: %v", p.Name, p.Path, err)
 		}
 	}
-	jirix.Logger.Debugf("set remote.origin.push to \"HEAD:refs/for/main\" for project %s(%s)", p.Name, p.Path)
+	log.Debugf(ctx, "set remote.origin.push to \"HEAD:refs/for/main\" for project %s(%s)", p.Name, p.Path)
 	return nil
 }
 
 func (p *Project) setupPushURL(ctx context.Context) error {
-	jirix := jiri.FromContext(ctx)
 	scm := gitutil.New(ctx, gitutil.RootDirOpt(p.Path))
 	targetURL := rewriteHTTPSToSSO(p.Remote)
 	if err := scm.ConfigSetIfNeeded("remote.origin.pushurl", targetURL); err != nil {
 		return fmt.Errorf("not able to set remote.origin.pushurl for project %s(%s) due to error: %v", p.Name, p.Path, err)
 	}
-	jirix.Logger.Debugf("set remote.origin.pushurl to %s for project %s(%s)", targetURL, p.Name, p.Path)
+	log.Debugf(ctx, "set remote.origin.pushurl to %s for project %s(%s)", targetURL, p.Name, p.Path)
 	return nil
 }
 
@@ -968,7 +967,7 @@ func LoadSnapshotFile(ctx context.Context, snapshot string) (Projects, Hooks, Pa
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("%q is neither a URL nor a valid file path", snapshot)
 		}
-		jirix.Logger.Infof("Getting snapshot from URL %q", u)
+		log.Infof(ctx, "Getting snapshot from URL %q", u)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 		if err != nil {
 			return nil, nil, nil, err
@@ -1215,16 +1214,15 @@ func MatchLocalWithRemote(localProjects, remoteProjects Projects) {
 }
 
 func loadManifestFiles(ctx context.Context, manifestFiles []string, localManifestProjects []string) (Projects, Packages, error) {
-	jirix := jiri.FromContext(ctx)
 	localProjects, err := LocalProjects(ctx, FastScan)
 	if err != nil {
 		return nil, nil, err
 	}
-	jirix.Logger.Debugf("Print local projects: ")
+	log.Debugf(ctx, "Print local projects: ")
 	for _, v := range localProjects {
-		jirix.Logger.Debugf("entry: %+v", v)
+		log.Debugf(ctx, "entry: %+v", v)
 	}
-	jirix.Logger.Debugf("Print local projects ends")
+	log.Debugf(ctx, "Print local projects ends")
 	allProjects := make(Projects)
 	allPkgs := make(Packages)
 
@@ -1270,12 +1268,11 @@ func loadManifestFiles(ctx context.Context, manifestFiles []string, localManifes
 }
 
 func writeLockFile(ctx context.Context, lockfilePath string, projectLocks ProjectLocks, pkgLocks PackageLocks, version string) error {
-	jirix := jiri.FromContext(ctx)
 	data, err := MarshalLockEntries(projectLocks, pkgLocks, version)
 	if err != nil {
 		return err
 	}
-	jirix.Logger.Debugf("Generated jiri lockfile content: \n%v", string(data))
+	log.Debugf(ctx, "Generated jiri lockfile content: \n%v", string(data))
 
 	tempFile, err := os.CreateTemp(path.Dir(lockfilePath), "jirilock.*")
 	if err != nil {
@@ -1413,11 +1410,9 @@ func getChangedLocksPkgs(ePkgLocks PackageLocks, pkgs Packages) (PackageLocks, P
 // GenerateJiriLockFile generates jiri lockfile to lockFilePath using
 // manifests in manifestFiles slice.
 func GenerateJiriLockFile(ctx context.Context, manifestFiles []string, resolveConfig ResolveConfig) error {
-	jirix := jiri.FromContext(ctx)
-	jirix.Logger.Debugf("Generate jiri lockfile for manifests %v to %q", manifestFiles, resolveConfig.LockFilePath())
+	log.Debugf(ctx, "Generate jiri lockfile for manifests %v to %q", manifestFiles, resolveConfig.LockFilePath())
 
 	resolveLocks := func(ctx context.Context, manifestFiles []string, resolveFully bool, ePkgLocks PackageLocks, version string) (projectLocks ProjectLocks, pkgLocks PackageLocks, err error) {
-		jirix := jiri.FromContext(ctx)
 		projects, pkgs, err := loadManifestFiles(ctx, manifestFiles, resolveConfig.LocalManifestProjects())
 		if err != nil {
 			return nil, nil, err
@@ -1441,7 +1436,7 @@ func GenerateJiriLockFile(ctx context.Context, manifestFiles []string, resolveCo
 				pkgsToProcess = pkgs
 			} else {
 				if locksToProcess, pkgsToProcess, err = getChangedLocksPkgs(ePkgLocks, pkgs); err != nil {
-					jirix.Logger.Warningf("%v, fallback to full resolve", err)
+					log.Warningf(ctx, "%v, fallback to full resolve", err)
 					pkgsToProcess = pkgs
 					resolveFully = true
 				}
@@ -1508,7 +1503,7 @@ func GenerateJiriLockFile(ctx context.Context, manifestFiles []string, resolveCo
 					lockKey := MakePackageLockKey(expandedName, pkg.Version)
 					lockEntry, ok := pkgLocks[lockKey]
 					if !ok {
-						jirix.Logger.Debugf("lock key not found in pkgLocks: %v, package: %+v", lockKey, pkg)
+						log.Debugf(ctx, "lock key not found in pkgLocks: %v, package: %+v", lockKey, pkg)
 						continue
 					}
 					if version != "0.0" {
@@ -1565,7 +1560,7 @@ type UpdateUniverseParams struct {
 // removed.
 func UpdateUniverse(ctx context.Context, params UpdateUniverseParams) (e error) {
 	jirix := jiri.FromContext(ctx)
-	jirix.Logger.Infof("Updating all projects")
+	log.Infof(ctx, "Updating all projects")
 	updateFn := func(scanMode ScanMode) error {
 		jirix.TimerPush(fmt.Sprintf("update universe: %s", scanMode))
 		defer jirix.TimerPop()
@@ -1616,7 +1611,7 @@ func WriteUpdateHistoryLog(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Dir(logFile), 0755); err != nil {
 		return fmtError(err)
 	}
-	if err := jirix.Logger.WriteLogToFile(logFile); err != nil {
+	if err := log.FromContext(ctx).WriteLogToFile(logFile); err != nil {
 		return err
 	}
 
@@ -1719,12 +1714,12 @@ func CleanupProjects(ctx context.Context, localProjects Projects, cleanupBranche
 			defer wg.Done()
 
 			if local.LocalConfig.Ignore || local.LocalConfig.NoUpdate {
-				jirix.Logger.Warningf("Project %s(%s) won't be updated due to its local-config\n\n", local.Name, local.Path)
+				log.Warningf(ctx, "Project %s(%s) won't be updated due to its local-config\n\n", local.Name, local.Path)
 				return
 			}
 			remote, ok := remoteProjects[local.Key()]
 			if !ok {
-				jirix.Logger.Errorf("Not cleaning project %q(%v). It was not found in manifest\n\n", local.Name, local.Path)
+				log.Errorf(ctx, "Not cleaning project %q(%v). It was not found in manifest\n\n", local.Name, local.Path)
 				jirix.IncrementFailures()
 				return
 			}
@@ -1778,7 +1773,6 @@ func resetLocalProject(ctx context.Context, local, remote Project, cleanupBranch
 
 // IsLocalProject returns true if there is a project at the given path.
 func IsLocalProject(ctx context.Context, path string) (bool, error) {
-	jirix := jiri.FromContext(ctx)
 	if evaluated, err := filepath.EvalSymlinks(path); err == nil {
 		path = evaluated
 	}
@@ -1805,7 +1799,7 @@ func IsLocalProject(ctx context.Context, path string) (bool, error) {
 		if os.IsNotExist(err) {
 			return false, nil
 		} else if os.IsPermission(err) {
-			jirix.Logger.Warningf("Directory %q doesn't have read permission, skipping it\n\n", path)
+			log.Warningf(ctx, "Directory %q doesn't have read permission, skipping it\n\n", path)
 			return false, nil
 		}
 		return false, fmtError(err)
@@ -1843,13 +1837,13 @@ func findLocalProjects(ctx context.Context, path string, projects Projects) erro
 	jirix.TimerPush("find local projects")
 	defer jirix.TimerPop()
 
-	log := make(chan string, jirix.Jobs)
+	logCh := make(chan string, jirix.Jobs)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		for str := range log {
-			jirix.Logger.Warningf("%s", str)
+		for str := range logCh {
+			log.Warningf(ctx, "%s", str)
 		}
 	}()
 	errs := make(chan error, jirix.Jobs)
@@ -1882,7 +1876,7 @@ func findLocalProjects(ctx context.Context, path string, projects Projects) erro
 					fmt.Sprintf("Project %q has path %s, but was found in %s.", project.Name, project.Path, path),
 					"jiri will treat it as a stale project. To remove this warning please delete this or move it out of your root folder\n\n",
 				}
-				log <- strings.Join(logs, "\n")
+				logCh <- strings.Join(logs, "\n")
 				return
 			}
 			projectsMutex.Lock()
@@ -1911,7 +1905,7 @@ func findLocalProjects(ctx context.Context, path string, projects Projects) erro
 					if path == jirix.Root {
 						for _, p := range jirix.ExcludeDirs {
 							if fileInfo.Name() == p {
-								jirix.Logger.Debugf("Skipped directory %s in %s for local project search", fileInfo.Name(), path)
+								log.Debugf(ctx, "Skipped directory %s in %s for local project search", fileInfo.Name(), path)
 								shouldProcess = false
 								break
 							}
@@ -1938,14 +1932,13 @@ func findLocalProjects(ctx context.Context, path string, projects Projects) erro
 	}
 	pwg.Wait()
 	close(errs)
-	close(log)
+	close(logCh)
 	close(workq)
 	wg.Wait()
 	return multiErr
 }
 
 func fetchAll(ctx context.Context, project Project) error {
-	jirix := jiri.FromContext(ctx)
 	if project.Remote == "" {
 		return fmt.Errorf("project %q does not have a remote", project.Name)
 	}
@@ -1962,7 +1955,7 @@ func fetchAll(ctx context.Context, project Project) error {
 	}
 	defer func() {
 		if err := scm.SetRemoteUrl("origin", remote); err != nil {
-			jirix.Logger.Errorf("failed to set remote back to %v for project %+v", remote, project)
+			log.Errorf(ctx, "failed to set remote back to %v for project %+v", remote, project)
 		}
 	}()
 	if err := scm.SetRemoteUrl("origin", r); err != nil {
@@ -1991,7 +1984,6 @@ func GetHeadRevision(project Project) (string, error) {
 }
 
 func checkoutHeadRevision(ctx context.Context, project Project, forceCheckout bool) error {
-	jirix := jiri.FromContext(ctx)
 	revision, err := GetHeadRevision(project)
 	if err != nil {
 		return err
@@ -2006,7 +1998,7 @@ func checkoutHeadRevision(ctx context.Context, project Project, forceCheckout bo
 	if initCheckoutErr == nil {
 		return nil
 	}
-	jirix.Logger.Debugf("Initial checkout of %s to head revision %s failed, falling back to fetch: %v", project.Name, revision, initCheckoutErr)
+	log.Debugf(ctx, "Initial checkout of %s to head revision %s failed, falling back to fetch: %v", project.Name, revision, initCheckoutErr)
 
 	// Primary fallback: If the checkout failed and it's a pinned revision,
 	// assume that we don't have the revision fetched locally and try to fetch
@@ -2015,7 +2007,7 @@ func checkoutHeadRevision(ctx context.Context, project Project, forceCheckout bo
 		return fmt.Errorf("failed to checkout revision %s for project %s: %w", revision, project.Name, initCheckoutErr)
 	}
 	if fetchRefspecErr := git.FetchRefspec("origin", project.Revision); fetchRefspecErr != nil {
-		jirix.Logger.Debugf("Fetch specific revision failed for project %s, trying to fetch tags as fallback: %v", project.Name, fetchRefspecErr)
+		log.Debugf(ctx, "Fetch specific revision failed for project %s, trying to fetch tags as fallback: %v", project.Name, fetchRefspecErr)
 
 		// Secondary fallback: Fetch all tags. Gitiles sometimes doesn't return
 		// revisions that are only reachable from tags rather than branches, so
@@ -2057,7 +2049,7 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 		relativePath = project.Path
 	}
 	if project.LocalConfig.Ignore || project.LocalConfig.NoUpdate {
-		jirix.Logger.Warningf("Project %s(%s) won't be updated due to its local-config\n\n", project.Name, relativePath)
+		log.Warningf(ctx, "Project %s(%s) won't be updated due to its local-config\n\n", project.Name, relativePath)
 		return nil
 	}
 
@@ -2067,14 +2059,14 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 		return fmt.Errorf("Cannot get uncommitted changes for project %q: %s", project.Name, err)
 	} else if len(diff) != 0 {
 		msg := fmt.Sprintf("Project %s(%s) contains uncommitted changes", project.Name, relativePath)
-		if jirix.Logger.LoggerLevel >= log.DebugLevel {
+		if log.FromContext(ctx).LoggerLevel >= log.DebugLevel {
 			msg += ":"
 			for _, item := range diff {
 				msg += "\n" + item
 			}
 		}
 		msg += "\nCommit or discard the changes and try again.\n\n"
-		jirix.Logger.Errorf("%s", msg)
+		log.Errorf(ctx, "%s", msg)
 		jirix.IncrementFailures()
 		return nil
 	}
@@ -2085,10 +2077,10 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 			if err2 != nil {
 				return err2
 			}
-			gitCommand := jirix.Color.Yellow("git -C %q checkout --detach %s", relativePath, revision)
+			gitCommand := color.FromContext(ctx).Yellow("git -C %q checkout --detach %s", relativePath, revision)
 			msg := fmt.Sprintf("For project %q, not able to checkout latest, error: %s", project.Name, err)
 			msg += fmt.Sprintf("\nPlease checkout manually use: '%s'\n\n", gitCommand)
-			jirix.Logger.Errorf("%s", msg)
+			log.Errorf(ctx, "%s", msg)
 			jirix.IncrementFailures()
 		}
 		if snapshot || !rebaseAll {
@@ -2118,12 +2110,12 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 			return nil
 		}
 		if project.LocalConfig.NoRebase {
-			jirix.Logger.Warningf("For project %s(%s), not merging your local branches due to its local-config\n\n", project.Name, relativePath)
+			log.Warningf(ctx, "For project %s(%s), not merging your local branches due to its local-config\n\n", project.Name, relativePath)
 			return nil
 		}
 		if err := scm.Merge(tracking.Name, gitutil.FfOnlyOpt(true)); err != nil {
 			msg := fmt.Sprintf("For project %s(%s), not able to fast forward your local branch %q to %q\n\n", project.Name, relativePath, state.CurrentBranch.Name, tracking.Name)
-			jirix.Logger.Errorf("%s", msg)
+			log.Errorf(ctx, "%s", msg)
 			jirix.IncrementFailures()
 		}
 		return nil
@@ -2162,7 +2154,7 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 				if circularDependencyMap[t.Name] {
 					rebase = false
 					msg := fmt.Sprintf("For project %s(%s), branch %q has circular dependency, not rebasing it.\n\n", project.Name, relativePath, branch.Name)
-					jirix.Logger.Errorf("%s", msg)
+					log.Errorf(ctx, "%s", msg)
 					jirix.IncrementFailures()
 					break
 				}
@@ -2179,13 +2171,13 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 				continue
 			}
 			if project.LocalConfig.NoRebase {
-				jirix.Logger.Warningf("For project %s(%s), not rebasing your local branches due to its local-config\n\n", project.Name, relativePath)
+				log.Warningf(ctx, "For project %s(%s), not rebasing your local branches due to its local-config\n\n", project.Name, relativePath)
 				break
 			}
 			if err := scm.Checkout(branch.Name); err != nil {
 				msg := fmt.Sprintf("For project %s(%s), not able to rebase your local branch %q onto %q", project.Name, relativePath, branch.Name, tracking.Name)
 				msg += "\nPlease do it manually\n\n"
-				jirix.Logger.Errorf("%s", msg)
+				log.Errorf(ctx, "%s", msg)
 				jirix.IncrementFailures()
 				continue
 			}
@@ -2194,11 +2186,11 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 				return err
 			}
 			if rebaseSuccess {
-				jirix.Logger.Debugf("For project %q, rebased your local branch %q on %q", project.Name, branch.Name, tracking.Name)
+				log.Debugf(ctx, "For project %q, rebased your local branch %q on %q", project.Name, branch.Name, tracking.Name)
 			} else {
 				msg := fmt.Sprintf("For project %s(%s), not able to rebase your local branch %q onto %q", project.Name, relativePath, branch.Name, tracking.Name)
 				msg += "\nPlease do it manually\n\n"
-				jirix.Logger.Errorf("%s", msg)
+				log.Errorf(ctx, "%s", msg)
 				jirix.IncrementFailures()
 			}
 			continue
@@ -2209,14 +2201,14 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 		}
 		if rebaseUntracked {
 			if project.LocalConfig.NoRebase {
-				jirix.Logger.Warningf("For project %s(%s), not rebasing your local branches due to its local-config\n\n", project.Name, relativePath)
+				log.Warningf(ctx, "For project %s(%s), not rebasing your local branches due to its local-config\n\n", project.Name, relativePath)
 				break
 			}
 
 			if err := scm.Checkout(branch.Name); err != nil {
 				msg := fmt.Sprintf("For project %s(%s), not able to rebase your untracked branch %q onto JIRI_HEAD.", project.Name, relativePath, branch.Name)
 				msg += "\nPlease do it manually\n\n"
-				jirix.Logger.Errorf("%s", msg)
+				log.Errorf(ctx, "%s", msg)
 				jirix.IncrementFailures()
 				continue
 			}
@@ -2225,21 +2217,21 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 				return err
 			}
 			if rebaseSuccess {
-				jirix.Logger.Debugf("For project %q, rebased your untracked branch %q on %q", project.Name, branch.Name, headRevision)
+				log.Debugf(ctx, "For project %q, rebased your untracked branch %q on %q", project.Name, branch.Name, headRevision)
 			} else {
 				msg := fmt.Sprintf("For project %s(%s), not able to rebase your untracked branch %q onto JIRI_HEAD.", project.Name, relativePath, branch.Name)
 				msg += "\nPlease do it manually\n\n"
-				jirix.Logger.Errorf("%s", msg)
+				log.Errorf(ctx, "%s", msg)
 				jirix.IncrementFailures()
 			}
 		} else if !rebaseUntrackedMessage {
 			// Post this message only once
 			rebaseUntrackedMessage = true
-			gitCommand := jirix.Color.Yellow("git -C %q checkout %s && git -C %q rebase %s", relativePath, branch.Name, relativePath, headRevision)
+			gitCommand := color.FromContext(ctx).Yellow("git -C %q checkout %s && git -C %q rebase %s", relativePath, branch.Name, relativePath, headRevision)
 			msg := fmt.Sprintf("For Project %q, branch %q does not track any remote branch.", project.Name, branch.Name)
 			msg += "\nTo rebase it update with -rebase-untracked flag, or to rebase it manually run"
 			msg += fmt.Sprintf("\n%s\n\n", gitCommand)
-			jirix.Logger.Warningf("%s", msg)
+			log.Warningf(ctx, "%s", msg)
 		}
 	}
 	return nil
@@ -2325,19 +2317,19 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 			objectsDir = filepath.Join(dir, "objects")
 		}
 		if _, err := os.Stat(objectsDir); err != nil {
-			jirix.Logger.Warningf("could not access objects directory under git cache directory %q due to error: %v", dir, err)
+			log.Warningf(ctx, "could not access objects directory under git cache directory %q due to error: %v", dir, err)
 			return errCacheCorruption
 		}
 		if err := scm.Config("--remove-section", "remote.origin"); err != nil {
-			jirix.Logger.Warningf("purge git config failed under git cache directory %q due to error: %v", dir, err)
+			log.Warningf(ctx, "purge git config failed under git cache directory %q due to error: %v", dir, err)
 			return errCacheCorruption
 		}
 		if err := scm.Config("remote.origin.url", remote); err != nil {
-			jirix.Logger.Warningf("set remote.origin.url failed under git cache directory %q due to error: %v", dir, err)
+			log.Warningf(ctx, "set remote.origin.url failed under git cache directory %q due to error: %v", dir, err)
 			return errCacheCorruption
 		}
 		if err := scm.Config("--replace-all", "remote.origin.fetch", refspec); err != nil {
-			jirix.Logger.Warningf("set remote.origin.fetch failed under git cache directory %q due to error: %v", dir, err)
+			log.Warningf(ctx, "set remote.origin.fetch failed under git cache directory %q due to error: %v", dir, err)
 			return errCacheCorruption
 		}
 		// Configure the cache to automatically prune remote-tracking branches
@@ -2345,11 +2337,11 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 		// accumulating in the shared local cache and causing gradual disk and
 		// reference-parsing bloat.
 		if err := scm.Config("fetch.prune", "true"); err != nil {
-			jirix.Logger.Warningf("set fetch.prune failed under git cache directory %q due to error: %v", dir, err)
+			log.Warningf(ctx, "set fetch.prune failed under git cache directory %q due to error: %v", dir, err)
 			return errCacheCorruption
 		}
 		if err := scm.Config("fetch.pruneTags", "true"); err != nil {
-			jirix.Logger.Warningf("set fetch.pruneTags failed under git cache directory %q due to error: %v", dir, err)
+			log.Warningf(ctx, "set fetch.pruneTags failed under git cache directory %q due to error: %v", dir, err)
 			return errCacheCorruption
 		}
 		if filter := jirix.PartialCloneFilter(remote); filter != "" {
@@ -2358,14 +2350,14 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 			}
 		}
 		msg := fmt.Sprintf("Updating cache: %q", dir)
-		task := jirix.Logger.AddTaskMsg("%s", msg)
+		task := log.FromContext(ctx).AddTaskMsg("%s", msg)
 		defer task.Done()
-		t := jirix.Logger.TrackTime("%s", msg)
+		t := log.FromContext(ctx).TrackTime("%s", msg)
 		defer t.Done()
 		// Cache already present, update it
 		// TODO : update this after implementing FetchAll using g
 		if scm.IsRevAvailable(ctx, remote, revision) {
-			jirix.Logger.Debugf("%s(%s) cache up-to-date; skipping\n", remote, dir)
+			log.Debugf(ctx, "%s(%s) cache up-to-date; skipping\n", remote, dir)
 			return nil
 		}
 		// We need to explicitly specify the ref for fetch to update in case
@@ -2393,7 +2385,7 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 			// revision is "HEAD", as HEAD is a branch reference and is
 			// guaranteed to be up-to-date after branch fetch.
 			if depth == 0 && revision != "HEAD" && !scm.IsRevAvailable(ctx, remote, revision) {
-				jirix.Logger.Debugf("Revision %s not available after branch fetch for project %s, trying tag fetch fallback", revision, remote)
+				log.Debugf(ctx, "Revision %s not available after branch fetch for project %s, trying tag fetch fallback", revision, remote)
 				if err := scm.FetchRefspec("origin", refspec, append(fetchOpts, gitutil.TagsOpt(true))...); err != nil {
 					return err
 				}
@@ -2416,9 +2408,9 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 		// TODO : If we in future need to support two projects with same remote url,
 		// one with shallow checkout and one with full, we should create two caches
 		msg := fmt.Sprintf("Creating cache: %q", dir)
-		task := jirix.Logger.AddTaskMsg("%s", msg)
+		task := log.FromContext(ctx).AddTaskMsg("%s", msg)
 		defer task.Done()
-		t := jirix.Logger.TrackTime("%s", msg)
+		t := log.FromContext(ctx).TrackTime("%s", msg)
 		defer t.Done()
 
 		opts := []gitutil.CloneOpt{gitutil.DepthOpt(depth)}
@@ -2451,7 +2443,7 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 	if isPathDir(dir) {
 		if err := updateCache(); err != nil {
 			if err == errCacheCorruption {
-				jirix.Logger.Warningf("Updating git cache %q failed due to cache corruption, cache will be cleared", dir)
+				log.Warningf(ctx, "Updating git cache %q failed due to cache corruption, cache will be cleared", dir)
 				if err := os.RemoveAll(dir); err != nil {
 					return fmt.Errorf("failed to clear cache dir %q due to error: %v", dir, err)
 				}
@@ -2520,7 +2512,7 @@ func fetchLocalProjects(ctx context.Context, localProjects, remoteProjects Proje
 	for key, project := range localProjects {
 		if r, ok := remoteProjects[key]; ok {
 			if project.LocalConfig.Ignore || project.LocalConfig.NoUpdate {
-				jirix.Logger.Warningf("Not updating remotes for project %s(%s) due to its local-config\n\n", project.Name, project.Path)
+				log.Warningf(ctx, "Not updating remotes for project %s(%s) due to its local-config\n\n", project.Name, project.Path)
 				continue
 			}
 			// Don't fetch when remote url has changed as that may cause fetch to fail
@@ -2537,12 +2529,12 @@ func fetchLocalProjects(ctx context.Context, localProjects, remoteProjects Proje
 				if sha1Re.MatchString(r.Revision) {
 					scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
 					if scm.IsRevAvailable(ctx, r.Remote, r.Revision) {
-						jirix.Logger.Debugf("Revision %s already available for project %s, skipping fetch", r.Revision, project.Name)
+						log.Debugf(ctx, "Revision %s already available for project %s, skipping fetch", r.Revision, project.Name)
 						return
 					}
 				}
 
-				task := jirix.Logger.AddTaskMsg("Fetching remotes for project %q", project.Name)
+				task := log.FromContext(ctx).AddTaskMsg("Fetching remotes for project %q", project.Name)
 				defer task.Done()
 				if err := fetchAll(ctx, project); err != nil {
 					errs <- fmt.Errorf("fetch failed for %v: %v", project.Name, err)
@@ -2580,7 +2572,6 @@ func FilterPackagesByName(ctx context.Context, pkgs Packages, pkgsToSkip []strin
 // attributes in attrs does not match the Attributes field. Currently "match" means the intersection of
 // both attributes is not empty.
 func FilterOptionalProjectsPackages(ctx context.Context, attrs string, projects Projects, pkgs Packages) error {
-	jirix := jiri.FromContext(ctx)
 	allowedAttrs := newAttributes(attrs)
 
 	for k, v := range projects {
@@ -2589,7 +2580,7 @@ func FilterOptionalProjectsPackages(ctx context.Context, attrs string, projects 
 				return fmt.Errorf("project %+v should have valid ComputedAttributes, but it is nil", v)
 			}
 			if !allowedAttrs.Match(v.ComputedAttributes) {
-				jirix.Logger.Debugf("project %q is filtered (%s:%s)", v.Name, v.ComputedAttributes, allowedAttrs)
+				log.Debugf(ctx, "project %q is filtered (%s:%s)", v.Name, v.ComputedAttributes, allowedAttrs)
 				delete(projects, k)
 			}
 		}
@@ -2601,7 +2592,7 @@ func FilterOptionalProjectsPackages(ctx context.Context, attrs string, projects 
 				return fmt.Errorf("package %+v should have valid ComputedAttributes, but it is nil", v)
 			}
 			if !allowedAttrs.Match(v.ComputedAttributes) {
-				jirix.Logger.Debugf("package %q is filtered (%s:%s)", v.Name, v.ComputedAttributes, allowedAttrs)
+				log.Debugf(ctx, "package %q is filtered (%s:%s)", v.Name, v.ComputedAttributes, allowedAttrs)
 				delete(pkgs, k)
 			}
 		}
@@ -2618,10 +2609,10 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 	hookRun := false
 	defer func() {
 		if params.FetchPackages && !packageFetched {
-			jirix.Logger.Infof("Jiri packages are not fetched due to fatal errors when updating projects.")
+			log.Infof(ctx, "Jiri packages are not fetched due to fatal errors when updating projects.")
 		}
 		if params.RunHooks && !hookRun {
-			jirix.Logger.Infof("Jiri hooks are not run due to fatal errors when updating projects or packages")
+			log.Infof(ctx, "Jiri hooks are not run due to fatal errors when updating projects or packages")
 		}
 	}()
 
@@ -2720,7 +2711,7 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 	jirix.TimerPush("jiri project flag files")
 
 	if err := WriteProjectFlags(ctx, remoteProjects); err != nil {
-		jirix.Logger.Errorf("failures in write jiri project flag files: %v", err)
+		log.Errorf(ctx, "failures in write jiri project flag files: %v", err)
 	}
 	jirix.TimerPop()
 
@@ -2737,17 +2728,17 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 				}
 				msg = fmt.Sprintf("%s\n%s (%s):", msg, p.Project.Name, relativePath)
 				if p.HasChanges {
-					if jirix.Logger.LoggerLevel >= log.DebugLevel {
-						msg = fmt.Sprintf("%s (%s: %s)", msg, jirix.Color.Yellow("Has changes"), p.Changes)
+					if log.FromContext(ctx).LoggerLevel >= log.DebugLevel {
+						msg = fmt.Sprintf("%s (%s: %s)", msg, color.FromContext(ctx).Yellow("Has changes"), p.Changes)
 					} else {
-						msg = fmt.Sprintf("%s (%s)", msg, jirix.Color.Yellow("Has changes"))
+						msg = fmt.Sprintf("%s (%s)", msg, color.FromContext(ctx).Yellow("Has changes"))
 					}
 				}
 				if !p.IsOnJiriHead {
-					msg = fmt.Sprintf("%s (%s)", msg, jirix.Color.Yellow("Not on JIRI_HEAD"))
+					msg = fmt.Sprintf("%s (%s)", msg, color.FromContext(ctx).Yellow("Not on JIRI_HEAD"))
 				}
 			}
-			jirix.Logger.Warningf("%s\n\nTo force an update to JIRI_HEAD, you may run 'jiri runp git checkout JIRI_HEAD'", msg)
+			log.Warningf(ctx, "%s\n\nTo force an update to JIRI_HEAD, you may run 'jiri runp git checkout JIRI_HEAD'", msg)
 		}
 	}
 
@@ -2774,14 +2765,14 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 
 	if params.GC {
 		if err := PackageGC(ctx); err != nil {
-			jirix.Logger.Warningf("Package garbage collection failed: %v", err)
+			log.Warningf(ctx, "Package garbage collection failed: %v", err)
 		}
 	}
 
 	if !jirix.KeepGitHooks {
 		return applyGitHooks(ctx, ops)
 	}
-	jirix.Logger.Warningf("Git hooks are not updated. If you would like to update git hooks for all projects, please run 'jiri init -keep-git-hooks=false'.")
+	log.Warningf(ctx, "Git hooks are not updated. If you would like to update git hooks for all projects, please run 'jiri init -keep-git-hooks=false'.")
 	return nil
 }
 
@@ -2928,7 +2919,7 @@ func writeAttributesJSON(ctx context.Context) error {
 	if err := SafeWriteFile(ctx, jsonFile, jsonData); err != nil {
 		return err
 	}
-	jirix.Logger.Debugf("package optional attributes written to %s", jsonFile)
+	log.Debugf(ctx, "package optional attributes written to %s", jsonFile)
 	return nil
 }
 
@@ -2973,7 +2964,6 @@ func GenerateSubmoduleTree(ctx context.Context, projects Projects) ([]Project, *
 }
 
 func (p *ProjectTreeRoot) add(ctx context.Context, proj Project) error {
-	jirix := jiri.FromContext(ctx)
 	if p == nil || p.Root == nil {
 		return errors.New("add called with nil root pointer")
 	}
@@ -3037,7 +3027,7 @@ func (p *ProjectTreeRoot) add(ctx context.Context, proj Project) error {
 		if child, ok := pin.Children[elmts[i]]; ok {
 			if child.project != nil {
 				// proj is nested under next.project, drop proj
-				jirix.Logger.Debugf("project %q:%q nested under project %q:%q", proj.Path, proj.Remote, proj.Path, child.project.Remote)
+				log.Debugf(ctx, "project %q:%q nested under project %q:%q", proj.Path, proj.Remote, proj.Path, child.project.Remote)
 				p.Dropped[proj.Key()] = proj
 				return nil
 			}
@@ -3050,18 +3040,17 @@ func (p *ProjectTreeRoot) add(ctx context.Context, proj Project) error {
 	}
 	if len(pin.Children) != 0 {
 		// There is one or more project nested under proj.
-		jirix.Logger.Debugf("following project nested under project %q:%q", proj.Path, proj.Remote)
+		log.Debugf(ctx, "following project nested under project %q:%q", proj.Path, proj.Remote)
 		if err := p.prune(ctx, pin); err != nil {
 			return err
 		}
-		jirix.Logger.Debugf("\n")
+		log.Debugf(ctx, "\n")
 	}
 	pin.project = &proj
 	return nil
 }
 
 func (p *ProjectTreeRoot) prune(ctx context.Context, node *ProjectTree) error {
-	jirix := jiri.FromContext(ctx)
 	// Looking for projects nested under node using BFS
 	workList := make([]*ProjectTree, 0)
 	workList = append(workList, node)
@@ -3074,7 +3063,7 @@ func (p *ProjectTreeRoot) prune(ctx context.Context, node *ProjectTree) error {
 		workList = workList[1:]
 		if item.project != nil {
 			p.Dropped[item.project.Key()] = *item.project
-			jirix.Logger.Debugf("\tnested project %q:%q", item.project.Path, item.project.Remote)
+			log.Debugf(ctx, "\tnested project %q:%q", item.project.Path, item.project.Remote)
 		}
 		for _, v := range item.Children {
 			workList = append(workList, v)

@@ -19,6 +19,7 @@ import (
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/envvar"
+	"go.fuchsia.dev/jiri/log"
 )
 
 type GitError struct {
@@ -57,6 +58,7 @@ func (ge GitError) Error() string {
 
 type Git struct {
 	jirix     *jiri.X
+	logger    *log.Logger
 	opts      map[string]string
 	rootDir   string
 	userName  string
@@ -134,6 +136,7 @@ func New(ctx context.Context, opts ...gitOpt) *Git {
 
 	return &Git{
 		jirix:     jirix,
+		logger:    log.FromContext(ctx),
 		opts:      env,
 		rootDir:   rootDir,
 		userName:  userName,
@@ -307,12 +310,12 @@ func (g *Git) IsRevAvailable(ctx context.Context, remote, rev string) bool {
 	if jirix.PartialCloneFilter(remote) != "" {
 		currentRevision, err := g.CurrentRevision()
 		if err != nil {
-			jirix.Logger.Errorf("could not get current revision\n")
+			log.Errorf(ctx, "could not get current revision\n")
 			return false
 		}
 		expectedRevision, err := g.CurrentRevisionForRef(rev)
 		if err != nil {
-			jirix.Logger.Errorf("could not get revision\n")
+			log.Errorf(ctx, "could not get revision\n")
 			return false
 		}
 		if currentRevision != expectedRevision {
@@ -517,7 +520,7 @@ func (g *Git) OneLineLog(rev string) (string, error) {
 		return "", err
 	}
 	if got, want := len(out), 1; got != want {
-		g.jirix.Logger.Warningf("wanted one line log, got %d line log: %q", got, out)
+		g.logger.Warningf("wanted one line log, got %d line log: %q", got, out)
 	}
 	return out[0], nil
 }
@@ -1311,7 +1314,7 @@ func (g *Git) ConfigGetKey(key string) (string, error) {
 		return "", err
 	}
 	if got, want := len(out), 1; got != want {
-		g.jirix.Logger.Warningf("wanted one config value, got %d values: %q", got, out)
+		g.logger.Warningf("wanted one config value, got %d values: %q", got, out)
 	}
 	return out[0], nil
 }
@@ -1615,7 +1618,7 @@ func (g *Git) runGit(stdout, stderr io.Writer, args ...string) error {
 	env["GIT_ADVICE"] = "0"
 	command.Env = envvar.MapToSlice(env)
 	dir := g.rootDir
-	g.jirix.Logger.Tracef("Run: git %s (%s)", strings.Join(args, " "), dir)
+	g.logger.Tracef("Run: git %s (%s)", strings.Join(args, " "), dir)
 	err := command.Run()
 	exitCode := 0
 	if err != nil {
@@ -1623,7 +1626,7 @@ func (g *Git) runGit(stdout, stderr io.Writer, args ...string) error {
 			exitCode = exitError.ExitCode()
 		}
 	}
-	g.jirix.Logger.Tracef("Finished: git %s (%s), \nstdout: %s\nstderr: %s\nexit code: %v\n", strings.Join(args, " "), dir, outbuf.String(), errbuf.String(), exitCode)
+	g.logger.Tracef("Finished: git %s (%s), \nstdout: %s\nstderr: %s\nexit code: %v\n", strings.Join(args, " "), dir, outbuf.String(), errbuf.String(), exitCode)
 	return err
 }
 

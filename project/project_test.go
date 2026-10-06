@@ -6,6 +6,7 @@ package project_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -106,8 +107,8 @@ func checkJiriRevFiles(t *testing.T, p project.Project) {
 	}
 }
 
-func commitFile(t *testing.T, jirix *jiri.X, dir, file, msg string) {
-	if err := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(dir)).CommitFile(file, msg); err != nil {
+func commitFile(t *testing.T, ctx context.Context, dir, file, msg string) {
+	if err := gitutil.New(ctx, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(dir)).CommitFile(file, msg); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -123,13 +124,13 @@ func writeUncommitedFile(t *testing.T, projectDir, fileName, message string) str
 	}
 	return path
 }
-func writeFile(t *testing.T, jirix *jiri.X, projectDir, fileName, message string) {
+func writeFile(t *testing.T, ctx context.Context, projectDir, fileName, message string) {
 	path := writeUncommitedFile(t, projectDir, fileName, message)
-	commitFile(t, jirix, projectDir, path, "creating "+fileName)
+	commitFile(t, ctx, projectDir, path, "creating "+fileName)
 }
 
-func writeReadme(t *testing.T, jirix *jiri.X, projectDir, message string) {
-	writeFile(t, jirix, projectDir, "README", message)
+func writeReadme(t *testing.T, ctx context.Context, projectDir, message string) {
+	writeFile(t, ctx, projectDir, "README", message)
 }
 
 func checkProjectsMatchPaths(t *testing.T, gotProjects project.Projects, wantProjectPaths []string) {
@@ -194,7 +195,8 @@ func TestProjectKeysMatch(t *testing.T) {
 func TestLocalProjects(t *testing.T) {
 	t.Parallel()
 
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
+	jirix := jiri.FromContext(ctx)
 
 	// Create some projects.
 	numProjects, projectPaths := 3, []string{}
@@ -207,7 +209,7 @@ func TestLocalProjects(t *testing.T) {
 
 		// Initialize empty git repository.  The commit is necessary, otherwise
 		// "git rev-parse main" fails.
-		git := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(path))
+		git := gitutil.New(ctx, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(path))
 		if err := git.Init(path); err != nil {
 			t.Fatal(err)
 		}
@@ -220,7 +222,7 @@ func TestLocalProjects(t *testing.T) {
 			Path: path,
 			Name: name,
 		}
-		if err := project.InternalWriteMetadata(jiri.WithX(t.Context(), jirix), p, path); err != nil {
+		if err := project.InternalWriteMetadata(ctx, p, path); err != nil {
 			t.Fatalf("writeMetadata %v %v) failed: %v\n", p, path, err)
 		}
 		projectPaths = append(projectPaths, path)
@@ -239,20 +241,20 @@ func TestLocalProjects(t *testing.T) {
 	if err := os.MkdirAll(jirix.UpdateHistoryDir(), 0755); err != nil {
 		t.Fatalf("MkdirAll(%v) failed: %v", jirix.UpdateHistoryDir(), err)
 	}
-	if err := manifest.ToFile(jiri.WithX(t.Context(), jirix), jirix.UpdateHistoryLatestLink()); err != nil {
+	if err := manifest.ToFile(ctx, jirix.UpdateHistoryLatestLink()); err != nil {
 		t.Fatalf("manifest.ToFile(%v) failed: %v", jirix.UpdateHistoryLatestLink(), err)
 	}
 
 	// LocalProjects with scanMode = FastScan should only find the first
 	// project.
-	foundProjects, err := project.LocalProjects(jiri.WithX(t.Context(), jirix), project.FastScan)
+	foundProjects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		t.Fatalf("LocalProjects(%v) failed: %v", project.FastScan, err)
 	}
 	checkProjectsMatchPaths(t, foundProjects, projectPaths[:1])
 
 	// LocalProjects with scanMode = FullScan should find all projects.
-	foundProjects, err = project.LocalProjects(jiri.WithX(t.Context(), jirix), project.FullScan)
+	foundProjects, err = project.LocalProjects(ctx, project.FullScan)
 	if err != nil {
 		t.Fatalf("LocalProjects(%v) failed: %v", project.FastScan, err)
 	}
@@ -263,7 +265,7 @@ func TestLocalProjects(t *testing.T) {
 	if err := os.RemoveAll(projectPaths[0]); err != nil {
 		t.Fatalf("RemoveAll(%s) failed: %s", projectPaths[0], err)
 	}
-	foundProjects, err = project.LocalProjects(jiri.WithX(t.Context(), jirix), project.FastScan)
+	foundProjects, err = project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		t.Fatalf("LocalProjects(%v) failed: %v", project.FastScan, err)
 	}
@@ -306,11 +308,11 @@ func setupUniverse(t *testing.T) ([]project.Project, *jiritest.FakeJiriRoot) {
 
 	// Create initial commit in each repo.
 	for _, remoteProjectDir := range fake.Projects {
-		writeReadme(t, fake.X, remoteProjectDir, "initial readme")
+		writeReadme(t, fake.Context(), remoteProjectDir, "initial readme")
 	}
-	writeFile(t, fake.X, fake.Projects[localProjects[2].Name], ".gitignore", "path-3/\npath-5/\n")
-	writeFile(t, fake.X, fake.Projects[localProjects[0].Name], ".gitignore", "path-6/\n")
-	writeFile(t, fake.X, fake.Projects[localProjects[3].Name], ".gitignore", "path-4/\n")
+	writeFile(t, fake.Context(), fake.Projects[localProjects[2].Name], ".gitignore", "path-3/\npath-5/\n")
+	writeFile(t, fake.Context(), fake.Projects[localProjects[0].Name], ".gitignore", "path-6/\n")
+	writeFile(t, fake.Context(), fake.Projects[localProjects[3].Name], ".gitignore", "path-4/\n")
 
 	return localProjects, fake
 }
@@ -356,7 +358,7 @@ func TestUpdateUniverseWhenLocalTracksLocal(t *testing.T) {
 	gitLocal.CreateBranchWithUpstream("A", "origin/main")
 	gitLocal.CreateBranch("B")
 	gitLocal.SetUpstream("B", "A")
-	writeFile(t, fake.X, fake.Projects[localProjects[1].Name], "file1", "file1")
+	writeFile(t, fake.Context(), fake.Projects[localProjects[1].Name], "file1", "file1")
 	gitRemote := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	remoteRev, _ := gitRemote.CurrentRevision()
 	if err := project.UpdateUniverse(fake.Context(), project.UpdateUniverseParams{
@@ -403,7 +405,7 @@ func TestUpdateUniverseWhenLocalTracksEachOther(t *testing.T) {
 
 	gitRemote := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	oldRemoteRev, _ := gitRemote.CurrentRevision()
-	writeFile(t, fake.X, fake.Projects[localProjects[1].Name], "file1", "file1")
+	writeFile(t, fake.Context(), fake.Projects[localProjects[1].Name], "file1", "file1")
 	remoteRev, _ := gitRemote.CurrentRevision()
 
 	if err := project.UpdateUniverse(fake.Context(), project.UpdateUniverseParams{
@@ -467,7 +469,7 @@ func TestUpdateUniverseWithCache(t *testing.T) {
 	}
 
 	// Commit to main branch of a project 1.
-	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
+	writeReadme(t, fake.Context(), fake.Projects[localProjects[1].Name], "main commit")
 
 	gitRemote := gitutil.New(fake.Context(), gitutil.RootDirOpt(localProjects[1].Remote))
 	remoteRev, err := gitRemote.CurrentRevision()
@@ -511,7 +513,7 @@ func TestProjectUpdateWhenNoUpdate(t *testing.T) {
 	lc := project.LocalConfig{NoUpdate: true}
 	project.WriteLocalConfig(fake.Context(), localProjects[1], lc)
 	// Commit to main branch of a project 1.
-	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
+	writeReadme(t, fake.Context(), fake.Projects[localProjects[1].Name], "main commit")
 	gitRemote := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	remoteRev, _ := gitRemote.CurrentRevision()
 	if err := fake.UpdateUniverse(false); err != nil {
@@ -557,7 +559,7 @@ func TestRecursiveImport(t *testing.T) {
 	if err := remoteManifest.ToFile(fake.Context(), remoteManifestFile); err != nil {
 		t.Fatal(err)
 	}
-	commitFile(t, fake.X, fake.Projects[remoteManifestStr], "manifest", "1")
+	commitFile(t, fake.Context(), fake.Projects[remoteManifestStr], "manifest", "1")
 	rev, _ := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Projects[remoteManifestStr])).CurrentRevision()
 
 	// unpin last project in next commit
@@ -565,8 +567,8 @@ func TestRecursiveImport(t *testing.T) {
 	if err := remoteManifest.ToFile(fake.Context(), remoteManifestFile); err != nil {
 		t.Fatal(err)
 	}
-	commitFile(t, fake.X, fake.Projects[remoteManifestStr], "manifest", "2")
-	writeFile(t, fake.X, fake.Projects[lastProject.Name], "file1", "file1")
+	commitFile(t, fake.Context(), fake.Projects[remoteManifestStr], "manifest", "2")
+	writeFile(t, fake.Context(), fake.Projects[lastProject.Name], "file1", "file1")
 	manifest.Imports = []project.Import{{
 		Name:     remoteManifestStr,
 		Remote:   fake.Projects[remoteManifestStr],
@@ -649,7 +651,7 @@ func TestLoadManifestFileRecursiveImport(t *testing.T) {
 	if err := remoteManifest.ToFile(fake.Context(), remoteManifestFile); err != nil {
 		t.Fatal(err)
 	}
-	commitFile(t, fake.X, fake.Projects[remoteManifestStr], "manifest", "1")
+	commitFile(t, fake.Context(), fake.Projects[remoteManifestStr], "manifest", "1")
 	rev, _ := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Projects[remoteManifestStr])).CurrentRevision()
 
 	manifest.Imports = []project.Import{{
@@ -693,7 +695,7 @@ func TestProjectUpdateWhenIgnore(t *testing.T) {
 	lc := project.LocalConfig{Ignore: true}
 	project.WriteLocalConfig(fake.Context(), localProjects[1], lc)
 	// Commit to main branch of a project 1.
-	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
+	writeReadme(t, fake.Context(), fake.Projects[localProjects[1].Name], "main commit")
 	gitRemote := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	remoteRev, _ := gitRemote.CurrentRevision()
 	if err := fake.UpdateUniverse(false); err != nil {
@@ -755,7 +757,7 @@ func TestProjectUpdateWhenNoRebase(t *testing.T) {
 	lc := project.LocalConfig{NoRebase: true}
 	project.WriteLocalConfig(fake.Context(), localProjects[1], lc)
 	// Commit to main branch of a project 1.
-	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
+	writeReadme(t, fake.Context(), fake.Projects[localProjects[1].Name], "main commit")
 	gitRemote := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	remoteRev, _ := gitRemote.CurrentRevision()
 	if err := fake.UpdateUniverse(false); err != nil {
@@ -784,7 +786,7 @@ func TestBranchUpdateWhenNoRebase(t *testing.T) {
 	lc := project.LocalConfig{NoRebase: true}
 	project.WriteLocalConfig(fake.Context(), localProjects[1], lc)
 	// Commit to main branch of a project 1.
-	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
+	writeReadme(t, fake.Context(), fake.Projects[localProjects[1].Name], "main commit")
 	gitRemote := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	remoteRev, _ := gitRemote.CurrentRevision()
 	if err := fake.UpdateUniverse(false); err != nil {
@@ -893,7 +895,7 @@ func TestUpdateUniverseWithRevision(t *testing.T) {
 	}
 	// Update README in all projects.
 	for _, remoteProjectDir := range fake.Projects {
-		writeReadme(t, fake.X, remoteProjectDir, "new revision")
+		writeReadme(t, fake.Context(), remoteProjectDir, "new revision")
 	}
 	// Check that calling UpdateUniverse() updates all projects except for
 	// project 1.
@@ -941,8 +943,8 @@ func TestUpdateUniverseWithRevision(t *testing.T) {
 //
 //}
 
-func commitChanges(t *testing.T, jirix *jiri.X, dir string) {
-	scm := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(dir))
+func commitChanges(t *testing.T, ctx context.Context, dir string) {
+	scm := gitutil.New(ctx, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(dir))
 	if err := scm.AddUpdatedFiles(); err != nil {
 		t.Fatal(err)
 	}
@@ -961,19 +963,19 @@ func TestSubDirToNestedProj(t *testing.T) {
 	folderName := "nested_folder"
 	nestedFolderPath := filepath.Join(fake.Projects[localProjects[1].Name], folderName)
 	os.MkdirAll(nestedFolderPath, os.FileMode(0755))
-	writeReadme(t, fake.X, nestedFolderPath, "nested folder")
+	writeReadme(t, fake.Context(), nestedFolderPath, "nested folder")
 
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Fatal(err)
 	}
 	os.RemoveAll(nestedFolderPath)
-	commitChanges(t, fake.X, fake.Projects[localProjects[1].Name])
+	commitChanges(t, fake.Context(), fake.Projects[localProjects[1].Name])
 
 	// Create nested project
 	if err := fake.CreateRemoteProject(folderName); err != nil {
 		t.Fatal(err)
 	}
-	writeReadme(t, fake.X, fake.Projects[folderName], "nested folder")
+	writeReadme(t, fake.Context(), fake.Projects[folderName], "nested folder")
 	p := project.Project{
 		Name:   folderName,
 		Path:   filepath.Join(localProjects[1].Path, folderName),
@@ -1000,7 +1002,7 @@ func TestMoveNestedProjects(t *testing.T) {
 	if err := fake.CreateRemoteProject(folderName); err != nil {
 		t.Fatal(err)
 	}
-	writeReadme(t, fake.X, fake.Projects[folderName], "nested folder")
+	writeReadme(t, fake.Context(), fake.Projects[folderName], "nested folder")
 	p := project.Project{
 		Name:   folderName,
 		Path:   filepath.Join(localProjects[1].Path, folderName),
@@ -1173,7 +1175,7 @@ func TestUpdateUniverseChangeRemote(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	writeReadme(t, fake.X, changedRemoteDir, "new commit")
+	writeReadme(t, fake.Context(), changedRemoteDir, "new commit")
 
 	// Update the local path at which project 1 is located.
 	m, err := fake.ReadRemoteManifest()
@@ -1446,13 +1448,13 @@ func TestUpdateUniverseRemoteBranch(t *testing.T) {
 	}
 
 	// Commit to main branch of a project 1.
-	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
+	writeReadme(t, fake.Context(), fake.Projects[localProjects[1].Name], "main commit")
 	// Create and checkout a new branch of project 1 and make a new commit.
 	git := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	if err := git.CreateAndCheckoutBranch("non-main"); err != nil {
 		t.Fatal(err)
 	}
-	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "non-main commit")
+	writeReadme(t, fake.Context(), fake.Projects[localProjects[1].Name], "non-main commit")
 	// Point the manifest to the new non-main branch.
 	m, err := fake.ReadRemoteManifest()
 	if err != nil {
@@ -1504,10 +1506,10 @@ func TestUpdateWhenRemoteChangesRebased(t *testing.T) {
 	}
 
 	// Create commits in remote repo
-	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "non-main commit")
-	writeFile(t, fake.X, fake.Projects[localProjects[1].Name], "file1", "file1")
+	writeReadme(t, fake.Context(), fake.Projects[localProjects[1].Name], "non-main commit")
+	writeFile(t, fake.Context(), fake.Projects[localProjects[1].Name], "file1", "file1")
 	file1CommitRev, _ := gitRemote.CurrentRevision()
-	writeFile(t, fake.X, fake.Projects[localProjects[1].Name], "file2", "file2")
+	writeFile(t, fake.Context(), fake.Projects[localProjects[1].Name], "file2", "file2")
 	file2CommitRev, _ := gitRemote.CurrentRevision()
 
 	if err := gitLocal.Fetch("origin", gitutil.PruneOpt(true)); err != nil {
@@ -1562,10 +1564,10 @@ func TestUpdateWhenConflictMerge(t *testing.T) {
 	}
 
 	// Create commits in remote repo
-	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "non-main commit")
-	writeFile(t, fake.X, fake.Projects[localProjects[1].Name], "file1", "file1")
+	writeReadme(t, fake.Context(), fake.Projects[localProjects[1].Name], "non-main commit")
+	writeFile(t, fake.Context(), fake.Projects[localProjects[1].Name], "file1", "file1")
 	file1CommitRev, _ := gitRemote.CurrentRevision()
-	writeFile(t, fake.X, fake.Projects[localProjects[1].Name], "file2", "file2")
+	writeFile(t, fake.Context(), fake.Projects[localProjects[1].Name], "file2", "file2")
 
 	if err := gitLocal.Fetch("origin", gitutil.PruneOpt(true)); err != nil {
 		t.Fatal(err)
@@ -1604,8 +1606,8 @@ func TestTagNotContainedInBranch(t *testing.T) {
 	}
 
 	// Create commits in remote repo
-	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "non-main commit")
-	writeFile(t, fake.X, fake.Projects[localProjects[1].Name], "file1", "file1")
+	writeReadme(t, fake.Context(), fake.Projects[localProjects[1].Name], "non-main commit")
+	writeFile(t, fake.Context(), fake.Projects[localProjects[1].Name], "file1", "file1")
 	file1CommitRev, _ := gitRemote.CurrentRevision()
 	if err := gitRemote.CreateLightweightTag("testtag"); err != nil {
 		t.Fatalf("Creating tag: %s", err)
@@ -1661,7 +1663,7 @@ func TestCommitOnlyReachableFromTag(t *testing.T) {
 	}
 
 	// Create commit reachable only via a tag
-	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "tag-only commit")
+	writeReadme(t, fake.Context(), fake.Projects[localProjects[1].Name], "tag-only commit")
 	commitRev, _ := gitRemote.CurrentRevision()
 	if err := gitRemote.CreateLightweightTag("my-tag"); err != nil {
 		t.Fatalf("Creating tag: %s", err)
@@ -1734,10 +1736,10 @@ func testCheckoutSnapshot(t *testing.T, testURL bool) {
 
 	for i, localProject := range localProjects {
 		gitRemote := gitutil.New(fake.Context(), gitutil.RootDirOpt(fake.Projects[localProject.Name]))
-		writeFile(t, fake.X, fake.Projects[localProject.Name], "file1"+strconv.Itoa(i), "file1"+strconv.Itoa(i))
+		writeFile(t, fake.Context(), fake.Projects[localProject.Name], "file1"+strconv.Itoa(i), "file1"+strconv.Itoa(i))
 		file1CommitRev, _ := gitRemote.CurrentRevision()
 		oldCommitRevs = append(oldCommitRevs, file1CommitRev)
-		writeFile(t, fake.X, fake.Projects[localProject.Name], "file2"+strconv.Itoa(i), "file2"+strconv.Itoa(i))
+		writeFile(t, fake.Context(), fake.Projects[localProject.Name], "file2"+strconv.Itoa(i), "file2"+strconv.Itoa(i))
 		file2CommitRev, _ := gitRemote.CurrentRevision()
 		latestCommitRevs = append(latestCommitRevs, file2CommitRev)
 	}
@@ -1821,12 +1823,12 @@ func testLocalBranchesAreUpdated(t *testing.T, shouldLocalBeOnABranch, rebaseAll
 		t.Fatal(err)
 	}
 
-	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "non-main commit")
+	writeReadme(t, fake.Context(), fake.Projects[localProjects[1].Name], "non-main commit")
 
 	if err := gitRemote.Checkout("main"); err != nil {
 		t.Fatal(err)
 	}
-	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
+	writeReadme(t, fake.Context(), fake.Projects[localProjects[1].Name], "main commit")
 
 	gitLocal := gitutil.New(fake.Context(), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(localProjects[1].Path))
 
@@ -1931,7 +1933,8 @@ func TestLocalBranchesNotUpdatedWhenOnBranch(t *testing.T) {
 func TestFileImportCycle(t *testing.T) {
 	t.Parallel()
 
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
+	jirix := jiri.FromContext(ctx)
 
 	// Set up the cycle .jiri_manifest -> A -> B -> A
 	jiriManifest := project.Manifest{
@@ -1949,18 +1952,18 @@ func TestFileImportCycle(t *testing.T) {
 			{File: "A"},
 		},
 	}
-	if err := jiriManifest.ToFile(jiri.WithX(t.Context(), jirix), jirix.JiriManifestFile()); err != nil {
+	if err := jiriManifest.ToFile(ctx, jirix.JiriManifestFile()); err != nil {
 		t.Fatal(err)
 	}
-	if err := manifestA.ToFile(jiri.WithX(t.Context(), jirix), filepath.Join(jirix.Root, "A")); err != nil {
+	if err := manifestA.ToFile(ctx, filepath.Join(jirix.Root, "A")); err != nil {
 		t.Fatal(err)
 	}
-	if err := manifestB.ToFile(jiri.WithX(t.Context(), jirix), filepath.Join(jirix.Root, "B")); err != nil {
+	if err := manifestB.ToFile(ctx, filepath.Join(jirix.Root, "B")); err != nil {
 		t.Fatal(err)
 	}
 
 	// The update should complain about the cycle.
-	err := project.UpdateUniverse(jiri.WithX(t.Context(), jirix), project.UpdateUniverseParams{
+	err := project.UpdateUniverse(ctx, project.UpdateUniverseParams{
 		RunHooks:             true,
 		FetchPackages:        true,
 		RunHookTimeout:       project.DefaultHookTimeout,
@@ -2013,8 +2016,8 @@ func TestRemoteImportCycle(t *testing.T) {
 	if err := manifestB.ToFile(fake.Context(), fileB); err != nil {
 		t.Fatal(err)
 	}
-	commitFile(t, fake.X, remote1, fileA, "commit A")
-	commitFile(t, fake.X, remote2, fileB, "commit B")
+	commitFile(t, fake.Context(), remote1, fileA, "commit A")
+	commitFile(t, fake.Context(), remote2, fileB, "commit B")
 
 	// The update should complain about the cycle.
 	err := fake.UpdateUniverse(false)
@@ -2082,10 +2085,10 @@ func TestFileAndRemoteImportCycle(t *testing.T) {
 	if err := manifestD.ToFile(fake.Context(), fileD); err != nil {
 		t.Fatal(err)
 	}
-	commitFile(t, fake.X, remote1, fileA, "commit A")
-	commitFile(t, fake.X, remote2, fileB, "commit B")
-	commitFile(t, fake.X, remote2, fileC, "commit C")
-	commitFile(t, fake.X, remote1, fileD, "commit D")
+	commitFile(t, fake.Context(), remote1, fileA, "commit A")
+	commitFile(t, fake.Context(), remote2, fileB, "commit B")
+	commitFile(t, fake.Context(), remote2, fileC, "commit C")
+	commitFile(t, fake.Context(), remote1, fileD, "commit D")
 
 	// The update should complain about the cycle.
 	err := fake.UpdateUniverse(false)
@@ -2200,7 +2203,8 @@ func TestManifestToFromBytes(t *testing.T) {
 func TestProjectToFromFile(t *testing.T) {
 	t.Parallel()
 
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
+	jirix := jiri.FromContext(ctx)
 
 	tests := []struct {
 		Project project.Project
@@ -2233,7 +2237,7 @@ func TestProjectToFromFile(t *testing.T) {
 	}
 	for index, test := range tests {
 		filename := filepath.Join(jirix.Root, fmt.Sprintf("test-%d", index))
-		if err := test.Project.ToFile(jiri.WithX(t.Context(), jirix), filename); err != nil {
+		if err := test.Project.ToFile(ctx, filename); err != nil {
 			t.Errorf("%+v ToFile failed: %v", test.Project, err)
 		}
 		gotBytes, err := os.ReadFile(filename)
@@ -2243,7 +2247,7 @@ func TestProjectToFromFile(t *testing.T) {
 		if got, want := string(gotBytes), test.XML; got != want {
 			t.Errorf("%+v ToFile GOT\n%v\nWANT\n%v", test.Project, got, want)
 		}
-		project, err := project.ProjectFromFile(jiri.WithX(t.Context(), jirix), filename)
+		project, err := project.ProjectFromFile(ctx, filename)
 		if err != nil {
 			t.Errorf("%+v FromFile failed: %v", test.Project, err)
 		}
@@ -2408,7 +2412,8 @@ func TestGetPath(t *testing.T) {
 func TestWritePackageFlags(t *testing.T) {
 	t.Parallel()
 
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
+	jirix := jiri.FromContext(ctx)
 
 	testPkgsWAS := []project.Package{
 		{Name: "test0", Version: "version", Flag: "flagfile0|internal = true|internal = false"},
@@ -2435,7 +2440,7 @@ func TestWritePackageFlags(t *testing.T) {
 		testPkgs[v.Key()] = v
 	}
 
-	if err := project.WritePackageFlags(jiri.WithX(t.Context(), jirix), testPkgs, testPkgsWA); err != nil {
+	if err := project.WritePackageFlags(ctx, testPkgs, testPkgsWA); err != nil {
 		t.Errorf("WritePackageFlags failed due to error: %v", err)
 	}
 
@@ -2459,7 +2464,7 @@ func TestWritePackageFlags(t *testing.T) {
 		}
 		mtimes[k] = fi.ModTime()
 	}
-	if err := project.WritePackageFlags(jiri.WithX(t.Context(), jirix), testPkgs, testPkgsWA); err != nil {
+	if err := project.WritePackageFlags(ctx, testPkgs, testPkgsWA); err != nil {
 		t.Errorf("WritePackageFlags second call failed: %v", err)
 	}
 	for k, origMtime := range mtimes {
@@ -2476,7 +2481,8 @@ func TestWritePackageFlags(t *testing.T) {
 func TestWriteProjectFlags(t *testing.T) {
 	t.Parallel()
 
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
+	jirix := jiri.FromContext(ctx)
 
 	testProjsList := []project.Project{
 		{Name: "test0", Revision: "version", Flag: "flagfile0|internal = true|internal = false"},
@@ -2491,7 +2497,7 @@ func TestWriteProjectFlags(t *testing.T) {
 		testProjs[v.Key()] = v
 	}
 
-	if err := project.WriteProjectFlags(jiri.WithX(t.Context(), jirix), testProjs); err != nil {
+	if err := project.WriteProjectFlags(ctx, testProjs); err != nil {
 		t.Errorf("WritePackageFlags failed due to error: %v", err)
 	}
 
@@ -2514,7 +2520,7 @@ func TestWriteProjectFlags(t *testing.T) {
 		}
 		mtimes[k] = fi.ModTime()
 	}
-	if err := project.WriteProjectFlags(jiri.WithX(t.Context(), jirix), testProjs); err != nil {
+	if err := project.WriteProjectFlags(ctx, testProjs); err != nil {
 		t.Errorf("WriteProjectFlags second call failed: %v", err)
 	}
 	for k, origMtime := range mtimes {
@@ -2566,7 +2572,7 @@ func TestOptionalProjectsAndPackages(t *testing.T) {
 
 	// Create initial commit in each repo.
 	for _, remoteProjectDir := range fake.Projects {
-		writeReadme(t, fake.X, remoteProjectDir, "initial readme")
+		writeReadme(t, fake.Context(), remoteProjectDir, "initial readme")
 	}
 	pkg0 := project.Package{
 		Name:       "gn/gn/${platform}",
@@ -2854,7 +2860,7 @@ func TestCheckProjectsHostnames(t *testing.T) {
 func TestPrefixTree(t *testing.T) {
 	t.Parallel()
 
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
 
 	projectList := []project.Project{
 		{Name: "root", Path: "."},
@@ -2877,7 +2883,7 @@ func TestPrefixTree(t *testing.T) {
 	}
 
 	// Fill projects into prefix tree
-	_, treeRoot, err := project.GenerateSubmoduleTree(jiri.WithX(t.Context(), jirix), projects)
+	_, treeRoot, err := project.GenerateSubmoduleTree(ctx, projects)
 	if err != nil {
 		t.Errorf("GenerateSubmoduleTree failed due to error: %v", err)
 	}
@@ -2929,7 +2935,7 @@ func TestPrefixTree(t *testing.T) {
 func TestFilterPackagesByName(t *testing.T) {
 	t.Parallel()
 
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
 
 	p := []project.Package{
 		{Name: "test0", Version: "version"},
@@ -2952,7 +2958,7 @@ func TestFilterPackagesByName(t *testing.T) {
 		expected[v.Key()] = v
 	}
 
-	project.FilterPackagesByName(jiri.WithX(t.Context(), jirix), pkgs, pkgsToSkip)
+	project.FilterPackagesByName(ctx, pkgs, pkgsToSkip)
 	if !reflect.DeepEqual(pkgs, expected) {
 		t.Errorf("filter packages got %v, want %v", pkgs, expected)
 	}
@@ -3015,7 +3021,7 @@ func TestImportRemoteBranch(t *testing.T) {
 	if err := m.ToFile(fake.Context(), manifestFile); err != nil {
 		t.Fatal(err)
 	}
-	commitFile(t, fake.X, remoteManifestPath, manifestFile, "add default manifest")
+	commitFile(t, fake.Context(), remoteManifestPath, manifestFile, "add default manifest")
 
 	// Set up .jiri_manifest to import remote-manifest at feature-branch
 	jiriManifest := project.Manifest{
@@ -3054,11 +3060,12 @@ func TestImportRemoteBranch(t *testing.T) {
 
 func TestSafeWriteFile_Idempotent(t *testing.T) {
 	t.Parallel()
-	jirix := xtest.NewX(t)
+	ctx := xtest.NewContext(t)
+	jirix := jiri.FromContext(ctx)
 	target := filepath.Join(jirix.Root, "test_file.txt")
 	content := []byte("hello world")
 
-	if err := project.SafeWriteFile(jiri.WithX(t.Context(), jirix), target, content); err != nil {
+	if err := project.SafeWriteFile(ctx, target, content); err != nil {
 		t.Fatalf("SafeWriteFile failed: %v", err)
 	}
 	fi1, err := os.Stat(target)
@@ -3067,7 +3074,7 @@ func TestSafeWriteFile_Idempotent(t *testing.T) {
 	}
 
 	// Rewriting identical bytes must not modify mtime or change inode.
-	if err := project.SafeWriteFile(jiri.WithX(t.Context(), jirix), target, content); err != nil {
+	if err := project.SafeWriteFile(ctx, target, content); err != nil {
 		t.Fatalf("SafeWriteFile second write failed: %v", err)
 	}
 	fi2, err := os.Stat(target)
@@ -3083,7 +3090,7 @@ func TestSafeWriteFile_Idempotent(t *testing.T) {
 
 	// Writing modified bytes must update file content.
 	newContent := []byte("hello world modified")
-	if err := project.SafeWriteFile(jiri.WithX(t.Context(), jirix), target, newContent); err != nil {
+	if err := project.SafeWriteFile(ctx, target, newContent); err != nil {
 		t.Fatalf("SafeWriteFile third write failed: %v", err)
 	}
 	data, err := os.ReadFile(target)

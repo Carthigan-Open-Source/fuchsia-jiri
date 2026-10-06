@@ -11,13 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/jiritest/xtest"
 	"go.fuchsia.dev/jiri/retry"
 )
 
 func TestFunctionStopsWaitingWhenContextIsCanceled(t *testing.T) {
-	ctx, cancel := context.WithCancelCause(jiri.WithX(t.Context(), xtest.NewX(t)))
+	ctx, cancel := context.WithCancelCause(xtest.NewContext(t))
 	stop := errors.New("stop")
 	fnErr := errors.New("failed")
 
@@ -44,7 +43,7 @@ func TestFunctionStopsWaitingWhenContextIsCanceled(t *testing.T) {
 
 func TestFunctionReportsCancellationOnLastAttempt(t *testing.T) {
 	for _, attempts := range []int{1, 3} {
-		ctx, cancel := context.WithCancelCause(jiri.WithX(t.Context(), xtest.NewX(t)))
+		ctx, cancel := context.WithCancelCause(xtest.NewContext(t))
 		stop := errors.New("stop")
 		fnErr := errors.New("failed")
 
