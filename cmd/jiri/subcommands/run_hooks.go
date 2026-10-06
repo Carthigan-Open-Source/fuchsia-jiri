@@ -48,8 +48,9 @@ func (c *runHooksCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) su
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *runHooksCmd) run(jirix *jiri.X, args []string) (err error) {
-	localProjects, err := project.LocalProjects(jirix, project.FastScan)
+func (c *runHooksCmd) run(ctx context.Context, args []string) (err error) {
+	jirix := jiri.FromContext(ctx)
+	localProjects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return err
 	}
@@ -65,15 +66,15 @@ func (c *runHooksCmd) run(jirix *jiri.X, args []string) (err error) {
 	// Similar to project subcommand: do not use updated manifest if localManifestProjects is set. Only use updated manifest if the legacy
 	// local manifest flag is set, to maintain legacy behavior.
 	if !c.localManifest {
-		_, hooks, pkgs, err = project.LoadUpdatedManifest(jirix, localProjects, c.localManifestProjects)
+		_, hooks, pkgs, err = project.LoadUpdatedManifest(ctx, localProjects, c.localManifestProjects)
 	} else {
 		if len(c.localManifestProjects) == 0 {
-			c.localManifestProjects, err = getDefaultLocalManifestProjects(jirix)
+			c.localManifestProjects, err = getDefaultLocalManifestProjects(ctx)
 			if err != nil {
 				return err
 			}
 		}
-		_, hooks, pkgs, err = project.LoadManifestFile(jirix, jirix.JiriManifestFile(), localProjects, c.localManifestProjects)
+		_, hooks, pkgs, err = project.LoadManifestFile(ctx, jirix.JiriManifestFile(), localProjects, c.localManifestProjects)
 	}
 	if err != nil {
 		return err
@@ -81,16 +82,16 @@ func (c *runHooksCmd) run(jirix *jiri.X, args []string) (err error) {
 
 	// If fetchPackages is true, fetch packages before running hooks in case
 	// the hooks rely on the packages being available in the checkout.
-	if err := project.FilterOptionalProjectsPackages(jirix, jirix.FetchingAttrs, nil, pkgs); err != nil {
+	if err := project.FilterOptionalProjectsPackages(ctx, jirix.FetchingAttrs, nil, pkgs); err != nil {
 		return err
 	}
-	project.FilterPackagesByName(jirix, pkgs, c.packagesToSkip)
+	project.FilterPackagesByName(ctx, pkgs, c.packagesToSkip)
 	if c.fetchPackages && len(pkgs) > 0 {
 		// Extend timeout for packages to be 5 times the timeout of a single hook.
-		if err := project.FetchPackages(jirix, pkgs, c.hookTimeout*5); err != nil {
+		if err := project.FetchPackages(ctx, pkgs, c.hookTimeout*5); err != nil {
 			return err
 		}
 	}
 
-	return project.RunHooks(jirix, hooks, c.hookTimeout)
+	return project.RunHooks(ctx, hooks, c.hookTimeout)
 }

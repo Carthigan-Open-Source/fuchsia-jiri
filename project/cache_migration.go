@@ -5,6 +5,7 @@
 package project
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,7 +19,8 @@ import (
 // adopts individual package instances into instances/<instance_id>, and immediately removes each legacy
 // directory upon adoption.
 // This completes the migration and retires the old schema in ~1-2s with 0 bytes of network traffic.
-func MigrateLegacyGroupCache(jirix *jiri.X, cache *PackageCache) error {
+func MigrateLegacyGroupCache(ctx context.Context, cache *PackageCache) error {
+	jirix := jiri.FromContext(ctx)
 	cacheRoot := cache.Root()
 	entries, err := os.ReadDir(cacheRoot)
 	if err != nil {
@@ -61,7 +63,7 @@ func MigrateLegacyGroupCache(jirix *jiri.X, cache *PackageCache) error {
 		legacyDir := filepath.Join(cacheRoot, name)
 		legacyCipdPkgs := filepath.Join(legacyDir, ".cipd", "pkgs")
 		var allSuccess bool
-		pkgIndex, allSuccess = adoptCIPDPackages(jirix, legacyCipdPkgs, instancesDir, cipdPkgsDir, pkgIndex, adoptedInstances)
+		pkgIndex, allSuccess = adoptCIPDPackages(ctx, legacyCipdPkgs, instancesDir, cipdPkgsDir, pkgIndex, adoptedInstances)
 
 		// Immediately remove the legacy directory after adopting its packages
 		if allSuccess {
@@ -78,7 +80,8 @@ func MigrateLegacyGroupCache(jirix *jiri.X, cache *PackageCache) error {
 
 // MigrateStandaloneToPackageCache adopts package instances from a standalone CIPD checkout (<root>/.cipd)
 // into the package cache (instances/<id>), replicates metadata into .cipd/pkgs, and removes <root>/.cipd.
-func MigrateStandaloneToPackageCache(jirix *jiri.X, cache *PackageCache) error {
+func MigrateStandaloneToPackageCache(ctx context.Context, cache *PackageCache) error {
+	jirix := jiri.FromContext(ctx)
 	standaloneCipd := filepath.Join(jirix.Root, ".cipd")
 	standalonePkgs := filepath.Join(standaloneCipd, "pkgs")
 	if fi, err := os.Stat(standalonePkgs); err != nil || !fi.IsDir() {
@@ -97,7 +100,7 @@ func MigrateStandaloneToPackageCache(jirix *jiri.X, cache *PackageCache) error {
 
 	pkgIndex := nextCIPDPkgIndex(cipdPkgsDir)
 	adoptedInstances := make(map[string]bool)
-	pkgIndex, allSuccess := adoptCIPDPackages(jirix, standalonePkgs, instancesDir, cipdPkgsDir, pkgIndex, adoptedInstances)
+	pkgIndex, allSuccess := adoptCIPDPackages(ctx, standalonePkgs, instancesDir, cipdPkgsDir, pkgIndex, adoptedInstances)
 
 	if allSuccess {
 		jirix.Logger.Debugf("Retiring standalone .cipd directory after adoption")
@@ -115,9 +118,10 @@ func MigrateStandaloneToPackageCache(jirix *jiri.X, cache *PackageCache) error {
 // For missing destination directories whose instances exist in cache, it restores the directory
 // via local hardlinks without downloading.
 // It returns the subset of packages requiring a direct CIPD fetch (e.g. version rolls or uncached packages).
-func MigratePackageCacheToStandalone(jirix *jiri.X, activePkgs Packages, cache *PackageCache) (Packages, error) {
+func MigratePackageCacheToStandalone(ctx context.Context, activePkgs Packages, cache *PackageCache) (Packages, error) {
+	jirix := jiri.FromContext(ctx)
 	fetchPkgs := make(Packages)
-	index, err := LoadWorktreePackageIndex(jirix, activePkgs)
+	index, err := LoadWorktreePackageIndex(ctx, activePkgs)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +163,7 @@ func MigratePackageCacheToStandalone(jirix *jiri.X, activePkgs Packages, cache *
 							return err
 						}
 					}
-					if err := fixSymlinksAfterRestoration(jirix, wsDir, cache); err != nil && err != errBrokenSymlink {
+					if err := fixSymlinksAfterRestoration(ctx, wsDir, cache); err != nil && err != errBrokenSymlink {
 						return err
 					}
 					return nil
@@ -201,7 +205,8 @@ func nextCIPDPkgIndex(cipdPkgsDir string) int {
 // the central package cache `instances/<instance_id>` and `.cipd/pkgs/<index>`.
 // By deduplicating on instanceID, each instance gets a single clean slot in `.cipd/pkgs`,
 // completely avoiding duplicate directory warnings and eliminating the ~3 minute verification overhead.
-func adoptCIPDPackages(jirix *jiri.X, sourceCipdPkgsDir, instancesDir, cipdPkgsDir string, pkgIndex int, adoptedInstances map[string]bool) (int, bool) {
+func adoptCIPDPackages(ctx context.Context, sourceCipdPkgsDir, instancesDir, cipdPkgsDir string, pkgIndex int, adoptedInstances map[string]bool) (int, bool) {
+	jirix := jiri.FromContext(ctx)
 	allSuccess := true
 	pkgEntries, err := os.ReadDir(sourceCipdPkgsDir)
 	if err != nil {

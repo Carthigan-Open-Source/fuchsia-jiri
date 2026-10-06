@@ -97,7 +97,8 @@ func (c *resolveCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) sub
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *resolveCmd) run(jirix *jiri.X, args []string) error {
+func (c *resolveCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
 	manifestFiles := make([]string, 0)
 	if len(args) == 0 {
 		// Use .jiri_manifest if no manifest file path is present
@@ -107,7 +108,7 @@ func (c *resolveCmd) run(jirix *jiri.X, args []string) error {
 	}
 	if c.localManifestFlag && len(c.localManifestProjects) == 0 {
 		var err error
-		c.localManifestProjects, err = getDefaultLocalManifestProjects(jirix)
+		c.localManifestProjects, err = getDefaultLocalManifestProjects(ctx)
 		if err != nil {
 			return err
 		}
@@ -121,5 +122,5 @@ func (c *resolveCmd) run(jirix *jiri.X, args []string) error {
 	// Jiri will halt when detecting conflicts in locks. So to make it work,
 	// we need to temporarily disable the conflicts detection.
 	jirix.IgnoreLockConflicts = true
-	return project.GenerateJiriLockFile(jirix, manifestFiles, c)
+	return project.GenerateJiriLockFile(ctx, manifestFiles, c)
 }

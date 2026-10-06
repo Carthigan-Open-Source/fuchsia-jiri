@@ -54,24 +54,27 @@ func (c *statusCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subc
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func colorFormatGitLog(jirix *jiri.X, log string) string {
+func colorFormatGitLog(ctx context.Context, log string) string {
+	jirix := jiri.FromContext(ctx)
 	strs := strings.SplitN(log, " ", 2)
 	strs[0] = jirix.Color.Green(strs[0])
 	return strings.Join(strs, " ")
 }
 
-func colorFormatGitiStatusLog(jirix *jiri.X, log string) string {
+func colorFormatGitiStatusLog(ctx context.Context, log string) string {
+	jirix := jiri.FromContext(ctx)
 	strs := strings.SplitN(log, " ", 2)
 	strs[0] = jirix.Color.Red(strs[0])
 	return strings.Join(strs, " ")
 }
 
-func (c *statusCmd) run(jirix *jiri.X, args []string) error {
-	localProjects, err := project.LocalProjects(jirix, project.FastScan)
+func (c *statusCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
+	localProjects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return err
 	}
-	remoteProjects, _, _, err := project.LoadManifestFile(jirix, jirix.JiriManifestFile(), localProjects, nil)
+	remoteProjects, _, _, err := project.LoadManifestFile(ctx, jirix.JiriManifestFile(), localProjects, nil)
 	if err != nil {
 		return err
 	}
@@ -89,7 +92,7 @@ func (c *statusCmd) run(jirix *jiri.X, args []string) error {
 		}
 		return nil
 	}
-	states, err := project.GetProjectStates(jirix, localProjects, false)
+	states, err := project.GetProjectStates(ctx, localProjects, false)
 	if err != nil {
 		return err
 	}
@@ -119,21 +122,21 @@ func (c *statusCmd) run(jirix *jiri.X, args []string) error {
 			return err
 		}
 		errorMsg := fmt.Sprintf("getting status for project %s(%s)", localProject.Name, relativePath)
-		changes, headRev, extraCommits, err := c.getStatus(jirix, localProject, remoteProject, state.CurrentBranch)
+		changes, headRev, extraCommits, err := c.getStatus(ctx, localProject, remoteProject, state.CurrentBranch)
 		if err != nil {
 			jirix.Logger.Errorf("%s :%s\n\n", errorMsg, err)
 			jirix.IncrementFailures()
 			continue
 		}
 		revisionMessage := ""
-		git := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(state.Project.Path))
+		git := gitutil.New(ctx, gitutil.RootDirOpt(state.Project.Path))
 		currentLog, err := git.OneLineLog(state.CurrentBranch.Revision)
 		if err != nil {
 			jirix.Logger.Errorf("%s :%s\n\n", errorMsg, err)
 			jirix.IncrementFailures()
 			continue
 		}
-		currentLog = colorFormatGitLog(jirix, currentLog)
+		currentLog = colorFormatGitLog(ctx, currentLog)
 		if c.checkHead {
 			if headRev != state.CurrentBranch.Revision {
 				headLog, err := git.OneLineLog(headRev)
@@ -142,7 +145,7 @@ func (c *statusCmd) run(jirix *jiri.X, args []string) error {
 					jirix.IncrementFailures()
 					continue
 				}
-				headLog = colorFormatGitLog(jirix, headLog)
+				headLog = colorFormatGitLog(ctx, headLog)
 				revisionMessage = fmt.Sprintf("\n%s: %s", jirix.Color.Yellow("JIRI_HEAD"), headLog)
 				revisionMessage = fmt.Sprintf("%s\n%s: %s", revisionMessage, jirix.Color.Yellow("Current Revision"), currentLog)
 			}
@@ -159,13 +162,13 @@ func (c *statusCmd) run(jirix *jiri.X, args []string) error {
 			if len(extraCommits) != 0 {
 				fmt.Fprintf(jirix.Stdout(), "%s: %d commit(s) not merged to remote\n", jirix.Color.Yellow("Commits"), len(extraCommits))
 				for _, commitLog := range extraCommits {
-					fmt.Fprintln(jirix.Stdout(), colorFormatGitLog(jirix, commitLog))
+					fmt.Fprintln(jirix.Stdout(), colorFormatGitLog(ctx, commitLog))
 				}
 			}
 			if changes != "" {
 				changesArr := strings.Split(changes, "\n")
 				for _, change := range changesArr {
-					fmt.Fprintln(jirix.Stdout(), colorFormatGitiStatusLog(jirix, change))
+					fmt.Fprintln(jirix.Stdout(), colorFormatGitiStatusLog(ctx, change))
 				}
 			}
 			fmt.Fprintln(jirix.Stdout())
@@ -181,11 +184,11 @@ func (c *statusCmd) run(jirix *jiri.X, args []string) error {
 	return nil
 }
 
-func (c *statusCmd) getStatus(jirix *jiri.X, local project.Project, remote project.Project, currentBranch project.BranchState) (string, string, []string, error) {
+func (c *statusCmd) getStatus(ctx context.Context, local project.Project, remote project.Project, currentBranch project.BranchState) (string, string, []string, error) {
 	var extraCommits []string
 	headRev := ""
 	changes := ""
-	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(local.Path))
+	scm := gitutil.New(ctx, gitutil.RootDirOpt(local.Path))
 	var err error
 	if c.changes {
 		changes, err = scm.ShortStatus()

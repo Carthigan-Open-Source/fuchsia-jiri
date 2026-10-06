@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/jiritest"
 )
 
@@ -42,7 +43,7 @@ func TestUpdateGC(t *testing.T) {
 		rebaseTracked: true,
 	}
 
-	if err := cmd.run(fake.X, []string{}); err != nil {
+	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
 		t.Fatalf("update command failed: %v", err)
 	}
 
@@ -71,7 +72,7 @@ func TestUpdateInWorktree(t *testing.T) {
 		rebaseTracked: true,
 	}
 
-	if err := cmd.run(&wtX, []string{}); err != nil {
+	if err := cmd.run(jiri.WithX(t.Context(), &wtX), []string{}); err != nil {
 		t.Fatalf("update command in worktree failed: %v", err)
 	}
 }

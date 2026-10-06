@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/project"
 )
@@ -21,8 +22,8 @@ func TestResolveProjects(t *testing.T) {
 	if err := fakeroot.UpdateUniverse(false); err != nil {
 		t.Fatalf("%v", err)
 	}
-	localProjects, err := project.LocalProjects(fakeroot.X, project.FastScan)
-	projects, _, _, err := project.LoadManifestFile(fakeroot.X, fakeroot.X.JiriManifestFile(), localProjects, nil)
+	localProjects, err := project.LocalProjects(jiri.WithX(t.Context(), fakeroot.X), project.FastScan)
+	projects, _, _, err := project.LoadManifestFile(jiri.WithX(t.Context(), fakeroot.X), fakeroot.X.JiriManifestFile(), localProjects, nil)
 	lockPath := filepath.Join(fakeroot.X.Root, "jiri.lock")
 	cmd := resolveCmd{
 		lockFilePath:      lockPath,
@@ -30,7 +31,7 @@ func TestResolveProjects(t *testing.T) {
 		enableProjectLock: true,
 	}
 	args := []string{}
-	if err := cmd.run(fakeroot.X, args); err != nil {
+	if err := cmd.run(jiri.WithX(t.Context(), fakeroot.X), args); err != nil {
 		t.Fatalf("resolve failed due to error %v", err)
 	}
 	data, err := os.ReadFile(lockPath)
@@ -115,7 +116,7 @@ func TestResolvePackages(t *testing.T) {
 		enablePackageVersion: true,
 	}
 	args := []string{}
-	if err := cmd.run(fakeroot.X, args); err != nil {
+	if err := cmd.run(jiri.WithX(t.Context(), fakeroot.X), args); err != nil {
 		t.Fatalf("resolve failed due to error: %v", err)
 	}
 	data, err := os.ReadFile(lockPath)
@@ -221,7 +222,7 @@ func TestResolvePackagesPartial(t *testing.T) {
 		fullResolve:          false,
 	}
 	args := []string{}
-	if err := cmd.run(fakeroot.X, args); err != nil {
+	if err := cmd.run(jiri.WithX(t.Context(), fakeroot.X), args); err != nil {
 		t.Fatalf("resolve failed due to error: %v", err)
 	}
 	data, err := os.ReadFile(lockPath)

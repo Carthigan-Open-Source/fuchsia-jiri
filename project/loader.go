@@ -268,7 +268,7 @@ func newManifestLoader(localProjects Projects, update bool, file string) *loader
 // A more complex case would involve a combination of local and remote imports,
 // using the "root" attribute to change paths on the local filesystem.  In this
 // case the key will eventually expose the cycle.
-func (ld *loader) loadNoCycles(jirix *jiri.X, root, repoPath, file, ref, cycleKey string, parentImport *Import, localManifestProjects []string) error {
+func (ld *loader) loadNoCycles(ctx context.Context, root, repoPath, file, ref, cycleKey string, parentImport *Import, localManifestProjects []string) error {
 	f := file
 	if repoPath != "" {
 		f = filepath.Join(repoPath, file)
@@ -283,7 +283,7 @@ func (ld *loader) loadNoCycles(jirix *jiri.X, root, repoPath, file, ref, cycleKe
 		}
 	}
 	ld.cycleStack = append(ld.cycleStack, info)
-	if err := ld.load(jirix, root, repoPath, file, ref, parentImport, localManifestProjects); err != nil {
+	if err := ld.load(ctx, root, repoPath, file, ref, parentImport, localManifestProjects); err != nil {
 		return err
 	}
 	ld.cycleStack = ld.cycleStack[:len(ld.cycleStack)-1]
@@ -302,13 +302,15 @@ func shortFileName(root, repoPath, file, ref string) string {
 	return file
 }
 
-func (ld *loader) Load(jirix *jiri.X, root, repoPath, file, ref, cycleKey string, parentImport *Import, localManifestProjects []string) error {
+func (ld *loader) Load(ctx context.Context, root, repoPath, file, ref, cycleKey string, parentImport *Import, localManifestProjects []string) error {
+	jirix := jiri.FromContext(ctx)
 	jirix.TimerPush("load " + shortFileName(jirix.Root, repoPath, file, ref))
 	defer jirix.TimerPop()
-	return ld.loadNoCycles(jirix, root, repoPath, file, ref, cycleKey, parentImport, localManifestProjects)
+	return ld.loadNoCycles(ctx, root, repoPath, file, ref, cycleKey, parentImport, localManifestProjects)
 }
 
-func (ld *loader) cloneManifestRepo(jirix *jiri.X, remote *Import, cacheDirPath string, localManifest bool) error {
+func (ld *loader) cloneManifestRepo(ctx context.Context, remote *Import, cacheDirPath string, localManifest bool) error {
+	jirix := jiri.FromContext(ctx)
 	if !ld.update || localManifest {
 		jirix.Logger.Warningf("import %q not found locally, getting from server. Please check your manifest file (default: .jiri_manifest).\nMake sure that the 'name' attributes on the 'import' and 'project' tags match and that there is a corresponding 'project' tag for every 'import' tag.\n\n", remote.Name)
 	}
@@ -330,7 +332,7 @@ func (ld *loader) cloneManifestRepo(jirix *jiri.X, remote *Import, cacheDirPath 
 	if err := os.MkdirAll(path, 0755); err != nil {
 		return fmtError(err)
 	}
-	remoteUrl := rewriteRemote(jirix, p.Remote)
+	remoteUrl := rewriteRemote(ctx, p.Remote)
 	task := jirix.Logger.AddTaskMsg("Creating manifest: %s", remote.Name)
 	defer task.Done()
 	if cacheDirPath != "" {
@@ -338,7 +340,7 @@ func (ld *loader) cloneManifestRepo(jirix *jiri.X, remote *Import, cacheDirPath 
 		jirix.Logger.Debugf("%s", logStr)
 		task := jirix.Logger.AddTaskMsg("%s", logStr)
 		defer task.Done()
-		if err := updateOrCreateCache(jirix, cacheDirPath, remoteUrl, remote.RemoteBranch, remote.Revision, 0); err != nil {
+		if err := updateOrCreateCache(ctx, cacheDirPath, remoteUrl, remote.RemoteBranch, remote.Revision, 0); err != nil {
 			return err
 		}
 	}
@@ -349,10 +351,10 @@ func (ld *loader) cloneManifestRepo(jirix *jiri.X, remote *Import, cacheDirPath 
 	if jirix.Dissociate {
 		opts = append(opts, gitutil.DissociateOpt(true))
 	}
-	if err := clone(jirix, remoteUrl, path, opts...); err != nil {
+	if err := clone(ctx, remoteUrl, path, opts...); err != nil {
 		return err
 	}
-	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(ctx, gitutil.RootDirOpt(p.Path))
 	if filter := jirix.PartialCloneFilter(p.Remote); filter != "" && cacheDirPath != "" {
 		// Set Cache Remote
 		if err := scm.Config("extensions.partialClone", "origin"); err != nil {
@@ -365,7 +367,7 @@ func (ld *loader) cloneManifestRepo(jirix *jiri.X, remote *Import, cacheDirPath 
 
 	p.Revision = remote.Revision
 	p.RemoteBranch = remote.RemoteBranch
-	if err := checkoutHeadRevision(jirix, p, false); err != nil {
+	if err := checkoutHeadRevision(ctx, p, false); err != nil {
 		return fmt.Errorf("Not able to checkout head for %s(%s): %v", p.Name, p.Path, err)
 	}
 	ld.localProjects[remote.ProjectKey()] = p
@@ -375,7 +377,8 @@ func (ld *loader) cloneManifestRepo(jirix *jiri.X, remote *Import, cacheDirPath 
 // loadLockFile will recursively load lockfiles from dir to its parent directories until it
 // reaches $JIRI_ROOT. It will only report errors on lockfiles such as unknown format or conflating data.
 // All I/O related errors will be ignored.
-func (ld *loader) loadLockFile(jirix *jiri.X, repoPath, dir, lockFileName, ref string) error {
+func (ld *loader) loadLockFile(ctx context.Context, repoPath, dir, lockFileName, ref string) error {
+	jirix := jiri.FromContext(ctx)
 	lockfile := filepath.Join(dir, lockFileName)
 	lockKey := lockfile
 	if repoPath != "" {
@@ -386,14 +389,14 @@ func (ld *loader) loadLockFile(jirix *jiri.X, repoPath, dir, lockFileName, ref s
 	}
 
 	if !(dir == "" || dir == "." || dir == jirix.Root || dir == string(filepath.Separator)) {
-		if err := ld.loadLockFile(jirix, repoPath, filepath.Dir(dir), lockFileName, ref); err != nil {
+		if err := ld.loadLockFile(ctx, repoPath, filepath.Dir(dir), lockFileName, ref); err != nil {
 			return err
 		}
 	}
 
 	var data []byte
 	if repoPath != "" {
-		s, err := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(repoPath)).Show(ref, lockfile)
+		s, err := gitutil.New(ctx, gitutil.RootDirOpt(repoPath)).Show(ref, lockfile)
 		if err != nil {
 			// It's fine if jiri.lock cannot be find, skip this jiri.lock
 			jirix.Logger.Debugf("Could not find %q in repository %q for ref %q", lockfile, repoPath, ref)
@@ -414,7 +417,7 @@ func (ld *loader) loadLockFile(jirix *jiri.X, repoPath, dir, lockFileName, ref s
 		}
 		data = temp
 	}
-	if err := ld.parseLockData(jirix, data); err != nil {
+	if err := ld.parseLockData(ctx, data); err != nil {
 		return err
 	}
 	if repoPath == "" {
@@ -426,7 +429,8 @@ func (ld *loader) loadLockFile(jirix *jiri.X, repoPath, dir, lockFileName, ref s
 	return nil
 }
 
-func (ld *loader) parseLockData(jirix *jiri.X, data []byte) error {
+func (ld *loader) parseLockData(ctx context.Context, data []byte) error {
+	jirix := jiri.FromContext(ctx)
 	projectLocks, pkgLocks, _, err := UnmarshalLockEntries(data)
 	if err != nil {
 		return err
@@ -457,7 +461,8 @@ func (ld *loader) parseLockData(jirix *jiri.X, data []byte) error {
 	return nil
 }
 
-func (ld *loader) load(jirix *jiri.X, root, repoPath, file, ref string, parentImport *Import, localManifestProjects []string) error {
+func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, parentImport *Import, localManifestProjects []string) error {
+	jirix := jiri.FromContext(ctx)
 	f := file
 	if repoPath != "" {
 		f = filepath.Join(repoPath, file)
@@ -467,21 +472,22 @@ func (ld *loader) load(jirix *jiri.X, root, repoPath, file, ref string, parentIm
 	}
 	ld.manifests[f] = true
 
-	loadManifestAndLocks := func(jirix *jiri.X, file string) (*Manifest, error) {
+	loadManifestAndLocks := func(ctx context.Context, file string) (*Manifest, error) {
+		jirix := jiri.FromContext(ctx)
 		if repoPath == "" {
-			m, err := ManifestFromFile(jirix, file)
+			m, err := ManifestFromFile(ctx, file)
 			if err != nil {
 				return nil, fmt.Errorf("Error reading from manifest file %s %s:%s:error(%s)", repoPath, ref, file, err)
 			}
 			if jirix.LockfileEnabled {
-				if err := ld.loadLockFile(jirix, repoPath, filepath.Dir(file), jirix.LockfileName, ref); err != nil {
+				if err := ld.loadLockFile(ctx, repoPath, filepath.Dir(file), jirix.LockfileName, ref); err != nil {
 					return nil, err
 				}
 			}
 			return m, err
 		}
 		// repoPath != ""
-		s, err := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(repoPath)).Show(ref, file)
+		s, err := gitutil.New(ctx, gitutil.RootDirOpt(repoPath)).Show(ref, file)
 		if err != nil {
 			return nil, fmt.Errorf("Unable to get manifest file for %s %s:%s:error(%s)", repoPath, ref, file, err)
 		}
@@ -490,14 +496,14 @@ func (ld *loader) load(jirix *jiri.X, root, repoPath, file, ref string, parentIm
 			return nil, fmt.Errorf("Error reading from manifest file %s %s:%s:error(%s)", repoPath, ref, file, err)
 		}
 		if jirix.LockfileEnabled {
-			if err := ld.loadLockFile(jirix, repoPath, filepath.Dir(file), jirix.LockfileName, ref); err != nil {
+			if err := ld.loadLockFile(ctx, repoPath, filepath.Dir(file), jirix.LockfileName, ref); err != nil {
 				return nil, err
 			}
 		}
 		return m, nil
 	}
 
-	m, err := loadManifestAndLocks(jirix, file)
+	m, err := loadManifestAndLocks(ctx, file)
 	if err != nil {
 		return err
 	}
@@ -558,14 +564,14 @@ func (ld *loader) load(jirix *jiri.X, root, repoPath, file, ref string, parentIm
 		}
 		key := imp.ProjectKey()
 		p, ok := ld.localProjects[key]
-		cacheDirPath, err := cacheDirPathFromRemote(jirix, imp.Remote)
+		cacheDirPath, err := cacheDirPathFromRemote(ctx, imp.Remote)
 		if err != nil {
 			return err
 		}
 
 		if !ok {
 			lm := slices.Contains(localManifestProjects, imp.Name)
-			if err := ld.cloneManifestRepo(jirix, &imp, cacheDirPath, lm); err != nil {
+			if err := ld.cloneManifestRepo(ctx, &imp, cacheDirPath, lm); err != nil {
 				return err
 			}
 			p = ld.localProjects[key]
@@ -578,7 +584,7 @@ func (ld *loader) load(jirix *jiri.X, root, repoPath, file, ref string, parentIm
 		ld.importProjects[key] = p
 
 		self.addChild(ld.importTree.getNode(repoPath, imp.Manifest, ""))
-		if err := ld.loadImport(jirix, nextRoot, imp, cacheDirPath, p, localManifestProjects); err != nil {
+		if err := ld.loadImport(ctx, nextRoot, imp, cacheDirPath, p, localManifestProjects); err != nil {
 			return err
 		}
 	}
@@ -587,7 +593,7 @@ func (ld *loader) load(jirix *jiri.X, root, repoPath, file, ref string, parentIm
 	for _, local := range m.LocalImports {
 		nextFile := filepath.Join(filepath.Dir(file), local.File)
 		self.addChild(ld.importTree.getNode(repoPath, nextFile, ref))
-		if err := ld.Load(jirix, root, repoPath, nextFile, ref, "", parentImport, localManifestProjects); err != nil {
+		if err := ld.Load(ctx, root, repoPath, nextFile, ref, "", parentImport, localManifestProjects); err != nil {
 			return err
 		}
 	}
@@ -698,7 +704,8 @@ func (ld *loader) load(jirix *jiri.X, root, repoPath, file, ref string, parentIm
 	return nil
 }
 
-func (ld *loader) loadImport(jirix *jiri.X, root string, imp Import, cacheDirPath string, project Project, localManifestProjects []string) (e error) {
+func (ld *loader) loadImport(ctx context.Context, root string, imp Import, cacheDirPath string, project Project, localManifestProjects []string) (e error) {
+	jirix := jiri.FromContext(ctx)
 	lm := slices.Contains(localManifestProjects, project.Name)
 	ref := ""
 
@@ -725,14 +732,14 @@ func (ld *loader) loadImport(jirix *jiri.X, root string, imp Import, cacheDirPat
 				// local git as we anyways update all the projects later.
 				fetch := true
 				if project.Revision != "" && project.Revision != "HEAD" {
-					if _, err := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path)).Show(project.Revision, ""); err == nil {
+					if _, err := gitutil.New(ctx, gitutil.RootDirOpt(project.Path)).Show(project.Revision, ""); err == nil {
 						fetch = false
 					}
 				}
 				if fetch {
 					if cacheDirPath != "" {
-						remoteUrl := rewriteRemote(jirix, project.Remote)
-						if err := updateOrCreateCache(jirix, cacheDirPath, remoteUrl, project.RemoteBranch, project.Revision, 0); err != nil {
+						remoteUrl := rewriteRemote(ctx, project.Remote)
+						if err := updateOrCreateCache(ctx, cacheDirPath, remoteUrl, project.RemoteBranch, project.Revision, 0); err != nil {
 							return err
 						}
 					}
@@ -740,13 +747,13 @@ func (ld *loader) loadImport(jirix *jiri.X, root string, imp Import, cacheDirPat
 					// manifest later using `git show`, but don't change the
 					// current checkout state of the imported repo. That will be
 					// handled later when updating projects.
-					if err := fetchAll(jirix, project); err != nil {
+					if err := fetchAll(ctx, project); err != nil {
 						return fmt.Errorf("Fetch failed for project(%s), %s", project.Path, err)
 					}
 				}
 			} else {
 				// If not updating then try to get file from JIRI_HEAD
-				if _, err := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path)).Show("JIRI_HEAD", ""); err == nil {
+				if _, err := gitutil.New(ctx, gitutil.RootDirOpt(project.Path)).Show("JIRI_HEAD", ""); err == nil {
 					// JIRI_HEAD available, set ref
 					ref = "JIRI_HEAD"
 				}
@@ -766,12 +773,13 @@ func (ld *loader) loadImport(jirix *jiri.X, root string, imp Import, cacheDirPat
 	}
 	// Only recursively load import project's local manifest if it is explicitly passed to -local-manifest-project
 	if lm {
-		return ld.Load(jirix, root, "", filepath.Join(project.Path, imp.Manifest), "", imp.cycleKey(), &imp, localManifestProjects)
+		return ld.Load(ctx, root, "", filepath.Join(project.Path, imp.Manifest), "", imp.cycleKey(), &imp, localManifestProjects)
 	}
-	return ld.Load(jirix, root, project.Path, imp.Manifest, ref, imp.cycleKey(), &imp, localManifestProjects)
+	return ld.Load(ctx, root, project.Path, imp.Manifest, ref, imp.cycleKey(), &imp, localManifestProjects)
 }
 
-func (ld *loader) GenerateGitAttributesForProjects(jirix *jiri.X) {
+func (ld *loader) GenerateGitAttributesForProjects(ctx context.Context) {
+	jirix := jiri.FromContext(ctx)
 	ld.importTree.buildImportAttributes()
 	for k, v := range ld.Projects {
 		if treeNode, ok := ld.importTree.projectKeyMap[k]; ok {

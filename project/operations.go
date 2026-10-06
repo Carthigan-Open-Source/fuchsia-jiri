@@ -39,11 +39,11 @@ type operation interface {
 	// Kind returns the kind of operation.
 	Kind() string
 	// Run executes the operation.
-	Run(jirix *jiri.X) error
+	Run(ctx context.Context) error
 	// String returns a string representation of the operation.
 	String() string
 	// Test checks whether the operation would fail.
-	Test(jirix *jiri.X) error
+	Test(ctx context.Context) error
 	// Source returns the original path of the Project.
 	Source() string
 	// Destination returns the future path of the Project.
@@ -85,10 +85,11 @@ func (op createOperation) Kind() string {
 	return createOpKind
 }
 
-func (op createOperation) checkoutProject(jirix *jiri.X, cache string) error {
+func (op createOperation) checkoutProject(ctx context.Context, cache string) error {
+	jirix := jiri.FromContext(ctx)
 	var err error
-	remote := rewriteRemote(jirix, op.project.Remote)
-	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(op.project.Path))
+	remote := rewriteRemote(ctx, op.project.Remote)
+	scm := gitutil.New(ctx, gitutil.RootDirOpt(op.project.Path))
 	// Hack to make fuchsia.git happen
 	if op.destination == jirix.Root {
 		if err = scm.Init(op.destination); err != nil {
@@ -123,7 +124,7 @@ func (op createOperation) checkoutProject(jirix *jiri.X, cache string) error {
 				return err
 			}
 		}
-		if err = fetchAll(jirix, op.project); err != nil {
+		if err = fetchAll(ctx, op.project); err != nil {
 			return err
 		}
 
@@ -136,7 +137,7 @@ func (op createOperation) checkoutProject(jirix *jiri.X, cache string) error {
 			// https://github.com/git/git/blob/main/builtin/clone.c#L1399 for
 			// more details.
 			opts := []gitutil.RepackOpt{gitutil.RepackAllOpt(true), gitutil.RemoveRedundantOpt(true)}
-			if err := gitutil.New(jiri.WithX(context.TODO(), jirix)).Repack(opts...); err != nil {
+			if err := gitutil.New(ctx).Repack(opts...); err != nil {
 				return err
 			}
 			if err := os.Remove(filepath.Join(op.destination, ".git/objects/info/alternates")); err != nil {
@@ -169,7 +170,7 @@ func (op createOperation) checkoutProject(jirix *jiri.X, cache string) error {
 		if jirix.Dissociate {
 			opts = append(opts, gitutil.DissociateOpt(true))
 		}
-		if err = clone(jirix, r, op.destination, opts...); err != nil {
+		if err = clone(ctx, r, op.destination, opts...); err != nil {
 			return err
 		}
 	}
@@ -178,18 +179,18 @@ func (op createOperation) checkoutProject(jirix *jiri.X, cache string) error {
 		return fmtError(err)
 	}
 
-	if err := checkoutHeadRevision(jirix, op.project, false); err != nil {
+	if err := checkoutHeadRevision(ctx, op.project, false); err != nil {
 		return err
 	}
 
-	if err := writeMetadata(jirix, op.project, op.project.Path); err != nil {
+	if err := writeMetadata(ctx, op.project, op.project.Path); err != nil {
 		return err
 	}
 	// Delete initial branch(es)
 	if branches, _, err := scm.GetBranches(); err != nil {
 		jirix.Logger.Warningf("not able to get branches for newly created project %s(%s)\n\n", op.project.Name, op.project.Path)
 	} else {
-		scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(op.project.Path))
+		scm := gitutil.New(ctx, gitutil.RootDirOpt(op.project.Path))
 		for _, b := range branches {
 			if err := scm.DeleteBranch(b); err != nil {
 				jirix.Logger.Warningf("not able to delete branch %s for project %s(%s)\n\n", b, op.project.Name, op.project.Path)
@@ -199,7 +200,8 @@ func (op createOperation) checkoutProject(jirix *jiri.X, cache string) error {
 	return nil
 }
 
-func (op createOperation) Run(jirix *jiri.X) (e error) {
+func (op createOperation) Run(ctx context.Context) (e error) {
+	jirix := jiri.FromContext(ctx)
 	path, perm := filepath.Dir(op.destination), os.FileMode(0755)
 
 	// Check the local file system.
@@ -225,7 +227,7 @@ func (op createOperation) Run(jirix *jiri.X) (e error) {
 		}
 	}
 
-	cache, err := op.project.CacheDirPath(jirix)
+	cache, err := op.project.CacheDirPath(ctx)
 	if err != nil {
 		return err
 	}
@@ -233,7 +235,7 @@ func (op createOperation) Run(jirix *jiri.X) (e error) {
 		cache = ""
 	}
 
-	if err := op.checkoutProject(jirix, cache); err != nil {
+	if err := op.checkoutProject(ctx, cache); err != nil {
 		if op.destination != jirix.Root {
 			if err := os.RemoveAll(op.destination); err != nil {
 				jirix.Logger.Warningf("Not able to remove %q after create failed: %s", op.destination, err)
@@ -249,7 +251,7 @@ func (op createOperation) String() string {
 	return fmt.Sprintf("create project %q in %q and advance it to %q", op.project.Name, op.destination, fmtRevision(op.project.Revision))
 }
 
-func (op createOperation) Test(jirix *jiri.X) error {
+func (op createOperation) Test(ctx context.Context) error {
 	return nil
 }
 
@@ -262,7 +264,8 @@ func (op deleteOperation) Kind() string {
 	return deleteOpKind
 }
 
-func (op deleteOperation) Run(jirix *jiri.X) error {
+func (op deleteOperation) Run(ctx context.Context) error {
+	jirix := jiri.FromContext(ctx)
 	if op.source == jirix.Root {
 		jirix.Logger.Warningf("Project %s(%s) won't be deleted as it is the Jiri root directory\n\n", op.project.Name, op.source)
 		return nil
@@ -273,7 +276,7 @@ func (op deleteOperation) Run(jirix *jiri.X) error {
 	}
 	// Never delete projects with non-main branches, uncommitted work,
 	// untracked content, or active worktrees.
-	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(op.project.Path))
+	scm := gitutil.New(ctx, gitutil.RootDirOpt(op.project.Path))
 	branches, _, err := scm.GetBranches()
 	if err != nil {
 		return fmt.Errorf("Cannot get branches for project %q: %s", op.Project().Name, err)
@@ -290,13 +293,13 @@ func (op deleteOperation) Run(jirix *jiri.X) error {
 		}
 	}
 
-	hasWts, err := hasWorktrees(jirix, op.project)
+	hasWts, err := hasWorktrees(ctx, op.project)
 	if err != nil {
 		return err
 	}
 
 	if extraBranches || dirty || hasWts {
-		gitDir, err := op.project.AbsoluteGitDir(jirix)
+		gitDir, err := op.project.AbsoluteGitDir(ctx)
 		if err != nil {
 			return err
 		}
@@ -319,10 +322,11 @@ func (op deleteOperation) Run(jirix *jiri.X) error {
 	if err := os.RemoveAll(op.source); err != nil {
 		return fmtError(err)
 	}
-	return removeEmptyParents(jirix, path.Dir(op.source))
+	return removeEmptyParents(ctx, path.Dir(op.source))
 }
 
-func removeEmptyParents(jirix *jiri.X, dir string) error {
+func removeEmptyParents(ctx context.Context, dir string) error {
+	jirix := jiri.FromContext(ctx)
 	isEmpty := func(name string) (bool, error) {
 		f, err := os.Open(name)
 		if err != nil {
@@ -351,13 +355,13 @@ func removeEmptyParents(jirix *jiri.X, dir string) error {
 			return err
 		}
 		jirix.Logger.Debugf("gc deleted empty parent directory: %v", dir)
-		return removeEmptyParents(jirix, path.Dir(dir))
+		return removeEmptyParents(ctx, path.Dir(dir))
 	}
 	return nil
 }
 
-func hasWorktrees(jirix *jiri.X, proj Project) (bool, error) {
-	gitDir, err := proj.AbsoluteGitDir(jirix)
+func hasWorktrees(ctx context.Context, proj Project) (bool, error) {
+	gitDir, err := proj.AbsoluteGitDir(ctx)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
@@ -370,7 +374,7 @@ func hasWorktrees(jirix *jiri.X, proj Project) (bool, error) {
 	// up. Pruning ensures we don't have false positives when checking for
 	// active worktrees, allowing Jiri to correctly GC the parent repository
 	// when all worktrees are gone.
-	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(proj.Path))
+	scm := gitutil.New(ctx, gitutil.RootDirOpt(proj.Path))
 	if err := scm.WorktreePrune(); err != nil {
 		return false, err
 	}
@@ -391,7 +395,7 @@ func (op deleteOperation) String() string {
 	return fmt.Sprintf("delete project %q from %q", op.project.Name, op.source)
 }
 
-func (op deleteOperation) Test(jirix *jiri.X) error {
+func (op deleteOperation) Test(ctx context.Context) error {
 	if _, err := os.Stat(op.source); err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("cannot delete %q as it does not exist", op.source)
@@ -414,28 +418,29 @@ func (op moveOperation) Kind() string {
 	return moveOpKind
 }
 
-func (op moveOperation) Run(jirix *jiri.X) error {
+func (op moveOperation) Run(ctx context.Context) error {
+	jirix := jiri.FromContext(ctx)
 	if op.project.LocalConfig.Ignore {
 		jirix.Logger.Warningf("Project %s(%s) won't be moved or updated  due to its local-config\n\n", op.project.Name, op.source)
 		return nil
 	}
 	// If it was nested project it might have been moved with its parent project
 	if op.source != op.destination {
-		if err := renameDir(jirix, op.source, op.destination); err != nil {
+		if err := renameDir(ctx, op.source, op.destination); err != nil {
 			return fmtError(err)
 		}
 	}
-	if err := syncProjectMaster(jirix, op.project, op.state, op.rebaseTracked, op.rebaseUntracked, op.rebaseAll, op.snapshot); err != nil {
+	if err := syncProjectMaster(ctx, op.project, op.state, op.rebaseTracked, op.rebaseUntracked, op.rebaseAll, op.snapshot); err != nil {
 		return err
 	}
-	return writeMetadata(jirix, op.project, op.project.Path)
+	return writeMetadata(ctx, op.project, op.project.Path)
 }
 
 func (op moveOperation) String() string {
 	return fmt.Sprintf("move project %q located in %q to %q and advance it to %q", op.project.Name, op.source, op.destination, fmtRevision(op.project.Revision))
 }
 
-func (op moveOperation) Test(jirix *jiri.X) error {
+func (op moveOperation) Test(ctx context.Context) error {
 	if _, err := os.Stat(op.source); err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("cannot move %q to %q as the source does not exist", op.source, op.destination)
@@ -496,20 +501,21 @@ func (op changeRemoteOperation) Kind() string {
 	return changeRemoteOpKind
 }
 
-func (op changeRemoteOperation) Run(jirix *jiri.X) error {
+func (op changeRemoteOperation) Run(ctx context.Context) error {
+	jirix := jiri.FromContext(ctx)
 	if op.project.LocalConfig.Ignore || op.project.LocalConfig.NoUpdate {
 		jirix.Logger.Warningf("Project %s(%s) won't be updated due to its local-config. It has a changed remote\n\n", op.project.Name, op.project.Path)
 		return nil
 	}
-	git := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(op.project.Path))
+	git := gitutil.New(ctx, gitutil.RootDirOpt(op.project.Path))
 	tempRemote := "new-remote-origin"
-	remote := rewriteRemote(jirix, op.project.Remote)
+	remote := rewriteRemote(ctx, op.project.Remote)
 	if err := git.AddRemote(tempRemote, remote); err != nil {
 		return err
 	}
 	defer git.DeleteRemote(tempRemote)
 
-	if err := fetch(jirix, op.project.Path, tempRemote); err != nil {
+	if err := fetch(ctx, op.project.Path, tempRemote); err != nil {
 		return err
 	}
 
@@ -540,22 +546,22 @@ func (op changeRemoteOperation) Run(jirix *jiri.X) error {
 		return err
 	}
 
-	if err := fetch(jirix, op.project.Path, "", gitutil.AllOpt(true), gitutil.PruneOpt(true)); err != nil {
+	if err := fetch(ctx, op.project.Path, "", gitutil.AllOpt(true), gitutil.PruneOpt(true)); err != nil {
 		return err
 	}
 
-	if err := syncProjectMaster(jirix, op.project, op.state, op.rebaseTracked, op.rebaseUntracked, op.rebaseAll, op.snapshot); err != nil {
+	if err := syncProjectMaster(ctx, op.project, op.state, op.rebaseTracked, op.rebaseUntracked, op.rebaseAll, op.snapshot); err != nil {
 		return err
 	}
 
-	return writeMetadata(jirix, op.project, op.project.Path)
+	return writeMetadata(ctx, op.project, op.project.Path)
 }
 
 func (op changeRemoteOperation) String() string {
 	return fmt.Sprintf("Change remote of project %q to %q and update it to %q", op.project.Name, op.project.Remote, fmtRevision(op.project.Revision))
 }
 
-func (op changeRemoteOperation) Test(jirix *jiri.X) error {
+func (op changeRemoteOperation) Test(ctx context.Context) error {
 	return nil
 }
 
@@ -572,18 +578,18 @@ func (op updateOperation) Kind() string {
 	return updateOpKind
 }
 
-func (op updateOperation) Run(jirix *jiri.X) error {
-	if err := syncProjectMaster(jirix, op.project, op.state, op.rebaseTracked, op.rebaseUntracked, op.rebaseAll, op.snapshot); err != nil {
+func (op updateOperation) Run(ctx context.Context) error {
+	if err := syncProjectMaster(ctx, op.project, op.state, op.rebaseTracked, op.rebaseUntracked, op.rebaseAll, op.snapshot); err != nil {
 		return err
 	}
-	return writeMetadata(jirix, op.project, op.project.Path)
+	return writeMetadata(ctx, op.project, op.project.Path)
 }
 
 func (op updateOperation) String() string {
 	return fmt.Sprintf("advance/rebase project %q located in %q to %q", op.project.Name, op.source, fmtRevision(op.project.Revision))
 }
 
-func (op updateOperation) Test(jirix *jiri.X) error {
+func (op updateOperation) Test(ctx context.Context) error {
 	return nil
 }
 
@@ -597,15 +603,15 @@ func (op nullOperation) Kind() string {
 	return nullOpKind
 }
 
-func (op nullOperation) Run(jirix *jiri.X) error {
-	return writeMetadata(jirix, op.project, op.project.Path)
+func (op nullOperation) Run(ctx context.Context) error {
+	return writeMetadata(ctx, op.project, op.project.Path)
 }
 
 func (op nullOperation) String() string {
 	return fmt.Sprintf("project %q located in %q at revision %q is up-to-date", op.project.Name, op.source, fmtRevision(op.project.Revision))
 }
 
-func (op nullOperation) Test(jirix *jiri.X) error {
+func (op nullOperation) Test(ctx context.Context) error {
 	return nil
 }
 
@@ -739,7 +745,7 @@ func (ops operations) Swap(i, j int) {
 // operations that describe the actions needed to update the target
 // projects.
 func computeOperations(
-	jirix *jiri.X,
+	ctx context.Context,
 	localProjects,
 	remoteProjects Projects,
 	states map[ProjectKey]*ProjectState,
@@ -783,7 +789,7 @@ func computeOperations(
 		if s, ok := states[key]; ok {
 			state = s
 		}
-		result = append(result, computeOp(jirix, local, remote, state, rebaseTracked, rebaseUntracked, rebaseAll, snapshot))
+		result = append(result, computeOp(ctx, local, remote, state, rebaseTracked, rebaseUntracked, rebaseAll, snapshot))
 	}
 	sort.Sort(result)
 	return result, nil
@@ -838,7 +844,8 @@ func getProjectsToSkip(allProjects []Project, remoteProjects Projects, localMani
 	return skipProjects, nil
 }
 
-func computeOp(jirix *jiri.X, local, remote *Project, state *ProjectState, rebaseTracked, rebaseUntracked, rebaseAll, snapshot bool) operation {
+func computeOp(ctx context.Context, local, remote *Project, state *ProjectState, rebaseTracked, rebaseUntracked, rebaseAll, snapshot bool) operation {
+	jirix := jiri.FromContext(ctx)
 	switch {
 	case local == nil && remote != nil:
 		return createOperation{commonOperation{
@@ -932,7 +939,8 @@ func computeOp(jirix *jiri.X, local, remote *Project, state *ProjectState, rebas
 }
 
 // This function creates worktree and runs create operation in parallel
-func runCreateOperations(jirix *jiri.X, ops []createOperation) error {
+func runCreateOperations(ctx context.Context, ops []createOperation) error {
+	jirix := jiri.FromContext(ctx)
 	jirix.TimerPush("create operations")
 	defer jirix.TimerPop()
 	count := len(ops)
@@ -987,7 +995,7 @@ func runCreateOperations(jirix *jiri.X, ops []createOperation) error {
 			logMsg := fmt.Sprintf("Creating project %q", op.Project().Name)
 			task := jirix.Logger.AddTaskMsg("%s", logMsg)
 			jirix.Logger.Debugf("%v", op)
-			if err := op.Run(jirix); err != nil {
+			if err := op.Run(ctx); err != nil {
 				task.Done()
 				errs <- fmt.Errorf("%s: %s", logMsg, err)
 				return
@@ -1062,7 +1070,8 @@ func (p *PathTrie) Insert(path string) {
 	}
 }
 
-func runDeleteOperations(jirix *jiri.X, ops []deleteOperation, gc bool) error {
+func runDeleteOperations(ctx context.Context, ops []deleteOperation, gc bool) error {
+	jirix := jiri.FromContext(ctx)
 	jirix.TimerPush("delete operations")
 	defer jirix.TimerPop()
 	if len(ops) == 0 {
@@ -1097,7 +1106,7 @@ func runDeleteOperations(jirix *jiri.X, ops []deleteOperation, gc bool) error {
 		logMsg := fmt.Sprintf("Deleting project %q", op.Project().Name)
 		task := jirix.Logger.AddTaskMsg("%s", logMsg)
 		jirix.Logger.Debugf("%s", op)
-		if err := op.Run(jirix); err != nil {
+		if err := op.Run(ctx); err != nil {
 			task.Done()
 			return fmt.Errorf("%s: %s", logMsg, err)
 		}
@@ -1112,7 +1121,8 @@ func runDeleteOperations(jirix *jiri.X, ops []deleteOperation, gc bool) error {
 	return nil
 }
 
-func runMoveOperations(jirix *jiri.X, ops []moveOperation) error {
+func runMoveOperations(ctx context.Context, ops []moveOperation) error {
+	jirix := jiri.FromContext(ctx)
 	jirix.TimerPush("move operations")
 	defer jirix.TimerPop()
 	parentSrcPath := ""
@@ -1127,7 +1137,7 @@ func runMoveOperations(jirix *jiri.X, ops []moveOperation) error {
 		logMsg := fmt.Sprintf("Moving and updating project %q", op.Project().Name)
 		task := jirix.Logger.AddTaskMsg("%s", logMsg)
 		jirix.Logger.Debugf("%s", op)
-		if err := op.Run(jirix); err != nil {
+		if err := op.Run(ctx); err != nil {
 			task.Done()
 			return fmt.Errorf("%s: %s", logMsg, err)
 		}
@@ -1136,14 +1146,15 @@ func runMoveOperations(jirix *jiri.X, ops []moveOperation) error {
 	return nil
 }
 
-func runCommonOperations(jirix *jiri.X, ops operations, loglevel log.LogLevel) error {
+func runCommonOperations(ctx context.Context, ops operations, loglevel log.LogLevel) error {
+	jirix := jiri.FromContext(ctx)
 	jirix.TimerPush("common operations")
 	defer jirix.TimerPop()
 	for _, op := range ops {
 		logMsg := fmt.Sprintf("Updating project %q", op.Project().Name)
 		task := jirix.Logger.AddTaskMsg("%s", logMsg)
 		jirix.Logger.Logf(loglevel, "%s", op)
-		if err := op.Run(jirix); err != nil {
+		if err := op.Run(ctx); err != nil {
 			task.Done()
 			return fmt.Errorf("%s: %s", logMsg, err)
 		}
@@ -1152,7 +1163,8 @@ func runCommonOperations(jirix *jiri.X, ops operations, loglevel log.LogLevel) e
 	return nil
 }
 
-func renameDir(jirix *jiri.X, src, dst string) error {
+func renameDir(ctx context.Context, src, dst string) error {
+	jirix := jiri.FromContext(ctx)
 	// Parent directory permissions
 	perm := os.FileMode(0755)
 	swapDir := jirix.SwapDir()
@@ -1171,7 +1183,7 @@ func renameDir(jirix *jiri.X, src, dst string) error {
 		return err
 	}
 
-	if err := removeEmptyParents(jirix, dst); err != nil {
+	if err := removeEmptyParents(ctx, dst); err != nil {
 		jirix.Logger.Tracef("Could not remove empty directories for %s", dst)
 	}
 

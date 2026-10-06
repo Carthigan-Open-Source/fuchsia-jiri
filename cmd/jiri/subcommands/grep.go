@@ -81,7 +81,8 @@ func (c *grepCmd) buildFlags() []string {
 	return args
 }
 
-func (c *grepCmd) doGrep(jirix *jiri.X, args []string) ([]string, error) {
+func (c *grepCmd) doGrep(ctx context.Context, args []string) ([]string, error) {
+	jirix := jiri.FromContext(ctx)
 	var pathSpecs []string
 	lenArgs := len(args)
 	if lenArgs > 0 {
@@ -111,7 +112,7 @@ func (c *grepCmd) doGrep(jirix *jiri.X, args []string) ([]string, error) {
 		return nil, jirix.UsageErrorf("grep requires one argument")
 	}
 
-	projects, err := project.LocalProjects(jirix, project.FastScan)
+	projects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +139,7 @@ func (c *grepCmd) doGrep(jirix *jiri.X, args []string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		git := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path))
+		git := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
 		lines, err := git.Grep(query, pathSpecs, flags...)
 		if err != nil {
 			continue
@@ -153,8 +154,9 @@ func (c *grepCmd) doGrep(jirix *jiri.X, args []string) ([]string, error) {
 	return results, nil
 }
 
-func (c *grepCmd) run(jirix *jiri.X, args []string) error {
-	lines, err := c.doGrep(jirix, args)
+func (c *grepCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
+	lines, err := c.doGrep(ctx, args)
 	if err != nil {
 		return err
 	}

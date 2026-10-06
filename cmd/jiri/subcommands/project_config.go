@@ -44,13 +44,13 @@ func (c *projectConfigCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...an
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *projectConfigCmd) run(jirix *jiri.X, args []string) error {
-	p, err := currentProject(jirix)
+func (c *projectConfigCmd) run(ctx context.Context, args []string) error {
+	p, err := currentProject(ctx)
 	if err != nil {
 		return err
 	}
 	if c.ignore == "" && c.noUpdate == "" && c.noRebase == "" {
-		displayConfig(jirix, p.LocalConfig)
+		displayConfig(ctx, p.LocalConfig)
 		return nil
 	}
 	lc := p.LocalConfig
@@ -63,7 +63,7 @@ func (c *projectConfigCmd) run(jirix *jiri.X, args []string) error {
 	if err := setBoolVar(c.noRebase, &lc.NoRebase, "no-rebase"); err != nil {
 		return err
 	}
-	return project.WriteLocalConfig(jirix, p, lc)
+	return project.WriteLocalConfig(ctx, p, lc)
 }
 
 func setBoolVar(value string, b *bool, flagName string) error {
@@ -78,7 +78,8 @@ func setBoolVar(value string, b *bool, flagName string) error {
 	return nil
 }
 
-func displayConfig(jirix *jiri.X, lc project.LocalConfig) {
+func displayConfig(ctx context.Context, lc project.LocalConfig) {
+	jirix := jiri.FromContext(ctx)
 	fmt.Fprintf(jirix.Stdout(), "Config:\n")
 	fmt.Fprintf(jirix.Stdout(), "ignore: %t\n", lc.Ignore)
 	fmt.Fprintf(jirix.Stdout(), "no-update: %t\n", lc.NoUpdate)

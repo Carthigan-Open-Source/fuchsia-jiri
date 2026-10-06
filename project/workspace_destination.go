@@ -5,6 +5,7 @@
 package project
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/osutil"
 )
 
@@ -155,7 +157,7 @@ func (d WorkspaceDestination) Link(wsRoot string, cache *PackageCache) error {
 		}
 	}
 
-	if err := fixSymlinksAfterRestoration(cache.jirix, destDir, cache); err != nil && err != errBrokenSymlink {
+	if err := fixSymlinksAfterRestoration(jiri.WithX(context.TODO(), cache.jirix), destDir, cache); err != nil && err != errBrokenSymlink {
 		return err
 	}
 

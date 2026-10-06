@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -57,7 +58,7 @@ path-2 manifest public
 		t.Errorf("%v", err)
 	}
 
-	localProjects, err := project.LocalProjects(fakeroot.X, project.FullScan)
+	localProjects, err := project.LocalProjects(jiri.WithX(t.Context(), fakeroot.X), project.FullScan)
 	if err != nil {
 		t.Errorf("scanning local fake project failed due to error %v", err)
 	}
@@ -74,7 +75,7 @@ path-2 manifest public
 	tempDir := t.TempDir()
 
 	flags := &genGitModuleCmd{genScript: path.Join(tempDir, "setup.sh")}
-	err = flags.run(fakeroot.X, []string{
+	err = flags.run(jiri.WithX(t.Context(), fakeroot.X), []string{
 		path.Join(tempDir, ".gitmodules"),
 		path.Join(tempDir, ".gitattributes"),
 	})

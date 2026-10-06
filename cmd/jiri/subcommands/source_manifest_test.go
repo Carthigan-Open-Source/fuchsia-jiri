@@ -51,9 +51,9 @@ func TestSourceManifest(t *testing.T) {
 	// Create initial commits in the remote projects and use UpdateUniverse()
 	// to mirror them locally.
 	for i := 0; i < numProjects; i++ {
-		writeReadme(t, fake.X, fake.Projects[remoteProjectName(i)], fmt.Sprintf("proj %d", i))
+		writeReadme(t, jiri.WithX(t.Context(), fake.X), fake.Projects[remoteProjectName(i)], fmt.Sprintf("proj %d", i))
 	}
-	if err := project.UpdateUniverse(fake.X, project.UpdateUniverseParams{
+	if err := project.UpdateUniverse(jiri.WithX(t.Context(), fake.X), project.UpdateUniverseParams{
 		GC:                   true,
 		RunHooks:             true,
 		FetchPackages:        true,
@@ -64,7 +64,7 @@ func TestSourceManifest(t *testing.T) {
 	}
 
 	// test when current revision is not in any branch
-	writeReadme(t, fake.X, filepath.Join(fake.X.Root, localProjectName(3)), "file")
+	writeReadme(t, jiri.WithX(t.Context(), fake.X), filepath.Join(fake.X.Root, localProjectName(3)), "file")
 
 	// Get local revision
 	paths := []string{"manifest"}
@@ -91,7 +91,7 @@ func TestSourceManifest(t *testing.T) {
 	}
 	defer os.Remove(smTmpfile.Name())
 
-	if err := (&sourceManifestCmd{}).run(fake.X, []string{smTmpfile.Name()}); err != nil {
+	if err := (&sourceManifestCmd{}).run(jiri.WithX(t.Context(), fake.X), []string{smTmpfile.Name()}); err != nil {
 		t.Fatalf("%s", err)
 	}
 

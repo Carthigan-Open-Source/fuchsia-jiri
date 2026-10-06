@@ -93,14 +93,14 @@ func NewCommander(args []string) (*subcommands.Commander, error) {
 //	func (c *fooCmd) run(jirix *jiri.X, args []string) error {
 //		// ... actual implementation of the command
 //	}
-func executeWrapper(ctx context.Context, f func(jirix *jiri.X, args []string) error, topLevelFlags jiri.TopLevelFlags, args []string) subcommands.ExitStatus {
+func executeWrapper(ctx context.Context, f func(ctx context.Context, args []string) error, topLevelFlags jiri.TopLevelFlags, args []string) subcommands.ExitStatus {
 	err := func() error {
 		jirix, err := jiri.NewXFromContext(ctx, topLevelFlags)
 		if err != nil {
 			return err
 		}
 		defer jirix.RunCleanup()
-		return f(jirix, args)
+		return f(jiri.WithX(ctx, jirix), args)
 	}()
 	return errToExitStatus(ctx, err)
 }
@@ -110,14 +110,14 @@ func executeWrapper(ctx context.Context, f func(jirix *jiri.X, args []string) er
 //
 // CAUTION: This should ONLY be used for commands (such as "selfupdate") that are
 // intended to run anywhere, including outside a Jiri checkout.
-func executeWithoutRootWrapper(ctx context.Context, f func(jirix *jiri.X, args []string) error, topLevelFlags jiri.TopLevelFlags, args []string) subcommands.ExitStatus {
+func executeWithoutRootWrapper(ctx context.Context, f func(ctx context.Context, args []string) error, topLevelFlags jiri.TopLevelFlags, args []string) subcommands.ExitStatus {
 	err := func() error {
 		jirix, err := jiri.NewXFromContextWithoutRoot(ctx, topLevelFlags)
 		if err != nil {
 			return err
 		}
 		defer jirix.RunCleanup()
-		return f(jirix, args)
+		return f(jiri.WithX(ctx, jirix), args)
 	}()
 	return errToExitStatus(ctx, err)
 }

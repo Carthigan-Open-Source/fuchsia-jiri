@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cipd"
 	"go.fuchsia.dev/jiri/jiritest"
 )
@@ -61,7 +62,7 @@ func TestManifest(t *testing.T) {
 		// Set up a fake Jiri root to pass to our command.
 		fake := jiritest.NewFakeJiriRoot(t)
 
-		stdout, _, err := collectStdio(fake.X, args, cmd.run)
+		stdout, _, err := collectStdio(jiri.WithX(t.Context(), fake.X), args, cmd.run)
 		return stdout, err
 	}
 

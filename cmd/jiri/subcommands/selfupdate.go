@@ -10,7 +10,6 @@ import (
 	"fmt"
 
 	"github.com/google/subcommands"
-	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/selfupdate"
 )
 
@@ -34,12 +33,12 @@ func (c *selfUpdateCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) 
 	return executeWithoutRootWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *selfUpdateCmd) run(jirix *jiri.X, args []string) error {
+func (c *selfUpdateCmd) run(ctx context.Context, args []string) error {
 	if len(args) > 0 {
 		return fmt.Errorf("unexpected number of arguments")
 	}
 
-	if err := selfupdate.Update(jiri.WithX(context.TODO(), jirix), true); err != nil {
+	if err := selfupdate.Update(ctx, true); err != nil {
 		return fmt.Errorf("Update failed: %s", err)
 	}
 	fmt.Println("Tool updated.")

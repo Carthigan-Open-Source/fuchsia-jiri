@@ -57,7 +57,8 @@ func (c *branchCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subc
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *branchCmd) run(jirix *jiri.X, args []string) error {
+func (c *branchCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
 	branch := ""
 	if len(args) > 1 {
 		return jirix.UsageErrorf("Please provide only one branch")
@@ -68,24 +69,25 @@ func (c *branchCmd) run(jirix *jiri.X, args []string) error {
 		if branch == "" {
 			return jirix.UsageErrorf("Please provide branch to delete")
 		}
-		return c.deleteBranches(jirix, branch)
+		return c.deleteBranches(ctx, branch)
 	}
 	if c.deleteMergedCLs {
-		return c.deleteMergedBranches(jirix, branch, true)
+		return c.deleteMergedBranches(ctx, branch, true)
 	}
 	if c.deleteMerged {
-		return c.deleteMergedBranches(jirix, branch, false)
+		return c.deleteMergedBranches(ctx, branch, false)
 	}
-	return c.displayProjects(jirix, branch)
+	return c.displayProjects(ctx, branch)
 }
 
-func (c *branchCmd) displayProjects(jirix *jiri.X, branch string) error {
-	localProjects, err := project.LocalProjects(jirix, project.FastScan)
+func (c *branchCmd) displayProjects(ctx context.Context, branch string) error {
+	jirix := jiri.FromContext(ctx)
+	localProjects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return err
 	}
 	jirix.TimerPush("Get states")
-	states, err := project.GetProjectStates(jirix, localProjects, false)
+	states, err := project.GetProjectStates(ctx, localProjects, false)
 	if err != nil {
 		return err
 	}
@@ -141,8 +143,9 @@ var (
 	changeIDRE = regexp.MustCompile("Change-Id: (I[0123456789abcdefABCDEF]{40})")
 )
 
-func (c *branchCmd) deleteMergedBranches(jirix *jiri.X, branchToDelete string, deleteMergedCls bool) error {
-	localProjects, err := project.LocalProjects(jirix, project.FastScan)
+func (c *branchCmd) deleteMergedBranches(ctx context.Context, branchToDelete string, deleteMergedCls bool) error {
+	jirix := jiri.FromContext(ctx)
+	localProjects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return err
 	}
@@ -150,13 +153,13 @@ func (c *branchCmd) deleteMergedBranches(jirix *jiri.X, branchToDelete string, d
 	cDir := jirix.Cwd
 
 	jirix.TimerPush("Get states")
-	states, err := project.GetProjectStates(jirix, localProjects, false)
+	states, err := project.GetProjectStates(ctx, localProjects, false)
 	if err != nil {
 		return err
 	}
 	jirix.TimerPop()
 
-	remoteProjects, _, _, err := project.LoadManifestFile(jirix, jirix.JiriManifestFile(), localProjects, nil)
+	remoteProjects, _, _, err := project.LoadManifestFile(ctx, jirix.JiriManifestFile(), localProjects, nil)
 	if err != nil {
 		return err
 	}
@@ -178,9 +181,9 @@ func (c *branchCmd) deleteMergedBranches(jirix *jiri.X, branchToDelete string, d
 			return
 		}
 
-		deletedBranches, multiErr := c.deleteProjectMergedBranches(jirix, state.Project, remote, relativePath, branchToDelete)
+		deletedBranches, multiErr := c.deleteProjectMergedBranches(ctx, state.Project, remote, relativePath, branchToDelete)
 		if deleteMergedCls {
-			deletedBranches2, err2 := c.deleteProjectMergedClsBranches(jirix, state.Project, remote, relativePath, branchToDelete)
+			deletedBranches2, err2 := c.deleteProjectMergedClsBranches(ctx, state.Project, remote, relativePath, branchToDelete)
 			for b, h := range deletedBranches2 {
 				deletedBranches[b] = h
 			}
@@ -236,7 +239,8 @@ func (c *branchCmd) deleteMergedBranches(jirix *jiri.X, branchToDelete string, d
 	return nil
 }
 
-func (c *branchCmd) deleteProjectMergedClsBranches(jirix *jiri.X, local project.Project, remote project.Project, relativePath, branchToDelete string) (map[string]string, error) {
+func (c *branchCmd) deleteProjectMergedClsBranches(ctx context.Context, local project.Project, remote project.Project, relativePath, branchToDelete string) (map[string]string, error) {
+	jirix := jiri.FromContext(ctx)
 	deletedBranches := make(map[string]string)
 	var retErr error
 	if remote.GerritHost == "" {
@@ -247,8 +251,8 @@ func (c *branchCmd) deleteProjectMergedClsBranches(jirix *jiri.X, local project.
 		retErr = errors.Join(retErr, err)
 		return nil, retErr
 	}
-	gerrit := gerrit.New(jiri.WithX(context.TODO(), jirix), hostURL)
-	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(local.Path))
+	gerrit := gerrit.New(ctx, hostURL)
+	scm := gitutil.New(ctx, gitutil.RootDirOpt(local.Path))
 	branches, err := scm.GetAllBranchesInfo()
 	if err != nil {
 		retErr = errors.Join(retErr, err)
@@ -361,11 +365,12 @@ func (c *branchCmd) deleteProjectMergedClsBranches(jirix *jiri.X, local project.
 	return deletedBranches, retErr
 }
 
-func (c *branchCmd) deleteProjectMergedBranches(jirix *jiri.X, local project.Project, remote project.Project, relativePath, branchToDelete string) (map[string]string, error) {
+func (c *branchCmd) deleteProjectMergedBranches(ctx context.Context, local project.Project, remote project.Project, relativePath, branchToDelete string) (map[string]string, error) {
+	jirix := jiri.FromContext(ctx)
 	deletedBranches := make(map[string]string)
 	var retErr error
 	var mergedBranches map[string]bool
-	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(local.Path))
+	scm := gitutil.New(ctx, gitutil.RootDirOpt(local.Path))
 	branches, err := scm.GetAllBranchesInfo()
 	if err != nil {
 		retErr = errors.Join(retErr, err)
@@ -448,13 +453,14 @@ func (c *branchCmd) deleteProjectMergedBranches(jirix *jiri.X, local project.Pro
 	return deletedBranches, retErr
 }
 
-func (c *branchCmd) deleteBranches(jirix *jiri.X, branchToDelete string) error {
-	localProjects, err := project.LocalProjects(jirix, project.FastScan)
+func (c *branchCmd) deleteBranches(ctx context.Context, branchToDelete string) error {
+	jirix := jiri.FromContext(ctx)
+	localProjects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return err
 	}
 	cDir := jirix.Cwd
-	states, err := project.GetProjectStates(jirix, localProjects, false)
+	states, err := project.GetProjectStates(ctx, localProjects, false)
 	if err != nil {
 		return err
 	}
@@ -482,7 +488,7 @@ func (c *branchCmd) deleteBranches(jirix *jiri.X, branchToDelete string) error {
 					break
 				}
 				fmt.Fprintf(jirix.Stdout(), "Project %s(%s): ", localProject.Name, relativePath)
-				scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(localProject.Path))
+				scm := gitutil.New(ctx, gitutil.RootDirOpt(localProject.Path))
 
 				if err := scm.DeleteBranch(branchToDelete, gitutil.ForceOpt(c.forceDelete)); err != nil {
 					errors = true

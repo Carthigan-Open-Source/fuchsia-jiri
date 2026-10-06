@@ -20,23 +20,24 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-func getProjectsThatNeedWorktrees(jirix *jiri.X) (rootProj *Project, projectsThatNeedWorktrees []Project, parentProjects Projects, manifestProjects Projects, pkgs Packages, err error) {
-	parentProjects, err = LocalProjects(jirix, FullScan)
+func getProjectsThatNeedWorktrees(ctx context.Context) (rootProj *Project, projectsThatNeedWorktrees []Project, parentProjects Projects, manifestProjects Projects, pkgs Packages, err error) {
+	jirix := jiri.FromContext(ctx)
+	parentProjects, err = LocalProjects(ctx, FullScan)
 	if err != nil {
 		return
 	}
 
-	localManifestProjects, err := getDefaultLocalManifestProjects(jirix)
+	localManifestProjects, err := getDefaultLocalManifestProjects(ctx)
 	if err != nil {
 		return
 	}
 
-	manifestProjects, _, pkgs, err = LoadManifestFile(jirix, jirix.JiriManifestFile(), parentProjects, localManifestProjects)
+	manifestProjects, _, pkgs, err = LoadManifestFile(ctx, jirix.JiriManifestFile(), parentProjects, localManifestProjects)
 	if err != nil {
 		return
 	}
 
-	if err := FilterOptionalProjectsPackages(jirix, jirix.FetchingAttrs, manifestProjects, pkgs); err != nil {
+	if err := FilterOptionalProjectsPackages(ctx, jirix.FetchingAttrs, manifestProjects, pkgs); err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
 
@@ -57,7 +58,8 @@ func getProjectsThatNeedWorktrees(jirix *jiri.X) (rootProj *Project, projectsTha
 	return
 }
 
-func WorktreeAdd(jirix *jiri.X, wtRoot string) error {
+func WorktreeAdd(ctx context.Context, wtRoot string) error {
+	jirix := jiri.FromContext(ctx)
 	if wtRoot == "" {
 		return fmt.Errorf("worktree path is required")
 	}
@@ -73,7 +75,7 @@ func WorktreeAdd(jirix *jiri.X, wtRoot string) error {
 			"  jiri fetch-packages -local-manifest")
 	}
 
-	rootProj, projectsThatNeedWorktrees, _, _, _, err := getProjectsThatNeedWorktrees(jirix)
+	rootProj, projectsThatNeedWorktrees, _, _, _, err := getProjectsThatNeedWorktrees(ctx)
 	if err != nil {
 		return err
 	}
@@ -89,7 +91,7 @@ func WorktreeAdd(jirix *jiri.X, wtRoot string) error {
 
 	// Provision root project first if it exists.
 	if rootProj != nil {
-		if err := createWorktree(jirix, *rootProj, jirix.Root, wtRoot); err != nil {
+		if err := createWorktree(ctx, *rootProj, jirix.Root, wtRoot); err != nil {
 			return err
 		}
 	} else {
@@ -172,16 +174,16 @@ func WorktreeAdd(jirix *jiri.X, wtRoot string) error {
 		}
 	}
 
-	if err := createWorktrees(jirix, projectsThatNeedWorktrees, jirix.Root, wtRoot); err != nil {
+	if err := createWorktrees(ctx, projectsThatNeedWorktrees, jirix.Root, wtRoot); err != nil {
 		return err
 	}
 
-	if err := registerWorktree(jirix, wtRoot); err != nil {
+	if err := registerWorktree(ctx, wtRoot); err != nil {
 		return err
 	}
 
 	// Sync projects and run hooks.
-	return WorktreeSync(jirix, wtRoot)
+	return WorktreeSync(ctx, wtRoot)
 }
 
 // groupProjectsByDepth groups projects by their path depth relative to rootPath,
@@ -206,8 +208,9 @@ func groupProjectsByDepth(projects []Project, rootPath string) (map[int][]Projec
 }
 
 // runProjectsParallel runs a task function f concurrently for all projects in a slice,
-// using jirix.Jobs concurrency limit and collecting all errors returned.
-func runProjectsParallel(jirix *jiri.X, projects []Project, f func(Project) error) error {
+// limited to the Jobs setting of ctx's X and collecting all errors returned.
+func runProjectsParallel(ctx context.Context, projects []Project, f func(Project) error) error {
+	jirix := jiri.FromContext(ctx)
 	if len(projects) == 0 {
 		return nil
 	}
@@ -237,7 +240,7 @@ func runProjectsParallel(jirix *jiri.X, projects []Project, f func(Project) erro
 // runProjectsParallelWithDepth groups projects by path depth relative to rootPath,
 // and runs the task function f concurrently for each depth level sequentially
 // (either shallower-to-deeper, or deeper-to-shallower if reverse is true).
-func runProjectsParallelWithDepth(jirix *jiri.X, projects []Project, rootPath string, reverse bool, f func(Project) error) error {
+func runProjectsParallelWithDepth(ctx context.Context, projects []Project, rootPath string, reverse bool, f func(Project) error) error {
 	groups, depths, err := groupProjectsByDepth(projects, rootPath)
 	if err != nil {
 		return err
@@ -249,29 +252,30 @@ func runProjectsParallelWithDepth(jirix *jiri.X, projects []Project, rootPath st
 
 	for _, depth := range depths {
 		group := groups[depth]
-		if err := runProjectsParallel(jirix, group, f); err != nil {
+		if err := runProjectsParallel(ctx, group, f); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func createWorktrees(jirix *jiri.X, projects []Project, parentRoot, wtRoot string) error {
+func createWorktrees(ctx context.Context, projects []Project, parentRoot, wtRoot string) error {
+	jirix := jiri.FromContext(ctx)
 	jirix.TimerPush("create worktrees")
 	defer jirix.TimerPop()
-	return runProjectsParallelWithDepth(jirix, projects, parentRoot, false /*reverse*/, func(p Project) error {
-		return createWorktree(jirix, p, parentRoot, wtRoot)
+	return runProjectsParallelWithDepth(ctx, projects, parentRoot, false /*reverse*/, func(p Project) error {
+		return createWorktree(ctx, p, parentRoot, wtRoot)
 	})
 }
 
-func createWorktree(jirix *jiri.X, proj Project, parentRoot, wtRoot string) error {
+func createWorktree(ctx context.Context, proj Project, parentRoot, wtRoot string) error {
 	relPath, err := filepath.Rel(parentRoot, proj.Path)
 	if err != nil {
 		return err
 	}
 	wtProjPath := filepath.Join(wtRoot, relPath)
 
-	parentProjGit := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(proj.Path))
+	parentProjGit := gitutil.New(ctx, gitutil.RootDirOpt(proj.Path))
 	if err := parentProjGit.WorktreePrune(); err != nil {
 		return err
 	}
@@ -292,7 +296,8 @@ func createWorktree(jirix *jiri.X, proj Project, parentRoot, wtRoot string) erro
 	return nil
 }
 
-func getWorkspaceContext(jirix *jiri.X, root string) (*jiri.X, error) {
+func getWorkspaceContext(ctx context.Context, root string) (*jiri.X, error) {
+	jirix := jiri.FromContext(ctx)
 	if root == "" {
 		root = jirix.Root
 	}
@@ -316,12 +321,12 @@ func getWorkspaceContext(jirix *jiri.X, root string) (*jiri.X, error) {
 	return &wsJirix, nil
 }
 
-func WorktreeSync(jirix *jiri.X, wtRoot string) error {
-	wtJirix, err := getWorkspaceContext(jirix, wtRoot)
+func WorktreeSync(ctx context.Context, wtRoot string) error {
+	jirix, err := getWorkspaceContext(ctx, wtRoot)
 	if err != nil {
 		return err
 	}
-	jirix = wtJirix
+	ctx = jiri.WithX(ctx, jirix)
 
 	if jirix.WorktreeParentRoot == "" {
 		return fmt.Errorf("not in a worktree")
@@ -332,32 +337,32 @@ func WorktreeSync(jirix *jiri.X, wtRoot string) error {
 	parentJirix.Cwd = jirix.WorktreeParentRoot
 	parentJirix.WorktreeParentRoot = ""
 
-	parentLocalProjects, err := LocalProjects(&parentJirix, FullScan)
+	parentLocalProjects, err := LocalProjects(jiri.WithX(ctx, &parentJirix), FullScan)
 	if err != nil {
 		return err
 	}
 
 	// If project paths changed in the parent repository (e.g. via manifest updates),
 	// repair broken gitlinks and rename directories in the worktree before scanning.
-	if err := relocateMovedWorktreeProjects(jirix, &parentJirix, parentLocalProjects); err != nil {
+	if err := relocateMovedWorktreeProjects(ctx, &parentJirix, parentLocalProjects); err != nil {
 		return err
 	}
 
-	worktreeProjects, err := LocalProjects(jirix, FullScan)
+	worktreeProjects, err := LocalProjects(ctx, FullScan)
 	if err != nil {
 		return err
 	}
 
 	parentManifestFile := filepath.Join(jirix.WorktreeParentRoot, jiri.JiriManifestFile)
-	localManifestProjects, err := getDefaultLocalManifestProjects(jirix)
+	localManifestProjects, err := getDefaultLocalManifestProjects(ctx)
 	if err != nil {
 		return err
 	}
-	parentProjects, hooks, pkgs, err := LoadManifestFile(jirix, parentManifestFile, parentLocalProjects, localManifestProjects)
+	parentProjects, hooks, pkgs, err := LoadManifestFile(ctx, parentManifestFile, parentLocalProjects, localManifestProjects)
 	if err != nil {
 		return err
 	}
-	if err := FilterOptionalProjectsPackages(jirix, jirix.FetchingAttrs, parentProjects, pkgs); err != nil {
+	if err := FilterOptionalProjectsPackages(ctx, jirix.FetchingAttrs, parentProjects, pkgs); err != nil {
 		return err
 	}
 
@@ -372,7 +377,7 @@ func WorktreeSync(jirix *jiri.X, wtRoot string) error {
 	}
 
 	if latestSnapshotExists {
-		snapshotProjects, _, _, err := LoadSnapshotFile(jirix, parentLatestSnapshot)
+		snapshotProjects, _, _, err := LoadSnapshotFile(ctx, parentLatestSnapshot)
 		if err != nil {
 			return err
 		}
@@ -395,12 +400,12 @@ func WorktreeSync(jirix *jiri.X, wtRoot string) error {
 	}
 
 	// Checkout projects in parallel.
-	if err := checkoutProjects(jirix, worktreeProjects, parentProjects); err != nil {
+	if err := checkoutProjects(ctx, worktreeProjects, parentProjects); err != nil {
 		return err
 	}
 
 	// Reload local projects after checkout to ensure correct revisions in memory.
-	worktreeProjects, err = LocalProjects(jirix, FullScan)
+	worktreeProjects, err = LocalProjects(ctx, FullScan)
 	if err != nil {
 		return err
 	}
@@ -414,7 +419,7 @@ func WorktreeSync(jirix *jiri.X, wtRoot string) error {
 		SkipStatus:           true,
 	}
 
-	if err := updateProjects(jirix, worktreeProjects, parentProjects, hooks, pkgs, false /*snapshot*/, params); err != nil {
+	if err := updateProjects(ctx, worktreeProjects, parentProjects, hooks, pkgs, false /*snapshot*/, params); err != nil {
 		return err
 	}
 
@@ -433,7 +438,7 @@ func WorktreeSync(jirix *jiri.X, wtRoot string) error {
 	return nil
 }
 
-func checkoutProjects(jirix *jiri.X, worktreeProjects, parentProjects Projects) error {
+func checkoutProjects(ctx context.Context, worktreeProjects, parentProjects Projects) error {
 	var projs []Project
 	for key, wtProj := range worktreeProjects {
 		if _, ok := parentProjects[key]; ok {
@@ -441,9 +446,9 @@ func checkoutProjects(jirix *jiri.X, worktreeProjects, parentProjects Projects) 
 		}
 	}
 
-	return runProjectsParallel(jirix, projs, func(wp Project) error {
+	return runProjectsParallel(ctx, projs, func(wp Project) error {
 		parentProj := parentProjects[wp.Key()]
-		scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(wp.Path))
+		scm := gitutil.New(ctx, gitutil.RootDirOpt(wp.Path))
 		currentRev, err := scm.CurrentRevision()
 		if err != nil {
 			return err
@@ -480,24 +485,25 @@ func checkoutProjects(jirix *jiri.X, worktreeProjects, parentProjects Projects) 
 	})
 }
 
-func WorktreePrune(jirix *jiri.X) error {
-	paths, err := WorktreeList(jirix)
+func WorktreePrune(ctx context.Context) error {
+	jirix := jiri.FromContext(ctx)
+	paths, err := WorktreeList(ctx)
 	if err != nil {
 		return err
 	}
 	for _, p := range paths {
 		if _, err := os.Stat(p); os.IsNotExist(err) {
-			if err := deregisterWorktree(jirix, p); err != nil {
+			if err := deregisterWorktree(ctx, p); err != nil {
 				jirix.Logger.Warningf("Failed to deregister missing worktree %s: %v", p, err)
 			}
 		}
 	}
 
-	parentProjects, err := LocalProjects(jirix, FullScan)
+	parentProjects, err := LocalProjects(ctx, FullScan)
 	if err != nil {
 		return err
 	}
-	manifestProjects, _, _, err := LoadManifestFile(jirix, jirix.JiriManifestFile(), parentProjects, nil)
+	manifestProjects, _, _, err := LoadManifestFile(ctx, jirix.JiriManifestFile(), parentProjects, nil)
 	if err != nil {
 		return err
 	}
@@ -505,26 +511,27 @@ func WorktreePrune(jirix *jiri.X) error {
 	var multiErr error
 	for _, proj := range manifestProjects {
 		if parentProj, ok := parentProjects[proj.Key()]; ok {
-			git := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(parentProj.Path))
+			git := gitutil.New(ctx, gitutil.RootDirOpt(parentProj.Path))
 			if err := git.WorktreePrune(); err != nil {
 				multiErr = errors.Join(multiErr, fmt.Errorf("failed to prune worktrees in %s: %v", parentProj.Name, err))
 			}
 		}
 	}
-	if err := PackageGC(jirix); err != nil {
+	if err := PackageGC(ctx); err != nil {
 		jirix.Logger.Warningf("Package garbage collection failed: %v", err)
 	}
 	return multiErr
 }
 
 // WorktreeRemove safely removes a Jiri worktree at the given path.
-func WorktreeRemove(jirix *jiri.X, wtRoot string, force bool) error {
+func WorktreeRemove(ctx context.Context, wtRoot string, force bool) error {
+	jirix := jiri.FromContext(ctx)
 	if !filepath.IsAbs(wtRoot) {
 		wtRoot = filepath.Clean(filepath.Join(jirix.Cwd, wtRoot))
 	}
 
 	if _, err := os.Stat(wtRoot); os.IsNotExist(err) {
-		list, errList := WorktreeList(jirix)
+		list, errList := WorktreeList(ctx)
 		if errList != nil {
 			return errList
 		}
@@ -533,24 +540,24 @@ func WorktreeRemove(jirix *jiri.X, wtRoot string, force bool) error {
 		}
 		// If the worktree directory was already deleted manually on disk,
 		// run prune on parent repos to clean up orphaned git worktree metadata.
-		return WorktreePrune(jirix)
+		return WorktreePrune(ctx)
 	}
 
-	wtJirix, err := getWorkspaceContext(jirix, wtRoot)
+	wtJirix, err := getWorkspaceContext(ctx, wtRoot)
 	if err != nil {
 		return err
 	}
 
-	wtProjects, err := LocalProjects(wtJirix, FullScan)
+	wtProjects, err := LocalProjects(jiri.WithX(ctx, wtJirix), FullScan)
 	if err != nil {
 		return err
 	}
 
 	// Collect package paths (needed for safety checks and cleanup)
 	var pkgPaths []string
-	localManifestProjects, err := getDefaultLocalManifestProjects(wtJirix)
+	localManifestProjects, err := getDefaultLocalManifestProjects(jiri.WithX(ctx, wtJirix))
 	if err == nil {
-		_, _, pkgs, err := LoadManifestFile(wtJirix, filepath.Join(wtRoot, jiri.JiriManifestFile), wtProjects, localManifestProjects)
+		_, _, pkgs, err := LoadManifestFile(jiri.WithX(ctx, wtJirix), filepath.Join(wtRoot, jiri.JiriManifestFile), wtProjects, localManifestProjects)
 		if err == nil {
 			for _, pkg := range pkgs {
 				pkgPaths = append(pkgPaths, filepath.Join(wtRoot, pkg.Path))
@@ -582,8 +589,8 @@ func WorktreeRemove(jirix *jiri.X, wtRoot string, force bool) error {
 			if rootProj != nil {
 				allWtsToCheck = append(allWtsToCheck, *rootProj)
 			}
-			return runProjectsParallel(jirix, allWtsToCheck, func(p Project) error {
-				dirtyFiles, err := getDirtyFiles(jirix, p, wtProjects, pkgPaths)
+			return runProjectsParallel(ctx, allWtsToCheck, func(p Project) error {
+				dirtyFiles, err := getDirtyFiles(ctx, p, wtProjects, pkgPaths)
 				if err != nil {
 					return err
 				}
@@ -601,15 +608,15 @@ func WorktreeRemove(jirix *jiri.X, wtRoot string, force bool) error {
 		force = true
 	}
 
-	parentProjects, err := LocalProjects(jirix, FullScan)
+	parentProjects, err := LocalProjects(ctx, FullScan)
 	if err != nil {
 		return err
 	}
 
 	if len(otherProjects) > 0 {
 		jirix.TimerPush("remove project worktrees")
-		err := runProjectsParallelWithDepth(jirix, otherProjects, wtJirix.Root, true /*reverse*/, func(p Project) error {
-			return removeProjectWorktree(jirix, p, parentProjects, force)
+		err := runProjectsParallelWithDepth(ctx, otherProjects, wtJirix.Root, true /*reverse*/, func(p Project) error {
+			return removeProjectWorktree(ctx, p, parentProjects, force)
 		})
 		jirix.TimerPop()
 		if err != nil {
@@ -619,9 +626,9 @@ func WorktreeRemove(jirix *jiri.X, wtRoot string, force bool) error {
 
 	// Remove root project worktree last.
 	if rootProj != nil {
-		cleanupJiriMetadata(jirix, wtJirix.Root, pkgPaths)
+		cleanupJiriMetadata(ctx, wtJirix.Root, pkgPaths)
 		jirix.TimerPush("remove root worktree")
-		err := removeProjectWorktree(jirix, *rootProj, parentProjects, force)
+		err := removeProjectWorktree(ctx, *rootProj, parentProjects, force)
 		jirix.TimerPop()
 		if err != nil {
 			return err
@@ -631,7 +638,7 @@ func WorktreeRemove(jirix *jiri.X, wtRoot string, force bool) error {
 	if err := os.RemoveAll(wtJirix.Root); err != nil {
 		return err
 	}
-	if err := deregisterWorktree(jirix, wtRoot); err != nil {
+	if err := deregisterWorktree(ctx, wtRoot); err != nil {
 		return err
 	}
 	return nil
@@ -641,14 +648,15 @@ func WorktreeRemove(jirix *jiri.X, wtRoot string, force bool) error {
 // If the parent project no longer exists in the parent workspace (for example, if it was
 // removed in a recent manifest update), git worktree deregistration is skipped with a warning
 // since the parent repository no longer exists to perform cleanup.
-func removeProjectWorktree(jirix *jiri.X, wtProj Project, parentProjects Projects, force bool) error {
+func removeProjectWorktree(ctx context.Context, wtProj Project, parentProjects Projects, force bool) error {
+	jirix := jiri.FromContext(ctx)
 	parentProj, ok := parentProjects[wtProj.Key()]
 	if !ok {
 		jirix.Logger.Warningf("Parent project for %s not found in parent workspace. Skipping git worktree cleanup.", wtProj.Name)
 		return nil
 	}
 
-	parentProjGit := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(parentProj.Path))
+	parentProjGit := gitutil.New(ctx, gitutil.RootDirOpt(parentProj.Path))
 
 	if err := parentProjGit.WorktreeRemove(wtProj.Path, gitutil.ForceOpt(force)); err != nil {
 		if force {
@@ -664,8 +672,9 @@ func removeProjectWorktree(jirix *jiri.X, wtProj Project, parentProjects Project
 	return nil
 }
 
-func WorktreeList(jirix *jiri.X) ([]string, error) {
-	regPath := getWorktreesRegistryPath(jirix)
+func WorktreeList(ctx context.Context) ([]string, error) {
+	jirix := jiri.FromContext(ctx)
+	regPath := getWorktreesRegistryPath(ctx)
 	list, err := readRegistry(regPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -705,8 +714,8 @@ type WorktreeInfo struct {
 }
 
 // WorktreeListWithStatus returns a list of Jiri worktrees with their sync status.
-func WorktreeListWithStatus(jirix *jiri.X) ([]WorktreeInfo, error) {
-	paths, err := WorktreeList(jirix)
+func WorktreeListWithStatus(ctx context.Context) ([]WorktreeInfo, error) {
+	paths, err := WorktreeList(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -719,7 +728,7 @@ func WorktreeListWithStatus(jirix *jiri.X) ([]WorktreeInfo, error) {
 				Missing: true,
 			})
 		} else {
-			wtJirix, err := getWorkspaceContext(jirix, p)
+			wtJirix, err := getWorkspaceContext(ctx, p)
 			if err != nil {
 				return nil, err
 			}
@@ -733,18 +742,19 @@ func WorktreeListWithStatus(jirix *jiri.X) ([]WorktreeInfo, error) {
 	return list, nil
 }
 
-func PackageGC(jirix *jiri.X) error {
+func PackageGC(ctx context.Context) error {
+	jirix := jiri.FromContext(ctx)
 	mainRoot := jirix.Root
 	if jirix.WorktreeParentRoot != "" {
 		mainRoot = jirix.WorktreeParentRoot
 	}
-	worktrees, err := WorktreeList(jirix)
+	worktrees, err := WorktreeList(ctx)
 	if err != nil {
 		return err
 	}
-	cleanObsoletePrebuiltsForWorkspace(jirix, mainRoot)
+	cleanObsoletePrebuiltsForWorkspace(ctx, mainRoot)
 	for _, wt := range worktrees {
-		cleanObsoletePrebuiltsForWorkspace(jirix, wt)
+		cleanObsoletePrebuiltsForWorkspace(ctx, wt)
 	}
 	return nil
 }
@@ -757,7 +767,8 @@ func PackageGC(jirix *jiri.X) error {
 // operates on an already-resolved package list (e.g. during FetchPackages in the active checkout),
 // whereas cleanObsoletePrebuiltsForWorkspace resolves the workspace context and loads the manifest
 // for an arbitrary workspace root before invoking garbage collection.
-func cleanObsoletePrebuiltsForWorkspace(jirix *jiri.X, wsRoot string) {
+func cleanObsoletePrebuiltsForWorkspace(ctx context.Context, wsRoot string) {
+	jirix := jiri.FromContext(ctx)
 	prebuiltDir := filepath.Join(wsRoot, "prebuilt")
 	if _, err := os.Stat(prebuiltDir); err != nil {
 		return
@@ -766,30 +777,31 @@ func cleanObsoletePrebuiltsForWorkspace(jirix *jiri.X, wsRoot string) {
 	if _, err := os.Stat(manifestFile); err != nil {
 		return
 	}
-	wsJirix, err := getWorkspaceContext(jirix, wsRoot)
+	wsJirix, err := getWorkspaceContext(ctx, wsRoot)
 	if err != nil {
 		return
 	}
 	if wsJirix.Root == jirix.Root && jirix.WorktreeParentRoot == "" {
 		wsJirix.WorktreeParentRoot = ""
 	}
-	projects, err := LocalProjects(wsJirix, FastScan)
+	projects, err := LocalProjects(jiri.WithX(ctx, wsJirix), FastScan)
 	if err != nil {
 		return
 	}
-	localManifestProjects, _ := getDefaultLocalManifestProjects(wsJirix)
-	manifestProjects, _, pkgs, err := LoadManifestFile(wsJirix, manifestFile, projects, localManifestProjects)
+	localManifestProjects, _ := getDefaultLocalManifestProjects(jiri.WithX(ctx, wsJirix))
+	manifestProjects, _, pkgs, err := LoadManifestFile(jiri.WithX(ctx, wsJirix), manifestFile, projects, localManifestProjects)
 	if err != nil {
 		return
 	}
-	_ = FilterOptionalProjectsPackages(wsJirix, wsJirix.FetchingAttrs, manifestProjects, pkgs)
-	if err := garbageCollectObsoletePrebuilt(wsJirix, pkgs); err != nil {
+	_ = FilterOptionalProjectsPackages(jiri.WithX(ctx, wsJirix), wsJirix.FetchingAttrs, manifestProjects, pkgs)
+	if err := garbageCollectObsoletePrebuilt(jiri.WithX(ctx, wsJirix), pkgs); err != nil {
 		wsJirix.Logger.Warningf("Failed to clean obsolete prebuilts in %s: %v", wsRoot, err)
 	}
 }
 
-func getDefaultLocalManifestProjects(jirix *jiri.X) ([]string, error) {
-	manifest, err := ManifestFromFile(jirix, jirix.JiriManifestFile())
+func getDefaultLocalManifestProjects(ctx context.Context) ([]string, error) {
+	jirix := jiri.FromContext(ctx)
+	manifest, err := ManifestFromFile(ctx, jirix.JiriManifestFile())
 	if err != nil {
 		return nil, err
 	}
@@ -800,7 +812,8 @@ func getDefaultLocalManifestProjects(jirix *jiri.X) ([]string, error) {
 	return localManifestProjects, nil
 }
 
-func getWorktreesRegistryPath(jirix *jiri.X) string {
+func getWorktreesRegistryPath(ctx context.Context) string {
+	jirix := jiri.FromContext(ctx)
 	root := jirix.Root
 	if jirix.WorktreeParentRoot != "" {
 		root = jirix.WorktreeParentRoot
@@ -808,12 +821,12 @@ func getWorktreesRegistryPath(jirix *jiri.X) string {
 	return filepath.Join(root, ".jiri_root", "worktrees_registry")
 }
 
-func registerWorktree(jirix *jiri.X, path string) error {
+func registerWorktree(ctx context.Context, path string) error {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return err
 	}
-	regPath := getWorktreesRegistryPath(jirix)
+	regPath := getWorktreesRegistryPath(ctx)
 
 	wts, err := readRegistry(regPath)
 	if err != nil && !os.IsNotExist(err) {
@@ -830,12 +843,12 @@ func registerWorktree(jirix *jiri.X, path string) error {
 	return writeRegistry(regPath, wts)
 }
 
-func deregisterWorktree(jirix *jiri.X, path string) error {
+func deregisterWorktree(ctx context.Context, path string) error {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return err
 	}
-	regPath := getWorktreesRegistryPath(jirix)
+	regPath := getWorktreesRegistryPath(ctx)
 
 	wts, err := readRegistry(regPath)
 	if err != nil {
@@ -882,7 +895,8 @@ func writeRegistry(regPath string, wts []string) error {
 	return os.WriteFile(regPath, []byte(data), 0644)
 }
 
-func cleanupJiriMetadata(jirix *jiri.X, wtRoot string, pkgPaths []string) {
+func cleanupJiriMetadata(ctx context.Context, wtRoot string, pkgPaths []string) {
+	jirix := jiri.FromContext(ctx)
 	// Remove package symlinks (old style worktrees) or hard-linked directories (new style).
 	for _, pkgPath := range pkgPaths {
 		if fi, err := os.Lstat(pkgPath); err == nil {
@@ -917,8 +931,8 @@ func cleanupJiriMetadata(jirix *jiri.X, wtRoot string, pkgPaths []string) {
 	}
 }
 
-func getDirtyFiles(jirix *jiri.X, wtProj Project, allProjects Projects, pkgPaths []string) ([]string, error) {
-	wtGit := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(wtProj.Path))
+func getDirtyFiles(ctx context.Context, wtProj Project, allProjects Projects, pkgPaths []string) ([]string, error) {
+	wtGit := gitutil.New(ctx, gitutil.RootDirOpt(wtProj.Path))
 	items, err := wtGit.Status()
 	if err != nil {
 		return nil, err
@@ -1000,7 +1014,8 @@ func getDirtyFiles(jirix *jiri.X, wtProj Project, allProjects Projects, pkgPaths
 // This function compares the worktree's latest snapshot against the parent's current
 // local projects, repairs the bidirectional gitlinks, and renames the worktree directory
 // to match the parent's new layout.
-func relocateMovedWorktreeProjects(jirix *jiri.X, parentJirix *jiri.X, parentLocalProjects Projects) error {
+func relocateMovedWorktreeProjects(ctx context.Context, parentJirix *jiri.X, parentLocalProjects Projects) error {
+	jirix := jiri.FromContext(ctx)
 	wtLatestSnapshot := jirix.UpdateHistoryLatestLink()
 	ok, err := isFile(wtLatestSnapshot)
 	if err != nil {
@@ -1010,7 +1025,7 @@ func relocateMovedWorktreeProjects(jirix *jiri.X, parentJirix *jiri.X, parentLoc
 		return nil
 	}
 
-	wtSnapshotProjects, _, _, err := LoadSnapshotFile(jirix, wtLatestSnapshot)
+	wtSnapshotProjects, _, _, err := LoadSnapshotFile(ctx, wtLatestSnapshot)
 	if err != nil {
 		return fmt.Errorf("loading worktree snapshot %s: %w", wtLatestSnapshot, err)
 	}

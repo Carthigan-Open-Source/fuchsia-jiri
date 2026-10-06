@@ -73,7 +73,8 @@ func (c *importCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subc
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *importCmd) run(jirix *jiri.X, args []string) error {
+func (c *importCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
 	if c.delete && c.overwrite {
 		return jirix.UsageErrorf("cannot use -delete and -overwrite together")
 	}
@@ -100,7 +101,7 @@ func (c *importCmd) run(jirix *jiri.X, args []string) error {
 		return err
 	}
 	if !c.overwrite && manifestExists {
-		m, err := project.ManifestFromFile(jirix, jirix.JiriManifestFile())
+		m, err := project.ManifestFromFile(ctx, jirix.JiriManifestFile())
 		if err != nil {
 			return err
 		}
@@ -198,7 +199,7 @@ func (c *importCmd) run(jirix *jiri.X, args []string) error {
 		_, err = jirix.Stdout().Write(bytes)
 		return err
 	}
-	return manifest.ToFile(jirix, outFile)
+	return manifest.ToFile(ctx, outFile)
 }
 
 func isFile(file string) (bool, error) {

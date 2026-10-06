@@ -5,6 +5,7 @@
 package subcommands
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,19 +34,19 @@ func createCommits(t *testing.T, fake *jiritest.FakeJiriRoot, localProjects []pr
 	var latestCommitRevs []string
 	var relativePaths []string
 	for i, localProject := range localProjects {
-		setDummyUser(t, fake.X, fake.Projects[localProject.Name])
+		setDummyUser(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProject.Name])
 		gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProject.Name]))
-		writeFile(t, fake.X, fake.Projects[localProject.Name], "file1"+strconv.Itoa(i), "file1"+strconv.Itoa(i))
+		writeFile(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProject.Name], "file1"+strconv.Itoa(i), "file1"+strconv.Itoa(i))
 		gitRemote.CreateAndCheckoutBranch("file-1")
 		gitRemote.Checkout("main")
 		file1CommitRev, _ := gitRemote.CurrentRevision()
 		file1CommitRevs = append(file1CommitRevs, file1CommitRev)
 		gitRemote.CreateAndCheckoutBranch("file-2")
 		gitRemote.Checkout("main")
-		writeFile(t, fake.X, fake.Projects[localProject.Name], "file2"+strconv.Itoa(i), "file2"+strconv.Itoa(i))
+		writeFile(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProject.Name], "file2"+strconv.Itoa(i), "file2"+strconv.Itoa(i))
 		file2CommitRev, _ := gitRemote.CurrentRevision()
 		file2CommitRevs = append(file2CommitRevs, file2CommitRev)
-		writeFile(t, fake.X, fake.Projects[localProject.Name], "file3"+strconv.Itoa(i), "file3"+strconv.Itoa(i))
+		writeFile(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProject.Name], "file3"+strconv.Itoa(i), "file3"+strconv.Itoa(i))
 		file3CommitRev, _ := gitRemote.CurrentRevision()
 		latestCommitRevs = append(latestCommitRevs, file3CommitRev)
 		relativePath, _ := filepath.Rel(fake.X.Cwd, localProject.Path)
@@ -136,7 +137,7 @@ func TestStatus(t *testing.T) {
 	}
 
 	for _, lp := range localProjects {
-		setDummyUser(t, fake.X, lp.Path)
+		setDummyUser(t, jiri.WithX(t.Context(), fake.X), lp.Path)
 	}
 	// Test no changes
 	cmd := defaultStatusFlags()
@@ -190,7 +191,7 @@ func TestStatusWhenUserUpdatesGitTree(t *testing.T) {
 	}
 
 	// write to remote
-	writeFile(t, fake.X, fake.Projects[localProjects[0].Name], "file", "file")
+	writeFile(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProjects[0].Name], "file", "file")
 	// git fetch
 	gitLocal := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(localProjects[0].Path))
 	if err := gitLocal.Fetch("origin"); err != nil {
@@ -290,7 +291,7 @@ func statusFlagsTest(t *testing.T, cmd *statusCmd) {
 	extraCommits5 := []string{}
 	for i := 0; i < 2; i++ {
 		file := fmt.Sprintf("extrafile%d", i)
-		writeFile(t, fake.X, localProjects[5].Path, file, file+"log")
+		writeFile(t, jiri.WithX(t.Context(), fake.X), localProjects[5].Path, file, file+"log")
 		log, err := gitLocals[5].OneLineLog("HEAD")
 		if err != nil {
 			t.Error(err)
@@ -402,14 +403,15 @@ func equal(first, second string) bool {
 }
 
 func executeStatus(t *testing.T, fake *jiritest.FakeJiriRoot, cmd *statusCmd, args ...string) string {
-	stdout, _, err := collectStdio(fake.X, args, cmd.run)
+	stdout, _, err := collectStdio(jiri.WithX(t.Context(), fake.X), args, cmd.run)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return strings.TrimSpace(strings.Join([]string{stdout}, " "))
 }
 
-func writeFile(t *testing.T, jirix *jiri.X, projectDir, fileName, message string) {
+func writeFile(t *testing.T, ctx context.Context, projectDir string, fileName string, message string) {
+	jirix := jiri.FromContext(ctx)
 	path, perm := filepath.Join(projectDir, fileName), os.FileMode(0644)
 	if err := os.WriteFile(path, []byte(message), perm); err != nil {
 		t.Fatalf("WriteFile(%s, %d) failed: %s", path, perm, err)
@@ -422,7 +424,8 @@ func writeFile(t *testing.T, jirix *jiri.X, projectDir, fileName, message string
 	}
 }
 
-func setDummyUser(t *testing.T, jirix *jiri.X, projectDir string) {
+func setDummyUser(t *testing.T, ctx context.Context, projectDir string) {
+	jirix := jiri.FromContext(ctx)
 	git := gitutil.New(jiri.WithX(t.Context(), jirix), gitutil.RootDirOpt(projectDir))
 	if err := git.Config("user.email", "john.doe@example.com"); err != nil {
 		t.Fatal(err)

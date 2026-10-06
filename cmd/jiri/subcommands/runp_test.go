@@ -49,7 +49,7 @@ func addProjects(t *testing.T, fake *jiritest.FakeJiriRoot) []*project.Project {
 }
 
 func executeRunp(t *testing.T, fake *jiritest.FakeJiriRoot, cmd runpCmd, args ...string) string {
-	stdout, stderr, err := collectStdio(fake.X, args, cmd.run)
+	stdout, stderr, err := collectStdio(jiri.WithX(t.Context(), fake.X), args, cmd.run)
 	if err != nil {
 		t.Fatal(err)
 	}

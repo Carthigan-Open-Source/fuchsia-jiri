@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/jiritest/xtest"
 	"go.fuchsia.dev/jiri/project"
 )
@@ -308,7 +309,7 @@ func testOverride(t *testing.T, test overrideTestCase) error {
 			},
 		},
 	}
-	if err := manifest.ToFile(jirix, jirix.JiriManifestFile()); err != nil {
+	if err := manifest.ToFile(jiri.WithX(t.Context(), jirix), jirix.JiriManifestFile()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -322,7 +323,7 @@ func testOverride(t *testing.T, test overrideTestCase) error {
 	}
 
 	run := func() error {
-		stdout, _, err := collectStdio(jirix, test.Args, test.Flags.run)
+		stdout, _, err := collectStdio(jiri.WithX(t.Context(), jirix), test.Args, test.Flags.run)
 		if err != nil {
 			if test.WantErr == "" {
 				return err

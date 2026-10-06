@@ -49,7 +49,7 @@ func errFromChannel(c <-chan error) error {
 	return errors.Join(errs...)
 }
 
-func SafeWriteFile(jirix *jiri.X, filename string, data []byte) error {
+func SafeWriteFile(ctx context.Context, filename string, data []byte) error {
 	// If the file already exists with identical contents, skip rewriting it.
 	// This preserves existing inode and modification timestamps (mtime),
 	// preventing downstream build systems (e.g. Ninja or Bazel) from treating
@@ -100,21 +100,23 @@ func fmtRevision(r string) string {
 }
 
 // clone is a wrapper that reattempts a git clone operation on failure.
-func clone(jirix *jiri.X, repo, path string, opts ...gitutil.CloneOpt) error {
+func clone(ctx context.Context, repo, path string, opts ...gitutil.CloneOpt) error {
+	jirix := jiri.FromContext(ctx)
 	msg := fmt.Sprintf("Cloning %s", repo)
 	t := jirix.Logger.TrackTime("%s", msg)
 	defer t.Done()
-	return retry.Function(jiri.WithX(context.TODO(), jirix), func() error {
-		return gitutil.New(jiri.WithX(context.TODO(), jirix)).Clone(repo, path, opts...)
+	return retry.Function(ctx, func() error {
+		return gitutil.New(ctx).Clone(repo, path, opts...)
 	}, msg, retry.AttemptsOpt(jirix.Attempts))
 }
 
 // fetch is a wrapper that reattempts a git fetch operation on failure.
-func fetch(jirix *jiri.X, path, remote string, opts ...gitutil.FetchOpt) error {
+func fetch(ctx context.Context, path, remote string, opts ...gitutil.FetchOpt) error {
+	jirix := jiri.FromContext(ctx)
 	msg := fmt.Sprintf("Fetching for %s", path)
 	t := jirix.Logger.TrackTime("%s", msg)
 	defer t.Done()
-	return retry.Function(jiri.WithX(context.TODO(), jirix), func() error {
-		return gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(path)).Fetch(remote, opts...)
+	return retry.Function(ctx, func() error {
+		return gitutil.New(ctx, gitutil.RootDirOpt(path)).Fetch(remote, opts...)
 	}, msg, retry.AttemptsOpt(jirix.Attempts))
 }

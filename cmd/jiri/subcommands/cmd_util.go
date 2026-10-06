@@ -5,6 +5,7 @@
 package subcommands
 
 import (
+	"context"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -15,19 +16,20 @@ import (
 
 // currentProject returns the Project containing the current working directory.
 // The current working directory must be inside root.
-func currentProject(jirix *jiri.X) (project.Project, error) {
+func currentProject(ctx context.Context) (project.Project, error) {
+	jirix := jiri.FromContext(ctx)
 	dir := jirix.Cwd
 
 	// Walk up the path until we find a project at that path, or hit the jirix.Root parent.
 	// Note that we can't just compare path prefixes because of soft links.
 	for dir != path.Dir(jirix.Root) && dir != string(filepath.Separator) {
-		if isLocal, err := project.IsLocalProject(jirix, dir); err != nil {
+		if isLocal, err := project.IsLocalProject(ctx, dir); err != nil {
 			return project.Project{}, fmt.Errorf("Error while checking for local project at path %q: %s", dir, err)
 		} else if !isLocal {
 			dir = filepath.Dir(dir)
 			continue
 		}
-		p, err := project.ProjectAtPath(jirix, dir)
+		p, err := project.ProjectAtPath(ctx, dir)
 		if err != nil {
 			return project.Project{}, fmt.Errorf("Error while getting project at path %q: %s", dir, err)
 		}
@@ -39,8 +41,9 @@ func currentProject(jirix *jiri.X) (project.Project, error) {
 // getDefaultLocalManifestProjects essentially converts the boolean `-local-manifest=true`
 // flag to the repeated `-local-manifest-project` flag. The default is to only include
 // the root manifest project.
-func getDefaultLocalManifestProjects(jirix *jiri.X) ([]string, error) {
-	manifest, err := project.ManifestFromFile(jirix, jirix.JiriManifestFile())
+func getDefaultLocalManifestProjects(ctx context.Context) ([]string, error) {
+	jirix := jiri.FromContext(ctx)
+	manifest, err := project.ManifestFromFile(ctx, jirix.JiriManifestFile())
 	if err != nil {
 		return nil, err
 	}

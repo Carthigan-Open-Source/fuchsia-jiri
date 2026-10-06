@@ -51,7 +51,8 @@ func (c *genGitModuleCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *genGitModuleCmd) run(jirix *jiri.X, args []string) error {
+func (c *genGitModuleCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
 	gitmodulesPath := ".gitmodules"
 	gitattributesPath := ""
 	if len(args) >= 1 {
@@ -65,15 +66,16 @@ func (c *genGitModuleCmd) run(jirix *jiri.X, args []string) error {
 		return jirix.UsageErrorf("unexpected number of arguments")
 	}
 
-	localProjects, err := project.LocalProjects(jirix, project.FullScan)
+	localProjects, err := project.LocalProjects(ctx, project.FullScan)
 	if err != nil {
 		return err
 	}
-	return c.writeGitModules(jirix, localProjects, gitmodulesPath, gitattributesPath)
+	return c.writeGitModules(ctx, localProjects, gitmodulesPath, gitattributesPath)
 }
 
-func (c *genGitModuleCmd) writeGitModules(jirix *jiri.X, projects project.Projects, gitmodulesPath, gitattributesPath string) error {
-	projEntries, treeRoot, err := project.GenerateSubmoduleTree(jirix, projects)
+func (c *genGitModuleCmd) writeGitModules(ctx context.Context, projects project.Projects, gitmodulesPath, gitattributesPath string) error {
+	jirix := jiri.FromContext(ctx)
+	projEntries, treeRoot, err := project.GenerateSubmoduleTree(ctx, projects)
 	if err != nil {
 		return err
 	}

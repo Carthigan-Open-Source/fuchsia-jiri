@@ -83,7 +83,8 @@ func (c *updateCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subc
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *updateCmd) run(jirix *jiri.X, args []string) error {
+func (c *updateCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
 	// When operating inside a git worktree, redirect all operations to the
 	// parent repository root so that 'jiri update' updates the parent root's
 	// state rather than mutating checkouts inside the worktree.
@@ -96,6 +97,7 @@ func (c *updateCmd) run(jirix *jiri.X, args []string) error {
 		parentJirix.Cwd = jirix.WorktreeParentRoot
 		parentJirix.WorktreeParentRoot = ""
 		jirix = &parentJirix
+		ctx = jiri.WithX(ctx, jirix)
 	}
 	if len(args) > 1 {
 		return jirix.UsageErrorf("unexpected number of arguments")
@@ -112,8 +114,8 @@ func (c *updateCmd) run(jirix *jiri.X, args []string) error {
 
 	if c.autoupdate {
 		// Try to update Jiri itself.
-		if err := retry.Function(jiri.WithX(context.TODO(), jirix), func() error {
-			return selfupdate.UpdateAndExecute(jiri.WithX(context.TODO(), jirix), c.forceAutoupdate)
+		if err := retry.Function(ctx, func() error {
+			return selfupdate.UpdateAndExecute(ctx, c.forceAutoupdate)
 		}, "download jiri binary", retry.AttemptsOpt(jirix.Attempts)); err != nil {
 			fmt.Fprintf(jirix.Stdout(), "warning: automatic update failed: %v\n", err)
 		}
@@ -125,7 +127,7 @@ func (c *updateCmd) run(jirix *jiri.X, args []string) error {
 
 	if len(args) > 0 {
 		jirix.OverrideOptional = c.overrideOptional
-		if err := project.CheckoutSnapshot(jirix, args[0], c.gc, c.runHooks, c.fetchPkgs, c.hookTimeout, c.fetchPkgsTimeout, c.packagesToSkip); err != nil {
+		if err := project.CheckoutSnapshot(ctx, args[0], c.gc, c.runHooks, c.fetchPkgs, c.hookTimeout, c.fetchPkgsTimeout, c.packagesToSkip); err != nil {
 			return err
 		}
 	} else {
@@ -145,14 +147,14 @@ func (c *updateCmd) run(jirix *jiri.X, args []string) error {
 		// manifests of import projects, we are passing a list of projects to
 		// use the local manifest for.
 		if c.localManifest && len(c.localManifestProjects) == 0 {
-			defaultLocalManifestProjects, err := getDefaultLocalManifestProjects(jirix)
+			defaultLocalManifestProjects, err := getDefaultLocalManifestProjects(ctx)
 			if err != nil {
 				return err
 			}
 			c.localManifestProjects = defaultLocalManifestProjects
 		}
 
-		err := project.UpdateUniverse(jirix, project.UpdateUniverseParams{
+		err := project.UpdateUniverse(ctx, project.UpdateUniverseParams{
 			GC:                    c.gc,
 			RebaseTracked:         c.rebaseTracked,
 			RebaseUntracked:       c.rebaseUntracked,
@@ -178,7 +180,7 @@ func (c *updateCmd) run(jirix *jiri.X, args []string) error {
 		return fmt.Errorf("Project update completed with non-fatal errors")
 	}
 
-	if err := project.WriteUpdateHistoryLog(jirix); err != nil {
+	if err := project.WriteUpdateHistoryLog(ctx); err != nil {
 		jirix.Logger.Errorf("Failed to save jiri logs: %v", err)
 	}
 	return nil

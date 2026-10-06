@@ -97,11 +97,12 @@ func (c *diffCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subcom
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *diffCmd) run(jirix *jiri.X, args []string) error {
+func (c *diffCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
 	if len(args) != 2 {
 		return jirix.UsageErrorf("Please provide two snapshots to diff")
 	}
-	d, err := c.getDiff(jirix, args[0], args[1])
+	d, err := c.getDiff(ctx, args[0], args[1])
 	if err != nil {
 		return err
 	}
@@ -112,7 +113,8 @@ func (c *diffCmd) run(jirix *jiri.X, args []string) error {
 	return e.Encode(d)
 }
 
-func (c *diffCmd) getDiff(jirix *jiri.X, snapshot1, snapshot2 string) (*Diff, error) {
+func (c *diffCmd) getDiff(ctx context.Context, snapshot1, snapshot2 string) (*Diff, error) {
+	jirix := jiri.FromContext(ctx)
 	diff := &Diff{
 		NewProjects:     make([]DiffProject, 0),
 		DeletedProjects: make([]DiffProject, 0),
@@ -123,11 +125,11 @@ func (c *diffCmd) getDiff(jirix *jiri.X, snapshot1, snapshot2 string) (*Diff, er
 		jirix.Logger = oldLogger
 	}()
 	jirix.Logger = log.NewLogger(log.NoLogLevel, jirix.Color, false, 0, oldLogger.TimeLogThreshold(), nil, nil)
-	projects1, _, _, err := project.LoadSnapshotFile(jirix, snapshot1)
+	projects1, _, _, err := project.LoadSnapshotFile(ctx, snapshot1)
 	if err != nil {
 		return nil, err
 	}
-	projects2, _, _, err := project.LoadSnapshotFile(jirix, snapshot2)
+	projects2, _, _, err := project.LoadSnapshotFile(ctx, snapshot2)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +213,7 @@ func (c *diffCmd) getDiff(jirix *jiri.X, snapshot1, snapshot2 string) (*Diff, er
 			} else if hostUrl, err := url.Parse(p1.GerritHost); err != nil {
 				diffP.Error = fmt.Sprintf("invalid gerrit host %q: %s", p2.GerritHost, err)
 			} else {
-				g := gerrit.New(jiri.WithX(context.TODO(), jirix), hostUrl)
+				g := gerrit.New(ctx, hostUrl)
 				revision := p2.Revision
 				for i := uint(0); i < c.maxCls && revision != p1.Revision; i++ {
 					cls, err := g.ListChangesByCommit(revision)

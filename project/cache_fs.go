@@ -5,6 +5,7 @@
 package project
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -100,7 +101,8 @@ func linkDirectoryTreeWithOverwrite(src, dst string) error {
 // fixSymlinksAfterRestoration inspects symlinks in a restored or hard-linked workspace
 // directory and rewrites any relative symlinks whose targets resolved within the source
 // package instance to point to the corresponding paths in the destination directory.
-func fixSymlinksAfterRestoration(jirix *jiri.X, destDir string, cache *PackageCache) error {
+func fixSymlinksAfterRestoration(ctx context.Context, destDir string, cache *PackageCache) error {
+	jirix := jiri.FromContext(ctx)
 	destDirClean := filepath.Clean(destDir)
 	// All cached instances reside at <cache.Root()>/instances/<instance_id> at the same
 	// directory depth. Since cacheDirClean is only used to check whether a relative symlink

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/project"
 )
@@ -137,7 +138,7 @@ func TestDiffLocalSnapshots(t *testing.T) {
 	}
 	t2.Sync()
 
-	diff, err := (&diffCmd{cls: true}).getDiff(fake.X, t1.Name(), t2.Name())
+	diff, err := (&diffCmd{cls: true}).getDiff(jiri.WithX(t.Context(), fake.X), t1.Name(), t2.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +172,7 @@ func TestDiffSnapshotsURL(t *testing.T) {
 	server := httptest.NewServer(serverMux)
 	defer server.Close()
 
-	diff, err := (&diffCmd{cls: true}).getDiff(fake.X, server.URL+"/1", server.URL+"/2")
+	diff, err := (&diffCmd{cls: true}).getDiff(jiri.WithX(t.Context(), fake.X), server.URL+"/1", server.URL+"/2")
 	if err != nil {
 		t.Fatal(err)
 	}

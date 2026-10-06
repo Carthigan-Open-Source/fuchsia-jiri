@@ -30,9 +30,9 @@ type ProjectState struct {
 	Project        Project
 }
 
-func setProjectState(jirix *jiri.X, state *ProjectState, checkDirty bool, ch chan<- error) {
+func setProjectState(ctx context.Context, state *ProjectState, checkDirty bool, ch chan<- error) {
 	var err error
-	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(state.Project.Path))
+	scm := gitutil.New(ctx, gitutil.RootDirOpt(state.Project.Path))
 	branches, err := scm.GetAllBranchesInfo()
 	if err != nil {
 		ch <- err
@@ -84,7 +84,8 @@ func setProjectState(jirix *jiri.X, state *ProjectState, checkDirty bool, ch cha
 	ch <- nil
 }
 
-func GetProjectStates(jirix *jiri.X, projects Projects, checkDirty bool) (map[ProjectKey]*ProjectState, error) {
+func GetProjectStates(ctx context.Context, projects Projects, checkDirty bool) (map[ProjectKey]*ProjectState, error) {
+	jirix := jiri.FromContext(ctx)
 	jirix.TimerPush("Get project states")
 	defer jirix.TimerPop()
 	states := make(map[ProjectKey]*ProjectState, len(projects))
@@ -95,7 +96,7 @@ func GetProjectStates(jirix *jiri.X, projects Projects, checkDirty bool) (map[Pr
 		}
 		states[key] = state
 		// jirix is not threadsafe, so we make a clone for each goroutine.
-		go setProjectState(jirix.Clone(jiri.ContextOpts{}), state, checkDirty, sem)
+		go setProjectState(jiri.WithX(ctx, jirix.Clone(jiri.ContextOpts{})), state, checkDirty, sem)
 	}
 	for range projects {
 		err := <-sem
@@ -106,11 +107,11 @@ func GetProjectStates(jirix *jiri.X, projects Projects, checkDirty bool) (map[Pr
 	return states, nil
 }
 
-func GetProjectState(jirix *jiri.X, project Project, checkDirty bool) (*ProjectState, error) {
+func GetProjectState(ctx context.Context, project Project, checkDirty bool) (*ProjectState, error) {
 	sem := make(chan error, 1)
 	state := &ProjectState{
 		Project: project,
 	}
-	setProjectState(jirix, state, checkDirty, sem)
+	setProjectState(ctx, state, checkDirty, sem)
 	return state, <-sem
 }

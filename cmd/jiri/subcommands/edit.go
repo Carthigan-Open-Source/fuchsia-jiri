@@ -61,7 +61,8 @@ func (c *editCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subcom
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *editCmd) run(jirix *jiri.X, args []string) error {
+func (c *editCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
 	if len(args) != 1 {
 		return jirix.UsageErrorf("Wrong number of args")
 	}
@@ -109,10 +110,11 @@ func (c *editCmd) run(jirix *jiri.X, args []string) error {
 		}
 	}
 
-	return c.updateManifest(jirix, manifestPath, projects, imports, packages)
+	return c.updateManifest(ctx, manifestPath, projects, imports, packages)
 }
 
-func (c *editCmd) writeManifest(jirix *jiri.X, manifestPath, manifestContent string, projects map[string]string) error {
+func (c *editCmd) writeManifest(ctx context.Context, manifestPath, manifestContent string, projects map[string]string) error {
+	jirix := jiri.FromContext(ctx)
 	// Create a temp dir to save backedup lockfiles
 	tempDir, err := os.MkdirTemp("", "jiri_lockfile")
 	if err != nil {
@@ -132,7 +134,8 @@ func (c *editCmd) writeManifest(jirix *jiri.X, manifestPath, manifestContent str
 		}
 	}
 
-	isLockfileDir := func(jirix *jiri.X, s string) bool {
+	isLockfileDir := func(ctx context.Context, s string) bool {
+		jirix := jiri.FromContext(ctx)
 		switch s {
 		case "", ".", jirix.Root, string(filepath.Separator):
 			return false
@@ -143,14 +146,14 @@ func (c *editCmd) writeManifest(jirix *jiri.X, manifestPath, manifestContent str
 	if len(projects) != 0 && (c.editMode == lockfile || c.editMode == both) {
 		// Search lockfiles and update
 		dir := manifestPath
-		for ; isLockfileDir(jirix, dir); dir = path.Dir(dir) {
+		for ; isLockfileDir(ctx, dir); dir = path.Dir(dir) {
 			lockfile := path.Join(path.Dir(dir), jirix.LockfileName)
 
 			if _, err := os.Stat(lockfile); err != nil {
 				jirix.Logger.Debugf("lockfile could not be accessed at %q due to error %v", lockfile, err)
 				continue
 			}
-			if err := updateLocks(jirix, tempDir, lockfile, backup, projects); err != nil {
+			if err := updateLocks(ctx, tempDir, lockfile, backup, projects); err != nil {
 				rewind()
 				return err
 			}
@@ -164,7 +167,8 @@ func (c *editCmd) writeManifest(jirix *jiri.X, manifestPath, manifestContent str
 	return nil
 }
 
-func updateLocks(jirix *jiri.X, tempDir, lockfile string, backup, projects map[string]string) error {
+func updateLocks(ctx context.Context, tempDir, lockfile string, backup, projects map[string]string) error {
+	jirix := jiri.FromContext(ctx)
 	jirix.Logger.Debugf("try updating lockfile %q", lockfile)
 	bin, err := os.ReadFile(lockfile)
 	if err != nil {
@@ -274,14 +278,14 @@ func updateRevisionOrVersionAttr(manifestContent, tag, newAttrValue, name, attr 
 	return strings.Replace(manifestContent, s, rs, 1), nil
 }
 
-func (c *editCmd) updateManifest(jirix *jiri.X, manifestPath string, projects, imports, packages map[string]string) error {
+func (c *editCmd) updateManifest(ctx context.Context, manifestPath string, projects, imports, packages map[string]string) error {
 	ec := &editChanges{
 		Projects: []projectChanges{},
 		Imports:  []importChanges{},
 		Packages: []packageChanges{},
 	}
 
-	m, err := project.ManifestFromFile(jirix, manifestPath)
+	m, err := project.ManifestFromFile(ctx, manifestPath)
 	if err != nil {
 		return err
 	}
@@ -291,7 +295,7 @@ func (c *editCmd) updateManifest(jirix *jiri.X, manifestPath string, projects, i
 	}
 	manifestContent := string(content)
 	editedProjects := make(map[string]string)
-	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(filepath.Dir(manifestPath)))
+	scm := gitutil.New(ctx, gitutil.RootDirOpt(filepath.Dir(manifestPath)))
 	for _, p := range m.Projects {
 		newRevision := ""
 		if rev, ok := projects[p.Name]; !ok {
@@ -389,7 +393,7 @@ func (c *editCmd) updateManifest(jirix *jiri.X, manifestPath string, projects, i
 		}
 	}
 
-	return c.writeManifest(jirix, manifestPath, manifestContent, editedProjects)
+	return c.writeManifest(ctx, manifestPath, manifestContent, editedProjects)
 }
 
 type arrayFlag []string

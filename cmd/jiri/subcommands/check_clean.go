@@ -38,8 +38,9 @@ func (c *checkCleanCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) 
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *checkCleanCmd) run(jirix *jiri.X, args []string) error {
-	localProjects, err := project.LocalProjects(jirix, project.FastScan)
+func (c *checkCleanCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
+	localProjects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return err
 	}
@@ -56,7 +57,7 @@ func (c *checkCleanCmd) run(jirix *jiri.X, args []string) error {
 		if err != nil {
 			return err
 		}
-		scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(localProject.Path))
+		scm := gitutil.New(ctx, gitutil.RootDirOpt(localProject.Path))
 		changes, err := scm.ShortStatus()
 		if err != nil {
 			jirix.Logger.Errorf("%s :%s\n\n", fmt.Sprintf("getting changes for project %s(%s)", localProject.Name, relativePath), err)

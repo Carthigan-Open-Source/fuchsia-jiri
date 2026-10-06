@@ -69,16 +69,17 @@ func (c *projectCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) sub
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *projectCmd) run(jirix *jiri.X, args []string) (e error) {
+func (c *projectCmd) run(ctx context.Context, args []string) (e error) {
 	if c.cleanup || c.cleanAll {
-		return c.runProjectClean(jirix, args)
+		return c.runProjectClean(ctx, args)
 	} else {
-		return c.runProjectInfo(jirix, args)
+		return c.runProjectInfo(ctx, args)
 	}
 }
 
-func (c *projectCmd) runProjectClean(jirix *jiri.X, args []string) (e error) {
-	localProjects, err := project.LocalProjects(jirix, project.FullScan)
+func (c *projectCmd) runProjectClean(ctx context.Context, args []string) (e error) {
+	jirix := jiri.FromContext(ctx)
+	localProjects, err := project.LocalProjects(ctx, project.FullScan)
 	if err != nil {
 		return err
 	}
@@ -109,7 +110,7 @@ func (c *projectCmd) runProjectClean(jirix *jiri.X, args []string) (e error) {
 	} else {
 		projects = localProjects
 	}
-	if err := project.CleanupProjects(jirix, projects, c.cleanAll); err != nil {
+	if err := project.CleanupProjects(ctx, projects, c.cleanAll); err != nil {
 		return err
 	}
 	return nil
@@ -131,7 +132,8 @@ type projectInfoOutput struct {
 }
 
 // runProjectInfo provides structured info on local projects.
-func (c *projectCmd) runProjectInfo(jirix *jiri.X, args []string) error {
+func (c *projectCmd) runProjectInfo(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
 	var tmpl *template.Template
 	var err error
 	if c.template != "" {
@@ -155,7 +157,7 @@ func (c *projectCmd) runProjectInfo(jirix *jiri.X, args []string) error {
 
 	var states map[project.ProjectKey]*project.ProjectState
 	var keys project.ProjectKeys
-	projects, err := project.LocalProjects(jirix, project.FastScan)
+	projects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return err
 	}
@@ -165,31 +167,31 @@ func (c *projectCmd) runProjectInfo(jirix *jiri.X, args []string) error {
 	// maintain legacy behavior.
 	if c.useLocalManifest || len(c.localManifestProjects) != 0 {
 		if len(c.localManifestProjects) == 0 {
-			c.localManifestProjects, err = getDefaultLocalManifestProjects(jirix)
+			c.localManifestProjects, err = getDefaultLocalManifestProjects(ctx)
 			if err != nil {
 				return err
 			}
 		}
-		projects, _, _, err = project.LoadUpdatedManifest(jirix, projects, c.localManifestProjects)
-		if err := project.FilterOptionalProjectsPackages(jirix, jirix.FetchingAttrs, projects, nil); err != nil {
+		projects, _, _, err = project.LoadUpdatedManifest(ctx, projects, c.localManifestProjects)
+		if err := project.FilterOptionalProjectsPackages(ctx, jirix.FetchingAttrs, projects, nil); err != nil {
 			return err
 		}
 	}
 
 	if c.useRemoteProjects {
-		projects, _, _, err = project.LoadManifestFile(jirix, jirix.JiriManifestFile(), projects, nil)
+		projects, _, _, err = project.LoadManifestFile(ctx, jirix.JiriManifestFile(), projects, nil)
 		if err != nil {
 			return err
 		}
 		// filter optional projects
 		// we only need to filter in the remote projects path, otherwise it is only using
 		// projects that already exist on disk.
-		if err := project.FilterOptionalProjectsPackages(jirix, jirix.FetchingAttrs, projects, nil); err != nil {
+		if err := project.FilterOptionalProjectsPackages(ctx, jirix.FetchingAttrs, projects, nil); err != nil {
 			return err
 		}
 	}
 	if len(args) == 0 {
-		currentProject, err := project.CurrentProject(jirix)
+		currentProject, err := project.CurrentProject(ctx)
 		if err != nil {
 			return err
 		}
@@ -203,7 +205,7 @@ func (c *projectCmd) runProjectInfo(jirix *jiri.X, args []string) error {
 		if currentProject == nil {
 			// jiri was run from outside of a project so let's
 			// use all available projects.
-			states, err = project.GetProjectStates(jirix, projects, false)
+			states, err = project.GetProjectStates(ctx, projects, false)
 			if err != nil {
 				return err
 			}
@@ -211,7 +213,7 @@ func (c *projectCmd) runProjectInfo(jirix *jiri.X, args []string) error {
 				keys = append(keys, key)
 			}
 		} else {
-			state, err := project.GetProjectState(jirix, *currentProject, true)
+			state, err := project.GetProjectState(ctx, *currentProject, true)
 			if err != nil {
 				return err
 			}
@@ -222,7 +224,7 @@ func (c *projectCmd) runProjectInfo(jirix *jiri.X, args []string) error {
 		}
 	} else {
 		var err error
-		states, err = project.GetProjectStates(jirix, projects, false)
+		states, err = project.GetProjectStates(ctx, projects, false)
 		if err != nil {
 			return err
 		}

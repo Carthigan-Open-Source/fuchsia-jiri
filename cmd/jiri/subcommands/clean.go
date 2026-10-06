@@ -33,7 +33,8 @@ func (c *cleanCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subco
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *cleanCmd) run(jirix *jiri.X, args []string) error {
+func (c *cleanCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
 	if len(args) > 1 {
 		return jirix.UsageErrorf("Too many arguments")
 	}
@@ -41,5 +42,5 @@ func (c *cleanCmd) run(jirix *jiri.X, args []string) error {
 	if len(args) == 1 {
 		path = args[0]
 	}
-	return project.Clean(jirix, path)
+	return project.Clean(ctx, path)
 }

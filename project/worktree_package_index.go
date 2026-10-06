@@ -34,7 +34,8 @@ type WorktreePackageIndex struct {
 
 // LoadWorktreePackageIndex inspects the main repository and all active worktrees,
 // resolving packages from local manifests and unpinned versions.
-func LoadWorktreePackageIndex(jirix *jiri.X, activePkgs Packages) (*WorktreePackageIndex, error) {
+func LoadWorktreePackageIndex(ctx context.Context, activePkgs Packages) (*WorktreePackageIndex, error) {
+	jirix := jiri.FromContext(ctx)
 	destinations := make(map[string][]WorkspaceDestination)
 
 	mainRoot := jirix.Root
@@ -42,7 +43,7 @@ func LoadWorktreePackageIndex(jirix *jiri.X, activePkgs Packages) (*WorktreePack
 		mainRoot = jirix.WorktreeParentRoot
 	}
 
-	worktrees, err := WorktreeList(jirix)
+	worktrees, err := WorktreeList(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +63,7 @@ func LoadWorktreePackageIndex(jirix *jiri.X, activePkgs Packages) (*WorktreePack
 	instanceMap := make(map[string]PackageCacheInstance)
 
 	for _, rt := range roots {
-		wsJirix, err := getWorkspaceContext(jirix, rt)
+		wsJirix, err := getWorkspaceContext(ctx, rt)
 		if err != nil {
 			jirix.Logger.Warningf("Failed to get workspace context for worktree %s: %v", rt, err)
 			continue
@@ -74,13 +75,13 @@ func LoadWorktreePackageIndex(jirix *jiri.X, activePkgs Packages) (*WorktreePack
 			continue
 		}
 
-		projects, err := LocalProjects(wsJirix, FastScan)
+		projects, err := LocalProjects(jiri.WithX(ctx, wsJirix), FastScan)
 		if err != nil {
 			jirix.Logger.Warningf("Failed to scan local projects for worktree %s: %v", rt, err)
 			continue
 		}
-		localManifestProjects, _ := getDefaultLocalManifestProjects(wsJirix)
-		manifestProjects, _, pkgs, err := LoadManifestFile(wsJirix, manifestFile, projects, localManifestProjects)
+		localManifestProjects, _ := getDefaultLocalManifestProjects(jiri.WithX(ctx, wsJirix))
+		manifestProjects, _, pkgs, err := LoadManifestFile(jiri.WithX(ctx, wsJirix), manifestFile, projects, localManifestProjects)
 		if err != nil {
 			jirix.Logger.Warningf("Failed to load manifest %s for worktree %s: %v", manifestFile, rt, err)
 			continue
@@ -93,11 +94,11 @@ func LoadWorktreePackageIndex(jirix *jiri.X, activePkgs Packages) (*WorktreePack
 		if rt == jirix.Root {
 			pkgsToUse = activePkgs
 		} else {
-			_ = FilterOptionalProjectsPackages(wsJirix, wsJirix.FetchingAttrs, manifestProjects, pkgs)
+			_ = FilterOptionalProjectsPackages(jiri.WithX(ctx, wsJirix), wsJirix.FetchingAttrs, manifestProjects, pkgs)
 			pkgsToUse = pkgs
 		}
 
-		wsDests, err := collectWorkspaceDestinations(wsJirix, pkgsToUse)
+		wsDests, err := collectWorkspaceDestinations(jiri.WithX(ctx, wsJirix), pkgsToUse)
 		if err != nil {
 			return nil, err
 		}
@@ -145,7 +146,7 @@ func (idx *WorktreePackageIndex) DestinationsFor(wsRoot string) []WorkspaceDesti
 // path and converts them into WorkspaceDestination objects. If any package version is
 // unpinned (floating tag or ref without a resolved instance ID), it resolves the concrete
 // instance ID via CIPD before constructing the destination.
-func collectWorkspaceDestinations(jirix *jiri.X, pkgs Packages) ([]WorkspaceDestination, error) {
+func collectWorkspaceDestinations(ctx context.Context, pkgs Packages) ([]WorkspaceDestination, error) {
 	unpinnedPkgs := make(Packages)
 	for _, pkg := range pkgs {
 		if len(pkg.Instances) == 0 && !cipd.IsInstanceID(pkg.Version) {
@@ -155,11 +156,11 @@ func collectWorkspaceDestinations(jirix *jiri.X, pkgs Packages) ([]WorkspaceDest
 
 	resolvedUnpinned := make(map[string][]PackageCacheInstance)
 	if len(unpinnedPkgs) > 0 {
-		ensureFilePath, err := generateEnsureFile(jirix, unpinnedPkgs, false, "")
+		ensureFilePath, err := generateEnsureFile(ctx, unpinnedPkgs, false, "")
 		if err != nil {
 			return nil, err
 		}
-		resolved, err := cipd.ResolveEnsureFile(jiri.WithX(context.TODO(), jirix), ensureFilePath)
+		resolved, err := cipd.ResolveEnsureFile(ctx, ensureFilePath)
 		os.Remove(ensureFilePath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve unpinned packages: %w", err)

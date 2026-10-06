@@ -51,7 +51,7 @@ func makeProjects(t *testing.T, fake *jiritest.FakeJiriRoot) []*project.Project 
 
 func expectGrep(t *testing.T, fake *jiritest.FakeJiriRoot, cmd grepCmd, args []string, expected []string) {
 	cmd.h = true
-	results, err := cmd.doGrep(fake.X, args)
+	results, err := cmd.doGrep(jiri.WithX(t.Context(), fake.X), args)
 	if err != nil {
 		t.Fatal(err)
 	}

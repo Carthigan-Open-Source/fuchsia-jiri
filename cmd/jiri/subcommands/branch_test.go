@@ -25,7 +25,7 @@ import (
 
 func createBranchCommits(t *testing.T, fake *jiritest.FakeJiriRoot, localProjects []project.Project) {
 	for i, localProject := range localProjects {
-		writeFile(t, fake.X, fake.Projects[localProject.Name], "file1"+strconv.Itoa(i), "file1"+strconv.Itoa(i))
+		writeFile(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProject.Name], "file1"+strconv.Itoa(i), "file1"+strconv.Itoa(i))
 	}
 }
 
@@ -174,13 +174,13 @@ func testDeleteBranchWithProjectConfig(t *testing.T, overridePC bool) {
 	i := 0
 	gitLocals[i].CreateBranch(testBranch)
 	lc := project.LocalConfig{NoUpdate: true}
-	project.WriteLocalConfig(fake.X, localProjects[i], lc)
+	project.WriteLocalConfig(jiri.WithX(t.Context(), fake.X), localProjects[i], lc)
 
 	// Test when git branch -d fails
 	i = 1
 	gitLocals[i].CreateBranch(testBranch)
 	gitLocals[i].Checkout(testBranch)
-	writeFile(t, fake.X, localProjects[i].Path, "extrafile", "extrafile")
+	writeFile(t, jiri.WithX(t.Context(), fake.X), localProjects[i].Path, "extrafile", "extrafile")
 	gitLocals[i].Checkout("main")
 
 	// Test when current branch is test branch
@@ -200,7 +200,7 @@ func testDeleteBranchWithProjectConfig(t *testing.T, overridePC bool) {
 		overrideProjectConfig: overridePC,
 	}, testBranch)
 
-	states, err := project.GetProjectStates(fake.X, projects, false)
+	states, err := project.GetProjectStates(jiri.WithX(t.Context(), fake.X), projects, false)
 	if err != nil {
 		t.Error(err)
 	}
@@ -257,7 +257,7 @@ func TestDeleteBranch(t *testing.T) {
 	i = 1
 	gitLocals[i].CreateBranch(testBranch)
 	gitLocals[i].Checkout(testBranch)
-	writeFile(t, fake.X, localProjects[i].Path, "extrafile", "extrafile")
+	writeFile(t, jiri.WithX(t.Context(), fake.X), localProjects[i].Path, "extrafile", "extrafile")
 	gitLocals[i].Checkout("main")
 
 	// Test when current branch is test branch
@@ -275,7 +275,7 @@ func TestDeleteBranch(t *testing.T) {
 	// Run on default, should not delete any branch
 	executeBranch(t, fake, branchCmd{}, testBranch)
 
-	states, err := project.GetProjectStates(fake.X, projects, false)
+	states, err := project.GetProjectStates(jiri.WithX(t.Context(), fake.X), projects, false)
 	if err != nil {
 		t.Error(err)
 	}
@@ -300,7 +300,7 @@ func TestDeleteBranch(t *testing.T) {
 
 	executeBranch(t, fake, branchCmd{delete: true}, testBranch)
 
-	states, err = project.GetProjectStates(fake.X, projects, false)
+	states, err = project.GetProjectStates(jiri.WithX(t.Context(), fake.X), projects, false)
 	if err != nil {
 		t.Error(err)
 	}
@@ -331,7 +331,7 @@ func TestDeleteBranch(t *testing.T) {
 
 	executeBranch(t, fake, branchCmd{forceDelete: true}, testBranch)
 
-	states, err = project.GetProjectStates(fake.X, projects, false)
+	states, err = project.GetProjectStates(jiri.WithX(t.Context(), fake.X), projects, false)
 	if err != nil {
 		t.Error(err)
 	}
@@ -451,28 +451,28 @@ func TestDeleteMergedClsBranch(t *testing.T) {
 	gitLocals[i].CreateBranch(branchToDelete1)
 	gitLocals[i].Checkout(branchToDelete1)
 	for j := 0; j < 2; j++ {
-		writeFile(t, fake.X, localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+mergedIds[j])
+		writeFile(t, jiri.WithX(t.Context(), fake.X), localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+mergedIds[j])
 	}
 	gitLocals[i].CreateBranchWithUpstream(branchToDelete2, "origin/main")
 	gitLocals[i].Checkout(branchToDelete2)
 	for j := 0; j < 2; j++ {
-		writeFile(t, fake.X, localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+mergedIds[j])
+		writeFile(t, jiri.WithX(t.Context(), fake.X), localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+mergedIds[j])
 	}
 
 	i = 1
 	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
 	gitLocals[i].Checkout(branchToDelete1)
 	for j := 0; j < 2; j++ {
-		writeFile(t, fake.X, localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+mergedIds[j])
+		writeFile(t, jiri.WithX(t.Context(), fake.X), localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+mergedIds[j])
 	}
 	gitLocals[i].CreateAndCheckoutBranch(branchNotToDelete)
-	writeFile(t, fake.X, localProjects[i].Path, "extrafile", "extrafile"+changeIdPrefix+localIds[0])
+	writeFile(t, jiri.WithX(t.Context(), fake.X), localProjects[i].Path, "extrafile", "extrafile"+changeIdPrefix+localIds[0])
 
 	i = 2
 	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
 	gitLocals[i].CreateBranchWithUpstream(branchNotToDelete, "origin/main")
 	gitLocals[i].Checkout(branchNotToDelete)
-	writeFile(t, fake.X, localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+unmergedIds[0])
+	writeFile(t, jiri.WithX(t.Context(), fake.X), localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+unmergedIds[0])
 
 	// project-3 has no branch
 
@@ -481,22 +481,22 @@ func TestDeleteMergedClsBranch(t *testing.T) {
 	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
 	gitLocals[i].CreateBranchWithUpstream(branchNotToDelete, "origin/main")
 	gitLocals[i].Checkout(branchNotToDelete)
-	writeFile(t, fake.X, localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+mergedIds[0])
+	writeFile(t, jiri.WithX(t.Context(), fake.X), localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+mergedIds[0])
 	newfile(t, localProjects[i].Path, "uncommitted.go")
 
 	// Don't delete branch when it has local commits
 	i = 5
 	gitLocals[i].CreateBranchWithUpstream(branchNotToDelete, "origin/main")
 	gitLocals[i].Checkout(branchNotToDelete)
-	writeFile(t, fake.X, localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+localIds[0])
-	writeFile(t, fake.X, localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+mergedIds[0])
+	writeFile(t, jiri.WithX(t.Context(), fake.X), localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+localIds[0])
+	writeFile(t, jiri.WithX(t.Context(), fake.X), localProjects[i].Path, "extrafile", "extrafile\n"+changeIdPrefix+mergedIds[0])
 
 	projects := make(project.Projects)
 	for _, localProject := range localProjects {
 		projects[localProject.Key()] = localProject
 	}
 
-	oldstates, err := project.GetProjectStates(fake.X, projects, false)
+	oldstates, err := project.GetProjectStates(jiri.WithX(t.Context(), fake.X), projects, false)
 	if err != nil {
 		t.Error(err)
 	}
@@ -504,7 +504,7 @@ func TestDeleteMergedClsBranch(t *testing.T) {
 	got := executeBranch(t, fake, branchCmd{deleteMergedCLs: true})
 	fmt.Println(got)
 
-	newstates, err := project.GetProjectStates(fake.X, projects, false)
+	newstates, err := project.GetProjectStates(jiri.WithX(t.Context(), fake.X), projects, false)
 	if err != nil {
 		t.Error(err)
 	}
@@ -562,13 +562,13 @@ func testDeleteMergedBranch(t *testing.T, overridePC bool) {
 	i = 1
 	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
 	gitLocals[i].Checkout(branchNotToDelete)
-	writeFile(t, fake.X, localProjects[i].Path, "extrafile", "extrafile")
+	writeFile(t, jiri.WithX(t.Context(), fake.X), localProjects[i].Path, "extrafile", "extrafile")
 
 	i = 2
 	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
 	gitLocals[i].CreateBranchWithUpstream(branchNotToDelete, "origin/main")
 	gitLocals[i].Checkout(branchNotToDelete)
-	writeFile(t, fake.X, localProjects[i].Path, "extrafile", "extrafile")
+	writeFile(t, jiri.WithX(t.Context(), fake.X), localProjects[i].Path, "extrafile", "extrafile")
 
 	// project-3 has no branch
 
@@ -576,9 +576,9 @@ func testDeleteMergedBranch(t *testing.T, overridePC bool) {
 	gitLocals[i].CreateBranchWithUpstream(branchToDelete1, "origin/main")
 	gitLocals[i].CreateBranch(branchToDelete2)
 	gitLocals[i].Checkout(branchNotToDelete)
-	writeFile(t, fake.X, localProjects[i].Path, "extrafile", "extrafile")
+	writeFile(t, jiri.WithX(t.Context(), fake.X), localProjects[i].Path, "extrafile", "extrafile")
 	lc := project.LocalConfig{NoUpdate: true}
-	project.WriteLocalConfig(fake.X, localProjects[i], lc)
+	project.WriteLocalConfig(jiri.WithX(t.Context(), fake.X), localProjects[i], lc)
 	localProjects[i].LocalConfig = lc
 
 	// Don't delete current branch with changes
@@ -600,7 +600,7 @@ func testDeleteMergedBranch(t *testing.T, overridePC bool) {
 		projects[localProject.Key()] = localProject
 	}
 
-	oldstates, err := project.GetProjectStates(fake.X, projects, false)
+	oldstates, err := project.GetProjectStates(jiri.WithX(t.Context(), fake.X), projects, false)
 	if err != nil {
 		t.Error(err)
 	}
@@ -610,7 +610,7 @@ func testDeleteMergedBranch(t *testing.T, overridePC bool) {
 		overrideProjectConfig: overridePC,
 	})
 
-	newstates, err := project.GetProjectStates(fake.X, projects, false)
+	newstates, err := project.GetProjectStates(jiri.WithX(t.Context(), fake.X), projects, false)
 	if err != nil {
 		t.Error(err)
 	}
@@ -660,7 +660,7 @@ func testDeleteMergedBranch(t *testing.T, overridePC bool) {
 	gitLocals[i].DeleteBranch(branchNotToDelete, gitutil.ForceOpt(true))
 	gitLocals[i].CreateBranch(branchNotToDelete)
 	lc = project.LocalConfig{NoUpdate: true}
-	project.WriteLocalConfig(fake.X, localProjects[i], lc)
+	project.WriteLocalConfig(jiri.WithX(t.Context(), fake.X), localProjects[i], lc)
 	localProjects[i].LocalConfig = lc
 
 	executeBranch(t, fake, branchCmd{
@@ -668,7 +668,7 @@ func testDeleteMergedBranch(t *testing.T, overridePC bool) {
 		overrideProjectConfig: overridePC,
 	}, branchToDelete1)
 
-	newstates, err = project.GetProjectStates(fake.X, projects, false)
+	newstates, err = project.GetProjectStates(jiri.WithX(t.Context(), fake.X), projects, false)
 	if err != nil {
 		t.Error(err)
 	}
@@ -725,7 +725,7 @@ func equalDefaultBranchOut(first, second string) bool {
 }
 
 func executeBranch(t *testing.T, fake *jiritest.FakeJiriRoot, c branchCmd, args ...string) string {
-	stdout, stderr, err := collectStdio(fake.X, args, c.run)
+	stdout, stderr, err := collectStdio(jiri.WithX(t.Context(), fake.X), args, c.run)
 	if err != nil {
 		t.Fatal(err)
 	}

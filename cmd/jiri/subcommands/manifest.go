@@ -68,7 +68,8 @@ func (c *manifestCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) su
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *manifestCmd) run(jirix *jiri.X, args []string) error {
+func (c *manifestCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
 	if len(args) != 1 {
 		return jirix.UsageErrorf("Wrong number of args")
 	}
@@ -87,11 +88,12 @@ func (c *manifestCmd) run(jirix *jiri.X, args []string) error {
 		return fmt.Errorf("failed to parse -template: %s", err)
 	}
 
-	return c.readManifest(jirix, manifestPath, tmpl)
+	return c.readManifest(ctx, manifestPath, tmpl)
 }
 
-func (c *manifestCmd) readManifest(jirix *jiri.X, manifestPath string, tmpl *template.Template) error {
-	manifest, err := project.ManifestFromFile(jirix, manifestPath)
+func (c *manifestCmd) readManifest(ctx context.Context, manifestPath string, tmpl *template.Template) error {
+	jirix := jiri.FromContext(ctx)
+	manifest, err := project.ManifestFromFile(ctx, manifestPath)
 	if err != nil {
 		return err
 	}

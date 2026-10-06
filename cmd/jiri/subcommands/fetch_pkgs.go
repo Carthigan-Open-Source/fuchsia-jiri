@@ -50,10 +50,11 @@ func (c *fetchPkgsCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) s
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *fetchPkgsCmd) run(jirix *jiri.X, args []string) (err error) {
+func (c *fetchPkgsCmd) run(ctx context.Context, args []string) (err error) {
+	jirix := jiri.FromContext(ctx)
 	localProjects := project.Projects{}
 	if !c.skipLocalProjects {
-		localProjects, err = project.LocalProjects(jirix, project.FastScan)
+		localProjects, err = project.LocalProjects(ctx, project.FastScan)
 		if err != nil {
 			return err
 		}
@@ -66,20 +67,20 @@ func (c *fetchPkgsCmd) run(jirix *jiri.X, args []string) (err error) {
 	// Get pkgs.
 	var pkgs project.Packages
 	if c.localManifest && len(c.localManifestProjects) == 0 {
-		c.localManifestProjects, err = getDefaultLocalManifestProjects(jirix)
+		c.localManifestProjects, err = getDefaultLocalManifestProjects(ctx)
 		if err != nil {
 			return err
 		}
 
 	}
-	_, _, pkgs, err = project.LoadManifestFile(jirix, jirix.JiriManifestFile(), localProjects, c.localManifestProjects)
-	if err := project.FilterOptionalProjectsPackages(jirix, jirix.FetchingAttrs, nil, pkgs); err != nil {
+	_, _, pkgs, err = project.LoadManifestFile(ctx, jirix.JiriManifestFile(), localProjects, c.localManifestProjects)
+	if err := project.FilterOptionalProjectsPackages(ctx, jirix.FetchingAttrs, nil, pkgs); err != nil {
 		return err
 	}
 
-	project.FilterPackagesByName(jirix, pkgs, c.packagesToSkip)
+	project.FilterPackagesByName(ctx, pkgs, c.packagesToSkip)
 	if len(pkgs) > 0 {
-		return project.FetchPackages(jirix, pkgs, c.fetchPkgsTimeout)
+		return project.FetchPackages(ctx, pkgs, c.fetchPkgsTimeout)
 	}
 	return nil
 }

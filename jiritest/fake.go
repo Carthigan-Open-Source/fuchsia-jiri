@@ -184,13 +184,13 @@ func (fake FakeJiriRoot) CreateRemoteProject(name string) error {
 // ReadRemoteManifest read a manifest from the remote manifest project.
 func (fake FakeJiriRoot) ReadRemoteManifest() (*project.Manifest, error) {
 	path := filepath.Join(fake.remote, ManifestProjectPath, ManifestFileName)
-	return project.ManifestFromFile(fake.X, path)
+	return project.ManifestFromFile(jiri.WithX(context.TODO(), fake.X), path)
 }
 
 // UpdateUniverse synchronizes the content of the Vanadium fake based
 // on the content of the remote manifest.
 func (fake FakeJiriRoot) UpdateUniverse(gc bool) error {
-	return project.UpdateUniverse(fake.X, project.UpdateUniverseParams{
+	return project.UpdateUniverse(jiri.WithX(context.TODO(), fake.X), project.UpdateUniverseParams{
 		GC:                   gc,
 		RunHooks:             true,
 		FetchPackages:        true,
@@ -201,12 +201,12 @@ func (fake FakeJiriRoot) UpdateUniverse(gc bool) error {
 
 // ReadJiriManifest reads the .jiri_manifest manifest.
 func (fake FakeJiriRoot) ReadJiriManifest() (*project.Manifest, error) {
-	return project.ManifestFromFile(fake.X, fake.X.JiriManifestFile())
+	return project.ManifestFromFile(jiri.WithX(context.TODO(), fake.X), fake.X.JiriManifestFile())
 }
 
 // WriteJiriManifest writes the given manifest to the .jiri_manifest file.
 func (fake FakeJiriRoot) WriteJiriManifest(manifest *project.Manifest) error {
-	return manifest.ToFile(fake.X, fake.X.JiriManifestFile())
+	return manifest.ToFile(jiri.WithX(context.TODO(), fake.X), fake.X.JiriManifestFile())
 }
 
 // WriteRemoteManifest writes the given manifest to the remote
@@ -219,7 +219,7 @@ func (fake FakeJiriRoot) WriteRemoteManifest(manifest *project.Manifest) error {
 
 func (fake FakeJiriRoot) writeManifest(manifest *project.Manifest, dir, path string) error {
 	git := gitutil.New(jiri.WithX(context.TODO(), fake.X), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(dir))
-	if err := manifest.ToFile(fake.X, path); err != nil {
+	if err := manifest.ToFile(jiri.WithX(context.TODO(), fake.X), path); err != nil {
 		return err
 	}
 	if err := git.Add(path); err != nil {

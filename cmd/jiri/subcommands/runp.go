@@ -88,7 +88,8 @@ type mapInput struct {
 	result       error
 }
 
-func newmapInput(jirix *jiri.X, project project.Project, key project.ProjectKey, index, total int) *mapInput {
+func newmapInput(ctx context.Context, project project.Project, key project.ProjectKey, index, total int) *mapInput {
+	jirix := jiri.FromContext(ctx)
 	return &mapInput{
 		Project: project,
 		key:     key,
@@ -293,7 +294,8 @@ func (r *runner) Reduce(mr *simplemr.MR, key string, values []any) error {
 	return nil
 }
 
-func (c *runpCmd) run(jirix *jiri.X, args []string) error {
+func (c *runpCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
 	if c.interactive {
 		c.collateOutput = false
 	}
@@ -341,7 +343,7 @@ func (c *runpCmd) run(jirix *jiri.X, args []string) error {
 			keysRE = regexp.MustCompile(".*")
 		}
 	}
-	projects, err := project.LocalProjects(jirix, project.FastScan)
+	projects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return err
 	}
@@ -350,7 +352,7 @@ func (c *runpCmd) run(jirix *jiri.X, args []string) error {
 	var states map[project.ProjectKey]*project.ProjectState
 	if projectStateRequired {
 		var err error
-		states, err = project.GetProjectStates(jirix, projects, c.untracked || c.noUntracked || c.uncommitted || c.noUncommitted)
+		states, err = project.GetProjectStates(ctx, projects, c.untracked || c.noUntracked || c.uncommitted || c.noUncommitted)
 		if err != nil {
 			return err
 		}

@@ -28,7 +28,7 @@ func TestWorktreeAdd(t *testing.T) {
 	}
 
 	for _, lp := range localProjects {
-		setDummyUser(t, fake.X, lp.Path)
+		setDummyUser(t, jiri.WithX(t.Context(), fake.X), lp.Path)
 	}
 
 	// Target worktree path.
@@ -36,7 +36,7 @@ func TestWorktreeAdd(t *testing.T) {
 
 	cmd := &worktreeAddCmd{}
 
-	if err := cmd.run(fake.X, []string{wtDir}); err != nil {
+	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{wtDir}); err != nil {
 		t.Fatalf("worktree add failed: %v", err)
 	}
 
@@ -102,18 +102,18 @@ func TestWorktreeSync(t *testing.T) {
 	}
 
 	for _, lp := range localProjects {
-		setDummyUser(t, fake.X, lp.Path)
+		setDummyUser(t, jiri.WithX(t.Context(), fake.X), lp.Path)
 	}
 
 	wtDir := filepath.Join(t.TempDir(), "wt")
 
 	addCmd := &worktreeAddCmd{}
-	if err := addCmd.run(fake.X, []string{wtDir}); err != nil {
+	if err := addCmd.run(jiri.WithX(t.Context(), fake.X), []string{wtDir}); err != nil {
 		t.Fatalf("worktree add failed: %v", err)
 	}
 
 	// Now modify the project in the parent.
-	writeFile(t, fake.X, fake.Projects[localProjects[0].Name], "file_new", "new content")
+	writeFile(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProjects[0].Name], "file_new", "new content")
 
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Fatal(err)
@@ -136,7 +136,7 @@ func TestWorktreeSync(t *testing.T) {
 	}
 
 	syncCmd := &worktreeSyncCmd{}
-	if err := syncCmd.run(fake.X, []string{wtDir}); err != nil {
+	if err := syncCmd.run(jiri.WithX(t.Context(), fake.X), []string{wtDir}); err != nil {
 		t.Fatalf("worktree sync failed: %v", err)
 	}
 
@@ -159,13 +159,13 @@ func TestWorktreeRemove(t *testing.T) {
 	}
 
 	for _, lp := range localProjects {
-		setDummyUser(t, fake.X, lp.Path)
+		setDummyUser(t, jiri.WithX(t.Context(), fake.X), lp.Path)
 	}
 
 	wtDir := filepath.Join(t.TempDir(), "wt")
 
 	addCmd := &worktreeAddCmd{}
-	if err := addCmd.run(fake.X, []string{wtDir}); err != nil {
+	if err := addCmd.run(jiri.WithX(t.Context(), fake.X), []string{wtDir}); err != nil {
 		t.Fatalf("worktree add failed: %v", err)
 	}
 
@@ -174,7 +174,7 @@ func TestWorktreeRemove(t *testing.T) {
 	}
 
 	removeCmd := &worktreeRemoveCmd{}
-	if err := removeCmd.run(fake.X, []string{wtDir}); err != nil {
+	if err := removeCmd.run(jiri.WithX(t.Context(), fake.X), []string{wtDir}); err != nil {
 		t.Fatalf("worktree remove failed: %v", err)
 	}
 
@@ -206,7 +206,7 @@ func TestWorktreeList(t *testing.T) {
 	}
 
 	for _, lp := range localProjects {
-		setDummyUser(t, fake.X, lp.Path)
+		setDummyUser(t, jiri.WithX(t.Context(), fake.X), lp.Path)
 	}
 
 	addCmd := &worktreeAddCmd{}
@@ -216,12 +216,12 @@ func TestWorktreeList(t *testing.T) {
 	wtDir2 := filepath.Join(tempDir, "wt2")
 
 	// Add first worktree
-	if err := addCmd.run(fake.X, []string{wtDir1}); err != nil {
+	if err := addCmd.run(jiri.WithX(t.Context(), fake.X), []string{wtDir1}); err != nil {
 		t.Fatalf("worktree add failed: %v", err)
 	}
 
 	// Add second worktree
-	if err := addCmd.run(fake.X, []string{wtDir2}); err != nil {
+	if err := addCmd.run(jiri.WithX(t.Context(), fake.X), []string{wtDir2}); err != nil {
 		t.Fatalf("worktree add failed: %v", err)
 	}
 
@@ -231,7 +231,7 @@ func TestWorktreeList(t *testing.T) {
 	jirix := fake.X.Clone(jiri.ContextOpts{Stdout: &stdout})
 
 	listCmd := &worktreeListCmd{}
-	if err := listCmd.run(jirix, []string{}); err != nil {
+	if err := listCmd.run(jiri.WithX(t.Context(), jirix), []string{}); err != nil {
 		t.Fatalf("worktree list failed: %v", err)
 	}
 
@@ -259,7 +259,7 @@ func TestWorktreeListStatus(t *testing.T) {
 	}
 
 	for _, lp := range localProjects {
-		setDummyUser(t, fake.X, lp.Path)
+		setDummyUser(t, jiri.WithX(t.Context(), fake.X), lp.Path)
 	}
 
 	var stdout bytes.Buffer
@@ -268,7 +268,7 @@ func TestWorktreeListStatus(t *testing.T) {
 	wtDir := filepath.Join(t.TempDir(), "wt")
 
 	addCmd := &worktreeAddCmd{}
-	if err := addCmd.run(jirix, []string{wtDir}); err != nil {
+	if err := addCmd.run(jiri.WithX(t.Context(), jirix), []string{wtDir}); err != nil {
 		t.Fatalf("worktree add failed: %v", err)
 	}
 
@@ -277,7 +277,7 @@ func TestWorktreeListStatus(t *testing.T) {
 	listCmd := &worktreeListCmd{status: true}
 
 	// 1. Initially it should be Synced.
-	if err := listCmd.run(jirix, []string{}); err != nil {
+	if err := listCmd.run(jiri.WithX(t.Context(), jirix), []string{}); err != nil {
 		t.Fatalf("worktree list failed: %v", err)
 	}
 	output := strings.TrimSpace(stdout.String())
@@ -287,13 +287,13 @@ func TestWorktreeListStatus(t *testing.T) {
 	}
 
 	// 2. Modify parent to make it out-of-sync.
-	writeFile(t, fake.X, fake.Projects[localProjects[0].Name], "file_new", "new content")
+	writeFile(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProjects[0].Name], "file_new", "new content")
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Fatal(err)
 	}
 
 	stdout.Reset()
-	if err := listCmd.run(jirix, []string{}); err != nil {
+	if err := listCmd.run(jiri.WithX(t.Context(), jirix), []string{}); err != nil {
 		t.Fatalf("worktree list failed: %v", err)
 	}
 	output = strings.TrimSpace(stdout.String())
@@ -304,12 +304,12 @@ func TestWorktreeListStatus(t *testing.T) {
 
 	// 3. Sync the worktree.
 	syncCmd := &worktreeSyncCmd{}
-	if err := syncCmd.run(fake.X, []string{wtDir}); err != nil {
+	if err := syncCmd.run(jiri.WithX(t.Context(), fake.X), []string{wtDir}); err != nil {
 		t.Fatalf("worktree sync failed: %v", err)
 	}
 
 	stdout.Reset()
-	if err := listCmd.run(jirix, []string{}); err != nil {
+	if err := listCmd.run(jiri.WithX(t.Context(), jirix), []string{}); err != nil {
 		t.Fatalf("worktree list failed: %v", err)
 	}
 	output = strings.TrimSpace(stdout.String())
@@ -329,13 +329,13 @@ func TestWorktreeAddWarning(t *testing.T) {
 	}
 
 	for _, lp := range localProjects {
-		setDummyUser(t, fake.X, lp.Path)
+		setDummyUser(t, jiri.WithX(t.Context(), fake.X), lp.Path)
 	}
 
 	// 1. Package cache is disabled by default, check if warning is printed.
 	wtDir1 := filepath.Join(t.TempDir(), "wt1")
 	cmd := &worktreeAddCmd{}
-	if err := cmd.run(fake.X, []string{wtDir1}); err != nil {
+	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{wtDir1}); err != nil {
 		t.Fatalf("worktree add failed: %v", err)
 	}
 
@@ -354,11 +354,11 @@ func TestWorktreeAddWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, lp := range localProjects2 {
-		setDummyUser(t, fake2.X, lp.Path)
+		setDummyUser(t, jiri.WithX(t.Context(), fake2.X), lp.Path)
 	}
 
 	wtDir2 := filepath.Join(t.TempDir(), "wt2")
-	if err := cmd.run(fake2.X, []string{wtDir2}); err != nil {
+	if err := cmd.run(jiri.WithX(t.Context(), fake2.X), []string{wtDir2}); err != nil {
 		t.Fatalf("worktree add failed: %v", err)
 	}
 

@@ -6,6 +6,7 @@ package subcommands
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,7 +40,8 @@ func remoteProjectName(i int) string {
 	return "test-remote-project-" + fmt.Sprintf("%d", i+1)
 }
 
-func writeReadme(t *testing.T, jirix *jiri.X, projectDir, message string) {
+func writeReadme(t *testing.T, ctx context.Context, projectDir string, message string) {
+	jirix := jiri.FromContext(ctx)
 	path, perm := filepath.Join(projectDir, "README"), os.FileMode(0644)
 	if err := os.WriteFile(path, []byte(message), perm); err != nil {
 		t.Fatalf("%s", err)
@@ -73,9 +75,9 @@ func TestSnapshot(t *testing.T) {
 	// Create initial commits in the remote projects and use UpdateUniverse()
 	// to mirror them locally.
 	for i := 0; i < numProjects; i++ {
-		writeReadme(t, fake.X, fake.Projects[remoteProjectName(i)], "revision 1")
+		writeReadme(t, jiri.WithX(t.Context(), fake.X), fake.Projects[remoteProjectName(i)], "revision 1")
 	}
-	if err := project.UpdateUniverse(fake.X, project.UpdateUniverseParams{
+	if err := project.UpdateUniverse(jiri.WithX(t.Context(), fake.X), project.UpdateUniverseParams{
 		GC:                   true,
 		RunHooks:             true,
 		FetchPackages:        true,
@@ -95,7 +97,7 @@ func TestSnapshot(t *testing.T) {
 	}
 	defer os.Remove(tmpfile.Name())
 
-	if err := (&snapshotCmd{}).run(fake.X, []string{tmpfile.Name()}); err != nil {
+	if err := (&snapshotCmd{}).run(jiri.WithX(t.Context(), fake.X), []string{tmpfile.Name()}); err != nil {
 		t.Fatalf("%v", err)
 	}
 
@@ -108,7 +110,7 @@ func TestSnapshot(t *testing.T) {
 	}
 
 	snapshotFile := tmpfile.Name()
-	if err := project.CheckoutSnapshot(fake.X, snapshotFile, false, true /*run-hooks*/, true /*run-packages*/, project.DefaultHookTimeout, project.DefaultPackageTimeout, nil); err != nil {
+	if err := project.CheckoutSnapshot(jiri.WithX(t.Context(), fake.X), snapshotFile, false, true /*run-hooks*/, true /*run-packages*/, project.DefaultHookTimeout, project.DefaultPackageTimeout, nil); err != nil {
 		t.Fatalf("%s", err)
 	}
 	for i := range remoteProjects {
@@ -148,7 +150,7 @@ func TestCipdSnapshot(t *testing.T) {
 	}
 	defer os.Remove(tmpfile.Name())
 
-	if err := project.CreateSnapshot(fake.X, tmpfile.Name(), nil, nil, true /*cipdEnsureFlag*/, nil); err != nil {
+	if err := project.CreateSnapshot(jiri.WithX(t.Context(), fake.X), tmpfile.Name(), nil, nil, true /*cipdEnsureFlag*/, nil); err != nil {
 		t.Fatalf("%v", err)
 	}
 	pathExists := func(pkgPath string) bool {

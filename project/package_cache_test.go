@@ -1130,7 +1130,7 @@ func TestWorkspaceDestination_MultiInstanceOrder(t *testing.T) {
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
 	cacheDir := fake.X.PackageCacheDir()
-	cache := project.NewPackageCache(fake.X, cacheDir)
+	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), cacheDir)
 
 	i1 := project.PackageCacheInstance{Name: "pkgA", Version: "v1", InstanceID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 	i2 := project.PackageCacheInstance{Name: "pkgB", Version: "v1", InstanceID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
@@ -1169,7 +1169,7 @@ func TestWorkspaceDestination_MultiInstanceFallbackPreservesAllInstances(t *test
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
 	cacheDir := fake.X.PackageCacheDir()
-	cache := project.NewPackageCache(fake.X, cacheDir)
+	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), cacheDir)
 
 	i1 := project.PackageCacheInstance{Name: "pkgA", Version: "v1", InstanceID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 	i2 := project.PackageCacheInstance{Name: "pkgB", Version: "v1", InstanceID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
@@ -1213,7 +1213,7 @@ func TestWorkspaceDestination_FallbackCopyCleansPartialHardlinks(t *testing.T) {
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
 	cacheDir := fake.X.PackageCacheDir()
-	cache := project.NewPackageCache(fake.X, cacheDir)
+	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), cacheDir)
 
 	i1 := project.PackageCacheInstance{Name: "pkgA", Version: "v1", InstanceID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 	d1 := cache.InstanceDir(i1)
@@ -1342,7 +1342,7 @@ func TestWorktreePackageIndex_MultiPlatformResolution(t *testing.T) {
 		pkg.Key(): pkg,
 	}
 
-	index, err := project.LoadWorktreePackageIndex(fake.X, pkgs)
+	index, err := project.LoadWorktreePackageIndex(jiri.WithX(t.Context(), fake.X), pkgs)
 	if err != nil {
 		t.Fatalf("LoadWorktreePackageIndex failed: %v", err)
 	}
@@ -1393,7 +1393,7 @@ func TestWorktreePackageIndex_RawInstanceIDVersion(t *testing.T) {
 		pkg.Key(): pkg,
 	}
 
-	index, err := project.LoadWorktreePackageIndex(fake.X, pkgs)
+	index, err := project.LoadWorktreePackageIndex(jiri.WithX(t.Context(), fake.X), pkgs)
 	if err != nil {
 		t.Fatalf("LoadWorktreePackageIndex failed: %v", err)
 	}
@@ -1560,7 +1560,7 @@ func TestWorkspaceDestination_AttachInPlace(t *testing.T) {
 	}
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
-	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
 
 	inst := project.PackageCacheInstance{
 		Name:       "test/pkg",
@@ -1641,7 +1641,7 @@ func TestWorkspaceDestination_AttachInPlace_MismatchWipesAndRelinks(t *testing.T
 	}
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
-	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
 
 	inst := project.PackageCacheInstance{
 		Name:       "test/pkg",
@@ -1708,7 +1708,7 @@ func TestWorkspaceDestination_AttachInPlace_Symlinks(t *testing.T) {
 	t.Run("InternalRelativeSymlinkAttachesInPlace", func(t *testing.T) {
 		fake := jiritest.NewFakeJiriRoot(t)
 		fake.X.PackageCacheEnabled = true
-		cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+		cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
 
 		inst := project.PackageCacheInstance{
 			Name:       "test/symlinks-internal",
@@ -1769,7 +1769,7 @@ func TestWorkspaceDestination_AttachInPlace_Symlinks(t *testing.T) {
 	t.Run("ExternalRelativeSymlinkFallsBack", func(t *testing.T) {
 		fake := jiritest.NewFakeJiriRoot(t)
 		fake.X.PackageCacheEnabled = true
-		cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+		cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
 
 		inst := project.PackageCacheInstance{
 			Name:       "test/symlinks-external",
@@ -1841,7 +1841,7 @@ func TestWorkspaceDestination_AttachInPlace_MultiInstanceOverlap(t *testing.T) {
 
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
-	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
 
 	inst1 := project.PackageCacheInstance{
 		Name:       "test/multi-base",
@@ -1921,7 +1921,7 @@ func TestWorkspaceDestination_AttachInPlace_IgnoresRuntimeArtifacts(t *testing.T
 	}
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
-	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
 
 	inst := project.PackageCacheInstance{
 		Name:       "test/pkg",
@@ -2010,7 +2010,7 @@ func TestWorkspaceDestination_AttachInPlace_NestedDestination(t *testing.T) {
 	}
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
-	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
 
 	parentInst := project.PackageCacheInstance{
 		Name:       "parent/pkg",
@@ -2092,7 +2092,7 @@ func TestWorkspaceDestination_AttachInPlace_SymlinkCanonicalization(t *testing.T
 	}
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
-	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
 
 	inst := project.PackageCacheInstance{
 		Name:       "toolchain/pkg",
@@ -2205,7 +2205,7 @@ func TestMigratePackageCacheToStandalone_EmptyStampQueuesFetch(t *testing.T) {
 	}
 
 	fake := jiritest.NewFakeJiriRoot(t)
-	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
 
 	rawIID := "GvbSt6gklhdVYRp9r7bot-rllr0smxfv9rAElX3K798C"
 	pkg := project.Package{
@@ -2236,7 +2236,7 @@ func TestMigratePackageCacheToStandalone_EmptyStampQueuesFetch(t *testing.T) {
 	pkgs := project.Packages{
 		pkg.Key(): pkg,
 	}
-	fetchPkgs, err := project.MigratePackageCacheToStandalone(fake.X, pkgs, cache)
+	fetchPkgs, err := project.MigratePackageCacheToStandalone(jiri.WithX(t.Context(), fake.X), pkgs, cache)
 	if err != nil {
 		t.Fatalf("MigratePackageCacheToStandalone failed: %v", err)
 	}
@@ -2260,7 +2260,7 @@ func TestWorkspaceDestination_MultiInstanceCIPDSymlinks(t *testing.T) {
 
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.X.PackageCacheEnabled = true
-	cache := project.NewPackageCache(fake.X, fake.X.PackageCacheDir())
+	cache := project.NewPackageCache(jiri.WithX(t.Context(), fake.X), fake.X.PackageCacheDir())
 
 	// Create underlying files in .jiri_root/packages/.cipd/pkgs/0/_current/
 	cipdCurrentDir := filepath.Join(fake.X.PackageCacheDir(), ".cipd", "pkgs", "0", "_current")

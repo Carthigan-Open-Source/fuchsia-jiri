@@ -16,14 +16,14 @@ import (
 // Clean resets and cleans the Jiri workspace (main tree or worktree) at root.
 // It discards uncommitted changes and untracked files, and detaches HEAD if on a branch,
 // while preserving git-ignored files (such as build caches in out/ and Jiri metadata in .jiri_root/).
-func Clean(jirix *jiri.X, root string) error {
-	wsJirix, err := getWorkspaceContext(jirix, root)
+func Clean(ctx context.Context, root string) error {
+	jirix, err := getWorkspaceContext(ctx, root)
 	if err != nil {
 		return err
 	}
-	jirix = wsJirix
+	ctx = jiri.WithX(ctx, jirix)
 
-	projects, err := LocalProjects(jirix, FullScan)
+	projects, err := LocalProjects(ctx, FullScan)
 	if err != nil {
 		return err
 	}
@@ -33,13 +33,13 @@ func Clean(jirix *jiri.X, root string) error {
 		projs = append(projs, proj)
 	}
 
-	return runProjectsParallel(jirix, projs, func(proj Project) error {
+	return runProjectsParallel(ctx, projs, func(proj Project) error {
 		relPath, err := filepath.Rel(jirix.Root, proj.Path)
 		if err != nil {
 			return err
 		}
 
-		git := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(proj.Path))
+		git := gitutil.New(ctx, gitutil.RootDirOpt(proj.Path))
 
 		dirty, err := git.IsDirty()
 		if err != nil {

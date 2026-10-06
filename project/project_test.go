@@ -220,7 +220,7 @@ func TestLocalProjects(t *testing.T) {
 			Path: path,
 			Name: name,
 		}
-		if err := project.InternalWriteMetadata(jirix, p, path); err != nil {
+		if err := project.InternalWriteMetadata(jiri.WithX(t.Context(), jirix), p, path); err != nil {
 			t.Fatalf("writeMetadata %v %v) failed: %v\n", p, path, err)
 		}
 		projectPaths = append(projectPaths, path)
@@ -239,20 +239,20 @@ func TestLocalProjects(t *testing.T) {
 	if err := os.MkdirAll(jirix.UpdateHistoryDir(), 0755); err != nil {
 		t.Fatalf("MkdirAll(%v) failed: %v", jirix.UpdateHistoryDir(), err)
 	}
-	if err := manifest.ToFile(jirix, jirix.UpdateHistoryLatestLink()); err != nil {
+	if err := manifest.ToFile(jiri.WithX(t.Context(), jirix), jirix.UpdateHistoryLatestLink()); err != nil {
 		t.Fatalf("manifest.ToFile(%v) failed: %v", jirix.UpdateHistoryLatestLink(), err)
 	}
 
 	// LocalProjects with scanMode = FastScan should only find the first
 	// project.
-	foundProjects, err := project.LocalProjects(jirix, project.FastScan)
+	foundProjects, err := project.LocalProjects(jiri.WithX(t.Context(), jirix), project.FastScan)
 	if err != nil {
 		t.Fatalf("LocalProjects(%v) failed: %v", project.FastScan, err)
 	}
 	checkProjectsMatchPaths(t, foundProjects, projectPaths[:1])
 
 	// LocalProjects with scanMode = FullScan should find all projects.
-	foundProjects, err = project.LocalProjects(jirix, project.FullScan)
+	foundProjects, err = project.LocalProjects(jiri.WithX(t.Context(), jirix), project.FullScan)
 	if err != nil {
 		t.Fatalf("LocalProjects(%v) failed: %v", project.FastScan, err)
 	}
@@ -263,7 +263,7 @@ func TestLocalProjects(t *testing.T) {
 	if err := os.RemoveAll(projectPaths[0]); err != nil {
 		t.Fatalf("RemoveAll(%s) failed: %s", projectPaths[0], err)
 	}
-	foundProjects, err = project.LocalProjects(jirix, project.FastScan)
+	foundProjects, err = project.LocalProjects(jiri.WithX(t.Context(), jirix), project.FastScan)
 	if err != nil {
 		t.Fatalf("LocalProjects(%v) failed: %v", project.FastScan, err)
 	}
@@ -359,7 +359,7 @@ func TestUpdateUniverseWhenLocalTracksLocal(t *testing.T) {
 	writeFile(t, fake.X, fake.Projects[localProjects[1].Name], "file1", "file1")
 	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
 	remoteRev, _ := gitRemote.CurrentRevision()
-	if err := project.UpdateUniverse(fake.X, project.UpdateUniverseParams{
+	if err := project.UpdateUniverse(jiri.WithX(t.Context(), fake.X), project.UpdateUniverseParams{
 		RebaseAll:            true,
 		RunHooks:             true,
 		FetchPackages:        true,
@@ -368,11 +368,11 @@ func TestUpdateUniverseWhenLocalTracksLocal(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	projects, err := project.LocalProjects(fake.X, project.FastScan)
+	projects, err := project.LocalProjects(jiri.WithX(t.Context(), fake.X), project.FastScan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	states, err := project.GetProjectStates(fake.X, projects, false)
+	states, err := project.GetProjectStates(jiri.WithX(t.Context(), fake.X), projects, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +406,7 @@ func TestUpdateUniverseWhenLocalTracksEachOther(t *testing.T) {
 	writeFile(t, fake.X, fake.Projects[localProjects[1].Name], "file1", "file1")
 	remoteRev, _ := gitRemote.CurrentRevision()
 
-	if err := project.UpdateUniverse(fake.X, project.UpdateUniverseParams{
+	if err := project.UpdateUniverse(jiri.WithX(t.Context(), fake.X), project.UpdateUniverseParams{
 		RebaseAll:            true,
 		RunHooks:             true,
 		FetchPackages:        true,
@@ -415,11 +415,11 @@ func TestUpdateUniverseWhenLocalTracksEachOther(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	projects, err := project.LocalProjects(fake.X, project.FastScan)
+	projects, err := project.LocalProjects(jiri.WithX(t.Context(), fake.X), project.FastScan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	states, err := project.GetProjectStates(fake.X, projects, false)
+	states, err := project.GetProjectStates(jiri.WithX(t.Context(), fake.X), projects, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,7 +485,7 @@ func TestUpdateUniverseWithCache(t *testing.T) {
 	checkJiriRevFiles(t, localProjects[1])
 
 	// Check that cache was updated
-	cacheDirPath, err := localProjects[1].CacheDirPath(fake.X)
+	cacheDirPath, err := localProjects[1].CacheDirPath(jiri.WithX(t.Context(), fake.X))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +509,7 @@ func TestProjectUpdateWhenNoUpdate(t *testing.T) {
 	}
 
 	lc := project.LocalConfig{NoUpdate: true}
-	project.WriteLocalConfig(fake.X, localProjects[1], lc)
+	project.WriteLocalConfig(jiri.WithX(t.Context(), fake.X), localProjects[1], lc)
 	// Commit to main branch of a project 1.
 	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
 	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
@@ -554,7 +554,7 @@ func TestRecursiveImport(t *testing.T) {
 		}},
 	}
 	remoteManifestFile := filepath.Join(fake.Projects[remoteManifestStr], "manifest")
-	if err := remoteManifest.ToFile(fake.X, remoteManifestFile); err != nil {
+	if err := remoteManifest.ToFile(jiri.WithX(t.Context(), fake.X), remoteManifestFile); err != nil {
 		t.Fatal(err)
 	}
 	commitFile(t, fake.X, fake.Projects[remoteManifestStr], "manifest", "1")
@@ -562,7 +562,7 @@ func TestRecursiveImport(t *testing.T) {
 
 	// unpin last project in next commit
 	remoteManifest.Projects[0].Revision = ""
-	if err := remoteManifest.ToFile(fake.X, remoteManifestFile); err != nil {
+	if err := remoteManifest.ToFile(jiri.WithX(t.Context(), fake.X), remoteManifestFile); err != nil {
 		t.Fatal(err)
 	}
 	commitFile(t, fake.X, fake.Projects[remoteManifestStr], "manifest", "2")
@@ -646,7 +646,7 @@ func TestLoadManifestFileRecursiveImport(t *testing.T) {
 		}},
 	}
 	remoteManifestFile := filepath.Join(fake.Projects[remoteManifestStr], "manifest")
-	if err := remoteManifest.ToFile(fake.X, remoteManifestFile); err != nil {
+	if err := remoteManifest.ToFile(jiri.WithX(t.Context(), fake.X), remoteManifestFile); err != nil {
 		t.Fatal(err)
 	}
 	commitFile(t, fake.X, fake.Projects[remoteManifestStr], "manifest", "1")
@@ -672,11 +672,11 @@ func TestLoadManifestFileRecursiveImport(t *testing.T) {
 	if err := gitLocal.Fetch("origin"); err != nil {
 		t.Fatal(err)
 	}
-	localProjects, err := project.LocalProjects(fake.X, project.FastScan)
+	localProjects, err := project.LocalProjects(jiri.WithX(t.Context(), fake.X), project.FastScan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := project.LoadManifestFile(fake.X, fake.X.JiriManifestFile(), localProjects, nil); err != nil {
+	if _, _, _, err := project.LoadManifestFile(jiri.WithX(t.Context(), fake.X), fake.X.JiriManifestFile(), localProjects, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -691,7 +691,7 @@ func TestProjectUpdateWhenIgnore(t *testing.T) {
 	}
 
 	lc := project.LocalConfig{Ignore: true}
-	project.WriteLocalConfig(fake.X, localProjects[1], lc)
+	project.WriteLocalConfig(jiri.WithX(t.Context(), fake.X), localProjects[1], lc)
 	// Commit to main branch of a project 1.
 	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
 	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
@@ -716,13 +716,13 @@ func TestLocalProjectWithConfig(t *testing.T) {
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Fatal(err)
 	}
-	project.WriteUpdateHistorySnapshot(fake.X, nil, nil, nil)
+	project.WriteUpdateHistorySnapshot(jiri.WithX(t.Context(), fake.X), nil, nil, nil)
 
 	lc := project.LocalConfig{Ignore: true}
-	project.WriteLocalConfig(fake.X, localProjects[1], lc)
+	project.WriteLocalConfig(jiri.WithX(t.Context(), fake.X), localProjects[1], lc)
 	scanModes := []project.ScanMode{project.FullScan, project.FastScan}
 	for _, scanMode := range scanModes {
-		newLocalProjects, err := project.LocalProjects(fake.X, scanMode)
+		newLocalProjects, err := project.LocalProjects(jiri.WithX(t.Context(), fake.X), scanMode)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -753,7 +753,7 @@ func TestProjectUpdateWhenNoRebase(t *testing.T) {
 	}
 
 	lc := project.LocalConfig{NoRebase: true}
-	project.WriteLocalConfig(fake.X, localProjects[1], lc)
+	project.WriteLocalConfig(jiri.WithX(t.Context(), fake.X), localProjects[1], lc)
 	// Commit to main branch of a project 1.
 	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
 	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
@@ -782,7 +782,7 @@ func TestBranchUpdateWhenNoRebase(t *testing.T) {
 	gitLocal.Checkout("main")
 
 	lc := project.LocalConfig{NoRebase: true}
-	project.WriteLocalConfig(fake.X, localProjects[1], lc)
+	project.WriteLocalConfig(jiri.WithX(t.Context(), fake.X), localProjects[1], lc)
 	// Commit to main branch of a project 1.
 	writeReadme(t, fake.X, fake.Projects[localProjects[1].Name], "main commit")
 	gitRemote := gitutil.New(jiri.WithX(t.Context(), fake.X), gitutil.RootDirOpt(fake.Projects[localProjects[1].Name]))
@@ -831,7 +831,7 @@ func TestRunHookFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := project.UpdateUniverse(fake.X, project.UpdateUniverseParams{
+	if err := project.UpdateUniverse(jiri.WithX(t.Context(), fake.X), project.UpdateUniverseParams{
 		RebaseTracked:        true,
 		RunHookTimeout:       project.DefaultHookTimeout,
 		FetchPackagesTimeout: project.DefaultPackageTimeout,
@@ -1213,7 +1213,7 @@ func TestIgnoredProjectsNotMoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	lc := project.LocalConfig{Ignore: true}
-	project.WriteLocalConfig(fake.X, localProjects[1], lc)
+	project.WriteLocalConfig(jiri.WithX(t.Context(), fake.X), localProjects[1], lc)
 	oldProjectPath := localProjects[1].Path
 	localProjects[1].Path = filepath.Join(fake.X.Root, "new-project-path")
 	projects := []project.Project{}
@@ -1272,7 +1272,7 @@ func TestUpdateUniverseRenamedProject(t *testing.T) {
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Fatal(err)
 	}
-	newLocalProjects, err := project.LocalProjects(fake.X, project.FullScan)
+	newLocalProjects, err := project.LocalProjects(jiri.WithX(t.Context(), fake.X), project.FullScan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1389,7 +1389,7 @@ func TestIgnoredProjectsNotDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	lc := project.LocalConfig{Ignore: true}
-	project.WriteLocalConfig(fake.X, localProjects[1], lc)
+	project.WriteLocalConfig(jiri.WithX(t.Context(), fake.X), localProjects[1], lc)
 	if err := fake.UpdateUniverse(true); err != nil {
 		t.Fatal(err)
 	}
@@ -1520,7 +1520,7 @@ func TestUpdateWhenRemoteChangesRebased(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := project.UpdateUniverse(fake.X, project.UpdateUniverseParams{
+	if err := project.UpdateUniverse(jiri.WithX(t.Context(), fake.X), project.UpdateUniverseParams{
 		RebaseTracked:        true,
 		RunHooks:             true,
 		FetchPackages:        true,
@@ -1777,7 +1777,7 @@ func testCheckoutSnapshot(t *testing.T, testURL bool) {
 	manifest.Projects[8].Revision = latestCommitRevs[8]
 	manifest.Projects[9].Revision = latestCommitRevs[9]
 	snapshotFile := filepath.Join(dir, "snapshot")
-	manifest.ToFile(fake.X, snapshotFile)
+	manifest.ToFile(jiri.WithX(t.Context(), fake.X), snapshotFile)
 	if testURL {
 		snapBytes, err := os.ReadFile(snapshotFile)
 		if err != nil {
@@ -1789,9 +1789,9 @@ func testCheckoutSnapshot(t *testing.T, testURL bool) {
 		}))
 		defer server.Close()
 
-		project.CheckoutSnapshot(fake.X, server.URL, false, true /*run-hooks*/, true /*run-packages*/, project.DefaultHookTimeout, project.DefaultPackageTimeout, nil)
+		project.CheckoutSnapshot(jiri.WithX(t.Context(), fake.X), server.URL, false, true /*run-hooks*/, true /*run-packages*/, project.DefaultHookTimeout, project.DefaultPackageTimeout, nil)
 	} else {
-		project.CheckoutSnapshot(fake.X, snapshotFile, false, true /*run-hooks*/, true /*run-packages*/, project.DefaultHookTimeout, project.DefaultPackageTimeout, nil)
+		project.CheckoutSnapshot(jiri.WithX(t.Context(), fake.X), snapshotFile, false, true /*run-hooks*/, true /*run-packages*/, project.DefaultHookTimeout, project.DefaultPackageTimeout, nil)
 	}
 	sort.Sort(project.ProjectsByPath(localProjects))
 	for i, localProject := range localProjects {
@@ -1842,7 +1842,7 @@ func testLocalBranchesAreUpdated(t *testing.T, shouldLocalBeOnABranch, rebaseAll
 		}
 	}
 
-	if err := project.UpdateUniverse(fake.X, project.UpdateUniverseParams{
+	if err := project.UpdateUniverse(jiri.WithX(t.Context(), fake.X), project.UpdateUniverseParams{
 		RebaseAll:            rebaseAll,
 		RunHooks:             true,
 		FetchPackages:        true,
@@ -1858,12 +1858,12 @@ func testLocalBranchesAreUpdated(t *testing.T, shouldLocalBeOnABranch, rebaseAll
 		t.Fatalf("local repo should be on detached head after update")
 	}
 
-	projects, err := project.LocalProjects(fake.X, project.FastScan)
+	projects, err := project.LocalProjects(jiri.WithX(t.Context(), fake.X), project.FastScan)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	states, err := project.GetProjectStates(fake.X, projects, false)
+	states, err := project.GetProjectStates(jiri.WithX(t.Context(), fake.X), projects, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1949,18 +1949,18 @@ func TestFileImportCycle(t *testing.T) {
 			{File: "A"},
 		},
 	}
-	if err := jiriManifest.ToFile(jirix, jirix.JiriManifestFile()); err != nil {
+	if err := jiriManifest.ToFile(jiri.WithX(t.Context(), jirix), jirix.JiriManifestFile()); err != nil {
 		t.Fatal(err)
 	}
-	if err := manifestA.ToFile(jirix, filepath.Join(jirix.Root, "A")); err != nil {
+	if err := manifestA.ToFile(jiri.WithX(t.Context(), jirix), filepath.Join(jirix.Root, "A")); err != nil {
 		t.Fatal(err)
 	}
-	if err := manifestB.ToFile(jirix, filepath.Join(jirix.Root, "B")); err != nil {
+	if err := manifestB.ToFile(jiri.WithX(t.Context(), jirix), filepath.Join(jirix.Root, "B")); err != nil {
 		t.Fatal(err)
 	}
 
 	// The update should complain about the cycle.
-	err := project.UpdateUniverse(jirix, project.UpdateUniverseParams{
+	err := project.UpdateUniverse(jiri.WithX(t.Context(), jirix), project.UpdateUniverseParams{
 		RunHooks:             true,
 		FetchPackages:        true,
 		RunHookTimeout:       project.DefaultHookTimeout,
@@ -2004,13 +2004,13 @@ func TestRemoteImportCycle(t *testing.T) {
 			{Manifest: "A", Name: "n3", Remote: remote1},
 		},
 	}
-	if err := jiriManifest.ToFile(fake.X, fake.X.JiriManifestFile()); err != nil {
+	if err := jiriManifest.ToFile(jiri.WithX(t.Context(), fake.X), fake.X.JiriManifestFile()); err != nil {
 		t.Fatal(err)
 	}
-	if err := manifestA.ToFile(fake.X, fileA); err != nil {
+	if err := manifestA.ToFile(jiri.WithX(t.Context(), fake.X), fileA); err != nil {
 		t.Fatal(err)
 	}
-	if err := manifestB.ToFile(fake.X, fileB); err != nil {
+	if err := manifestB.ToFile(jiri.WithX(t.Context(), fake.X), fileB); err != nil {
 		t.Fatal(err)
 	}
 	commitFile(t, fake.X, remote1, fileA, "commit A")
@@ -2067,19 +2067,19 @@ func TestFileAndRemoteImportCycle(t *testing.T) {
 			{File: "A"},
 		},
 	}
-	if err := jiriManifest.ToFile(fake.X, fake.X.JiriManifestFile()); err != nil {
+	if err := jiriManifest.ToFile(jiri.WithX(t.Context(), fake.X), fake.X.JiriManifestFile()); err != nil {
 		t.Fatal(err)
 	}
-	if err := manifestA.ToFile(fake.X, fileA); err != nil {
+	if err := manifestA.ToFile(jiri.WithX(t.Context(), fake.X), fileA); err != nil {
 		t.Fatal(err)
 	}
-	if err := manifestB.ToFile(fake.X, fileB); err != nil {
+	if err := manifestB.ToFile(jiri.WithX(t.Context(), fake.X), fileB); err != nil {
 		t.Fatal(err)
 	}
-	if err := manifestC.ToFile(fake.X, fileC); err != nil {
+	if err := manifestC.ToFile(jiri.WithX(t.Context(), fake.X), fileC); err != nil {
 		t.Fatal(err)
 	}
-	if err := manifestD.ToFile(fake.X, fileD); err != nil {
+	if err := manifestD.ToFile(jiri.WithX(t.Context(), fake.X), fileD); err != nil {
 		t.Fatal(err)
 	}
 	commitFile(t, fake.X, remote1, fileA, "commit A")
@@ -2233,7 +2233,7 @@ func TestProjectToFromFile(t *testing.T) {
 	}
 	for index, test := range tests {
 		filename := filepath.Join(jirix.Root, fmt.Sprintf("test-%d", index))
-		if err := test.Project.ToFile(jirix, filename); err != nil {
+		if err := test.Project.ToFile(jiri.WithX(t.Context(), jirix), filename); err != nil {
 			t.Errorf("%+v ToFile failed: %v", test.Project, err)
 		}
 		gotBytes, err := os.ReadFile(filename)
@@ -2243,7 +2243,7 @@ func TestProjectToFromFile(t *testing.T) {
 		if got, want := string(gotBytes), test.XML; got != want {
 			t.Errorf("%+v ToFile GOT\n%v\nWANT\n%v", test.Project, got, want)
 		}
-		project, err := project.ProjectFromFile(jirix, filename)
+		project, err := project.ProjectFromFile(jiri.WithX(t.Context(), jirix), filename)
 		if err != nil {
 			t.Errorf("%+v FromFile failed: %v", test.Project, err)
 		}
@@ -2435,7 +2435,7 @@ func TestWritePackageFlags(t *testing.T) {
 		testPkgs[v.Key()] = v
 	}
 
-	if err := project.WritePackageFlags(jirix, testPkgs, testPkgsWA); err != nil {
+	if err := project.WritePackageFlags(jiri.WithX(t.Context(), jirix), testPkgs, testPkgsWA); err != nil {
 		t.Errorf("WritePackageFlags failed due to error: %v", err)
 	}
 
@@ -2459,7 +2459,7 @@ func TestWritePackageFlags(t *testing.T) {
 		}
 		mtimes[k] = fi.ModTime()
 	}
-	if err := project.WritePackageFlags(jirix, testPkgs, testPkgsWA); err != nil {
+	if err := project.WritePackageFlags(jiri.WithX(t.Context(), jirix), testPkgs, testPkgsWA); err != nil {
 		t.Errorf("WritePackageFlags second call failed: %v", err)
 	}
 	for k, origMtime := range mtimes {
@@ -2491,7 +2491,7 @@ func TestWriteProjectFlags(t *testing.T) {
 		testProjs[v.Key()] = v
 	}
 
-	if err := project.WriteProjectFlags(jirix, testProjs); err != nil {
+	if err := project.WriteProjectFlags(jiri.WithX(t.Context(), jirix), testProjs); err != nil {
 		t.Errorf("WritePackageFlags failed due to error: %v", err)
 	}
 
@@ -2514,7 +2514,7 @@ func TestWriteProjectFlags(t *testing.T) {
 		}
 		mtimes[k] = fi.ModTime()
 	}
-	if err := project.WriteProjectFlags(jirix, testProjs); err != nil {
+	if err := project.WriteProjectFlags(jiri.WithX(t.Context(), jirix), testProjs); err != nil {
 		t.Errorf("WriteProjectFlags second call failed: %v", err)
 	}
 	for k, origMtime := range mtimes {
@@ -2877,7 +2877,7 @@ func TestPrefixTree(t *testing.T) {
 	}
 
 	// Fill projects into prefix tree
-	_, treeRoot, err := project.GenerateSubmoduleTree(jirix, projects)
+	_, treeRoot, err := project.GenerateSubmoduleTree(jiri.WithX(t.Context(), jirix), projects)
 	if err != nil {
 		t.Errorf("GenerateSubmoduleTree failed due to error: %v", err)
 	}
@@ -2952,7 +2952,7 @@ func TestFilterPackagesByName(t *testing.T) {
 		expected[v.Key()] = v
 	}
 
-	project.FilterPackagesByName(jirix, pkgs, pkgsToSkip)
+	project.FilterPackagesByName(jiri.WithX(t.Context(), jirix), pkgs, pkgsToSkip)
 	if !reflect.DeepEqual(pkgs, expected) {
 		t.Errorf("filter packages got %v, want %v", pkgs, expected)
 	}
@@ -2974,7 +2974,7 @@ func TestUpdateUniverseWithInvalidLocalManifests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := project.UpdateUniverse(fake.X, project.UpdateUniverseParams{
+	if err := project.UpdateUniverse(jiri.WithX(t.Context(), fake.X), project.UpdateUniverseParams{
 		RebaseTracked:         true,
 		RunHookTimeout:        project.DefaultHookTimeout,
 		FetchPackagesTimeout:  project.DefaultPackageTimeout,
@@ -3012,7 +3012,7 @@ func TestImportRemoteBranch(t *testing.T) {
 		},
 	}
 	manifestFile := filepath.Join(remoteManifestPath, "default")
-	if err := m.ToFile(fake.X, manifestFile); err != nil {
+	if err := m.ToFile(jiri.WithX(t.Context(), fake.X), manifestFile); err != nil {
 		t.Fatal(err)
 	}
 	commitFile(t, fake.X, remoteManifestPath, manifestFile, "add default manifest")
@@ -3028,7 +3028,7 @@ func TestImportRemoteBranch(t *testing.T) {
 			},
 		},
 	}
-	if err := jiriManifest.ToFile(fake.X, fake.X.JiriManifestFile()); err != nil {
+	if err := jiriManifest.ToFile(jiri.WithX(t.Context(), fake.X), fake.X.JiriManifestFile()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -3037,7 +3037,7 @@ func TestImportRemoteBranch(t *testing.T) {
 	}
 
 	// Verify that the manifest project was checked out on feature-branch
-	projects, err := project.LocalProjects(fake.X, project.FastScan)
+	projects, err := project.LocalProjects(jiri.WithX(t.Context(), fake.X), project.FastScan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3058,7 +3058,7 @@ func TestSafeWriteFile_Idempotent(t *testing.T) {
 	target := filepath.Join(jirix.Root, "test_file.txt")
 	content := []byte("hello world")
 
-	if err := project.SafeWriteFile(jirix, target, content); err != nil {
+	if err := project.SafeWriteFile(jiri.WithX(t.Context(), jirix), target, content); err != nil {
 		t.Fatalf("SafeWriteFile failed: %v", err)
 	}
 	fi1, err := os.Stat(target)
@@ -3067,7 +3067,7 @@ func TestSafeWriteFile_Idempotent(t *testing.T) {
 	}
 
 	// Rewriting identical bytes must not modify mtime or change inode.
-	if err := project.SafeWriteFile(jirix, target, content); err != nil {
+	if err := project.SafeWriteFile(jiri.WithX(t.Context(), jirix), target, content); err != nil {
 		t.Fatalf("SafeWriteFile second write failed: %v", err)
 	}
 	fi2, err := os.Stat(target)
@@ -3083,7 +3083,7 @@ func TestSafeWriteFile_Idempotent(t *testing.T) {
 
 	// Writing modified bytes must update file content.
 	newContent := []byte("hello world modified")
-	if err := project.SafeWriteFile(jirix, target, newContent); err != nil {
+	if err := project.SafeWriteFile(jiri.WithX(t.Context(), jirix), target, newContent); err != nil {
 		t.Fatalf("SafeWriteFile third write failed: %v", err)
 	}
 	data, err := os.ReadFile(target)
@@ -3097,7 +3097,7 @@ func TestWriteUpdateHistorySnapshot_Idempotent(t *testing.T) {
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	// First write creates the initial snapshot and points latest to it.
-	if err := project.WriteUpdateHistorySnapshot(fake.X, nil, nil, nil); err != nil {
+	if err := project.WriteUpdateHistorySnapshot(jiri.WithX(t.Context(), fake.X), nil, nil, nil); err != nil {
 		t.Fatalf("WriteUpdateHistorySnapshot failed: %v", err)
 	}
 
@@ -3116,7 +3116,7 @@ func TestWriteUpdateHistorySnapshot_Idempotent(t *testing.T) {
 	// Second write with identical content should be a no-op:
 	// latest link timestamp must remain unchanged, no orphaned snapshot leaked,
 	// and second-latest must not be rotated.
-	if err := project.WriteUpdateHistorySnapshot(fake.X, nil, nil, nil); err != nil {
+	if err := project.WriteUpdateHistorySnapshot(jiri.WithX(t.Context(), fake.X), nil, nil, nil); err != nil {
 		t.Fatalf("WriteUpdateHistorySnapshot second call failed: %v", err)
 	}
 

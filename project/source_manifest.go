@@ -81,12 +81,12 @@ type SourceManifest struct {
 	Directories map[string]*SourceManifest_Directory `json:"directories"`
 }
 
-func getCLRefByCommit(jirix *jiri.X, gerritHost, revision string) (string, error) {
+func getCLRefByCommit(ctx context.Context, gerritHost, revision string) (string, error) {
 	hostUrl, err := url.Parse(gerritHost)
 	if err != nil {
 		return "", fmt.Errorf("invalid gerrit host %q: %s", gerritHost, err)
 	}
-	g := gerrit.New(jiri.WithX(context.TODO(), jirix), hostUrl)
+	g := gerrit.New(ctx, hostUrl)
 	cls, err := g.ListChangesByCommit(revision)
 	if err != nil {
 		return "", fmt.Errorf("not able to get CL for revision %s: %s", revision, err)
@@ -99,7 +99,8 @@ func getCLRefByCommit(jirix *jiri.X, gerritHost, revision string) (string, error
 	return "", nil
 }
 
-func NewSourceManifest(jirix *jiri.X, projects Projects) (*SourceManifest, error) {
+func NewSourceManifest(ctx context.Context, projects Projects) (*SourceManifest, error) {
+	jirix := jiri.FromContext(ctx)
 	jirix.TimerPush("create source manifest")
 	defer jirix.TimerPop()
 
@@ -119,9 +120,9 @@ func NewSourceManifest(jirix *jiri.X, projects Projects) (*SourceManifest, error
 	var mux sync.Mutex
 	processProject := func(proj Project) error {
 		gc := &SourceManifest_GitCheckout{
-			RepoUrl: rewriteRemote(jirix, proj.Remote),
+			RepoUrl: rewriteRemote(ctx, proj.Remote),
 		}
-		scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(filepath.Join(jirix.Root, proj.Path)))
+		scm := gitutil.New(ctx, gitutil.RootDirOpt(filepath.Join(jirix.Root, proj.Path)))
 		if rev, err := scm.CurrentRevision(); err != nil {
 			return err
 		} else {
@@ -149,7 +150,7 @@ func NewSourceManifest(jirix *jiri.X, projects Projects) (*SourceManifest, error
 
 			// Try getting from gerrit
 			if gc.FetchRef == "" && proj.GerritHost != "" {
-				if ref, err := getCLRefByCommit(jirix, proj.GerritHost, gc.Revision); err != nil {
+				if ref, err := getCLRefByCommit(ctx, proj.GerritHost, gc.Revision); err != nil {
 					// Don't fail
 					jirix.Logger.Debugf("Error while fetching from gerrit for project %q: %s", proj.Name, err)
 				} else if ref == "" {
@@ -182,7 +183,7 @@ func NewSourceManifest(jirix *jiri.X, projects Projects) (*SourceManifest, error
 	return sm, errFromChannel(errs)
 }
 
-func (sm *SourceManifest) ToFile(jirix *jiri.X, filename string) error {
+func (sm *SourceManifest) ToFile(ctx context.Context, filename string) error {
 	if err := os.MkdirAll(filepath.Dir(filename), 0755); err != nil {
 		return fmtError(err)
 	}

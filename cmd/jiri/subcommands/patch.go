@@ -90,7 +90,8 @@ func (c *patchCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subco
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *patchCmd) run(jirix *jiri.X, args []string) error {
+func (c *patchCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
 	if expected, got := 1, len(args); expected != got {
 		return jirix.UsageErrorf("unexpected number of arguments: expected %v, got %v", expected, got)
 	}
@@ -127,7 +128,7 @@ func (c *patchCmd) run(jirix *jiri.X, args []string) error {
 	var p *project.Project
 	host := c.host
 	if c.project != "" {
-		projects, err := project.LocalProjects(jirix, project.FastScan)
+		projects, err := project.LocalProjects(ctx, project.FastScan)
 		if err != nil {
 			return err
 		}
@@ -138,7 +139,7 @@ func (c *patchCmd) run(jirix *jiri.X, args []string) error {
 				return fmt.Errorf("invalid Gerrit host %q: %s", host, err)
 			}
 		}
-		p = c.findProject(jirix, c.project, projects, host, hostUrl, changeRef)
+		p = c.findProject(ctx, c.project, projects, host, hostUrl, changeRef)
 		if p == nil {
 			jirix.Logger.Errorf("Cannot find project for %q", c.project)
 			return noSuchProjectErr
@@ -151,7 +152,7 @@ func (c *patchCmd) run(jirix *jiri.X, args []string) error {
 		} else {
 			remoteBranch = "main"
 		}
-	} else if project, perr := currentProject(jirix); perr == nil {
+	} else if project, perr := currentProject(ctx); perr == nil {
 		p = &project
 		if host == "" {
 			if p.GerritHost == "" {
@@ -166,7 +167,7 @@ func (c *patchCmd) run(jirix *jiri.X, args []string) error {
 			if err != nil {
 				return fmt.Errorf("invalid Gerrit host %q: %s", host, err)
 			}
-			g := gerrit.New(jiri.WithX(context.TODO(), jirix), hostUrl)
+			g := gerrit.New(ctx, hostUrl)
 
 			change, err := g.GetChange(cl)
 			if err != nil {
@@ -177,11 +178,11 @@ func (c *patchCmd) run(jirix *jiri.X, args []string) error {
 		}
 		branch := c.branch
 		if ps != -1 {
-			if _, err = c.patchProject(jirix, *p, arg, branch, remoteBranch); err != nil {
+			if _, err = c.patchProject(ctx, *p, arg, branch, remoteBranch); err != nil {
 				return err
 			}
 		} else {
-			if _, err = c.patchProject(jirix, *p, changeRef, branch, remoteBranch); err != nil {
+			if _, err = c.patchProject(ctx, *p, changeRef, branch, remoteBranch); err != nil {
 				return err
 			}
 		}
@@ -193,7 +194,7 @@ func (c *patchCmd) run(jirix *jiri.X, args []string) error {
 		if err != nil {
 			return fmt.Errorf("invalid Gerrit host %q: %v", host, err)
 		}
-		g := gerrit.New(jiri.WithX(context.TODO(), jirix), hostUrl)
+		g := gerrit.New(ctx, hostUrl)
 
 		var changes gerrit.CLList
 		branch := c.branch
@@ -281,7 +282,7 @@ func (c *patchCmd) run(jirix *jiri.X, args []string) error {
 			}
 			changes = append(changes, *change)
 		}
-		projects, err := project.LocalProjects(jirix, project.FastScan)
+		projects, err := project.LocalProjects(ctx, project.FastScan)
 		if err != nil {
 			return err
 		}
@@ -292,8 +293,8 @@ func (c *patchCmd) run(jirix *jiri.X, args []string) error {
 			} else {
 				ref = change.Reference()
 			}
-			if projectToPatch := c.findProject(jirix, change.Project, projects, host, hostUrl, g.GetChangeURL(change.Number)); projectToPatch != nil {
-				if _, err := c.patchProject(jirix, *projectToPatch, ref, branch, change.Branch); err != nil {
+			if projectToPatch := c.findProject(ctx, change.Project, projects, host, hostUrl, g.GetChangeURL(change.Number)); projectToPatch != nil {
+				if _, err := c.patchProject(ctx, *projectToPatch, ref, branch, change.Branch); err != nil {
 					return err
 				}
 				fmt.Fprintln(jirix.Stdout())
@@ -315,8 +316,9 @@ func (c *patchCmd) run(jirix *jiri.X, args []string) error {
 }
 
 // patchProject checks out the given change.
-func (c *patchCmd) patchProject(jirix *jiri.X, local project.Project, ref, branch, remote string) (bool, error) {
-	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(local.Path))
+func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref, branch, remote string) (bool, error) {
+	jirix := jiri.FromContext(ctx)
+	scm := gitutil.New(ctx, gitutil.RootDirOpt(local.Path))
 	if !c.detachedHead {
 		if branch == "" {
 			cl, ps, err := gerrit.ParseRefString(ref)
@@ -361,7 +363,7 @@ func (c *patchCmd) patchProject(jirix *jiri.X, local project.Project, ref, branc
 	branchBase := "FETCH_HEAD"
 	lastRef := ""
 	if c.cherryPick {
-		if state, err := project.GetProjectState(jirix, local, false); err != nil {
+		if state, err := project.GetProjectState(ctx, local, false); err != nil {
 			return false, err
 		} else {
 			lastRef = state.CurrentBranch.Name
@@ -387,11 +389,11 @@ func (c *patchCmd) patchProject(jirix *jiri.X, local project.Project, ref, branc
 	// file writes.
 	if c.rebase {
 		if c.rebaseRevision != "" {
-			if err := c.rebaseProjectWRevision(jirix, local, branchBase, c.rebaseRevision); err != nil {
+			if err := c.rebaseProjectWRevision(ctx, local, branchBase, c.rebaseRevision); err != nil {
 				return false, err
 			}
 		} else {
-			if err := c.rebaseProject(jirix, local, branchBase, remote); err != nil {
+			if err := c.rebaseProject(ctx, local, branchBase, remote); err != nil {
 				return false, err
 			}
 		}
@@ -440,15 +442,16 @@ func (c *patchCmd) patchProject(jirix *jiri.X, local project.Project, ref, branc
 }
 
 // rebaseProject rebases one branch of a project on top of a remote branch.
-func (c *patchCmd) rebaseProject(jirix *jiri.X, project project.Project, branch, remoteBranch string) error {
+func (c *patchCmd) rebaseProject(ctx context.Context, project project.Project, branch, remoteBranch string) error {
+	jirix := jiri.FromContext(ctx)
 	jirix.Logger.Infof("Rebasing branch %s in project %s(%s)\n", branch, project.Name, project.Path)
-	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path))
+	scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
 	name, email, err := scm.UserInfoForCommit("HEAD")
 	if err != nil {
 		return fmt.Errorf("Rebase: cannot get user info for HEAD: %s", err)
 	}
 	// TODO: provide a way to set username and email
-	scm = gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
+	scm = gitutil.New(ctx, gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
 	if err := scm.FetchRefspec("origin", remoteBranch); err != nil {
 		jirix.Logger.Errorf("Not able to fetch branch %q: %s", remoteBranch, err)
 		jirix.IncrementFailures()
@@ -468,14 +471,15 @@ func (c *patchCmd) rebaseProject(jirix *jiri.X, project project.Project, branch,
 }
 
 // rebaseProjectWRevision rebases one branch of a project on top of a revision.
-func (c *patchCmd) rebaseProjectWRevision(jirix *jiri.X, project project.Project, branch, revision string) error {
+func (c *patchCmd) rebaseProjectWRevision(ctx context.Context, project project.Project, branch, revision string) error {
+	jirix := jiri.FromContext(ctx)
 	jirix.Logger.Infof("Rebasing branch %s in project %s(%s)\n", branch, project.Name, project.Path)
-	scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(project.Path))
+	scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
 	name, email, err := scm.UserInfoForCommit("HEAD")
 	if err != nil {
 		return fmt.Errorf("Rebase: cannot get user info for HEAD: %s", err)
 	}
-	scm = gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
+	scm = gitutil.New(ctx, gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
 	if err := scm.Fetch("origin", gitutil.PruneOpt(true)); err != nil {
 		jirix.Logger.Errorf("Not able to fetch origin: %v", err)
 		jirix.IncrementFailures()
@@ -499,7 +503,8 @@ func (c *patchCmd) rebaseProjectWRevision(jirix *jiri.X, project project.Project
 	return nil
 }
 
-func (c *patchCmd) findProject(jirix *jiri.X, projectName string, projects project.Projects, host string, hostUrl *url.URL, ref string) *project.Project {
+func (c *patchCmd) findProject(ctx context.Context, projectName string, projects project.Projects, host string, hostUrl *url.URL, ref string) *project.Project {
+	jirix := jiri.FromContext(ctx)
 	var projectToPatch *project.Project
 	var projectToPatchNoGerritHost *project.Project
 	for _, p := range projects {

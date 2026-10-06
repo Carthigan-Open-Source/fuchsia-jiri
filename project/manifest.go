@@ -76,7 +76,7 @@ func ManifestFromBytes(data []byte) (*Manifest, error) {
 // specific root directory different from jirix.Root.  The usual way to load a
 // manifest is through LoadManifest, which does absolutize the paths, and uses
 // the correct root directory.
-func ManifestFromFile(jirix *jiri.X, filename string) (*Manifest, error) {
+func ManifestFromFile(ctx context.Context, filename string) (*Manifest, error) {
 	data, err := os.ReadFile(filename)
 	if err != nil {
 		return nil, fmtError(err)
@@ -156,7 +156,8 @@ func (m *Manifest) ToBytes() ([]byte, error) {
 
 // ToFile writes the manifest m to a file with the given filename, with
 // defaults unfilled and all project paths relative to the jiri root.
-func (m *Manifest) ToFile(jirix *jiri.X, filename string) error {
+func (m *Manifest) ToFile(ctx context.Context, filename string) error {
+	jirix := jiri.FromContext(ctx)
 	// Replace absolute paths with relative paths to make it possible to move
 	// the root directory locally.
 	projects := []Project{}
@@ -178,7 +179,7 @@ func (m *Manifest) ToFile(jirix *jiri.X, filename string) error {
 	if err != nil {
 		return err
 	}
-	return SafeWriteFile(jirix, filename, data)
+	return SafeWriteFile(ctx, filename, data)
 }
 
 func (m *Manifest) fillDefaults() error {
@@ -382,7 +383,7 @@ func (lc *LocalConfig) ReadFrom(r io.Reader) (int64, error) {
 	return 1, xml.NewDecoder(r).Decode(lc)
 }
 
-func LocalConfigFromFile(jirix *jiri.X, filename string) (LocalConfig, error) {
+func LocalConfigFromFile(ctx context.Context, filename string) (LocalConfig, error) {
 	var lc LocalConfig
 	f, err := os.Open(filename)
 	if os.IsNotExist(err) {
@@ -401,7 +402,7 @@ func (lc *LocalConfig) WriteTo(writer io.Writer) (int64, error) {
 	return 1, encoder.Encode(lc)
 }
 
-func (lc *LocalConfig) ToFile(jirix *jiri.X, filename string) error {
+func (lc *LocalConfig) ToFile(ctx context.Context, filename string) error {
 	if err := os.MkdirAll(filepath.Dir(filename), 0755); err != nil {
 		return fmtError(err)
 	}
@@ -414,13 +415,13 @@ func (lc *LocalConfig) ToFile(jirix *jiri.X, filename string) error {
 	return err
 }
 
-func WriteLocalConfig(jirix *jiri.X, project Project, lc LocalConfig) error {
-	gitDir, err := project.AbsoluteGitDir(jirix)
+func WriteLocalConfig(ctx context.Context, project Project, lc LocalConfig) error {
+	gitDir, err := project.AbsoluteGitDir(ctx)
 	if err != nil {
 		return err
 	}
 	configFile := filepath.Join(gitDir, jiri.ProjectMetaDir, jiri.ProjectConfigFile)
-	return lc.ToFile(jirix, configFile)
+	return lc.ToFile(ctx, configFile)
 }
 
 // Hook represents a hook to run
@@ -560,7 +561,7 @@ func (pks PackageKeys) Less(i, j int) bool { return pks[i].Less(pks[j]) }
 func (pks PackageKeys) Swap(i, j int)      { pks[i], pks[j] = pks[j], pks[i] }
 
 // FilterACL returns a new Packages map without any inaccessible packages.
-func (p *Packages) FilterACL(jirix *jiri.X) (Packages, bool, error) {
+func (p *Packages) FilterACL(ctx context.Context) (Packages, bool, error) {
 	// Perform ACL checks on internal projects
 	pkgACLMap := make(map[string]bool)
 	hasInternal := false
@@ -572,7 +573,7 @@ func (p *Packages) FilterACL(jirix *jiri.X) (Packages, bool, error) {
 		}
 	}
 	if len(pkgACLMap) != 0 {
-		if err := cipd.CheckPackageACL(jiri.WithX(context.TODO(), jirix), pkgACLMap); err != nil {
+		if err := cipd.CheckPackageACL(ctx, pkgACLMap); err != nil {
 			return nil, false, err
 		}
 	}
@@ -697,18 +698,20 @@ func (p *Package) GetPlatforms() ([]cipd.Platform, error) {
 // git operations which require a lock on the filesystem.  If you see errors
 // about ".git/index.lock exists", you are likely calling LoadManifest in
 // parallel.
-func LoadManifest(jirix *jiri.X) (Projects, Hooks, Packages, error) {
+func LoadManifest(ctx context.Context) (Projects, Hooks, Packages, error) {
+	jirix := jiri.FromContext(ctx)
 	jirix.TimerPush("load manifest")
 	defer jirix.TimerPop()
 	file := jirix.JiriManifestFile()
-	localProjects, err := LocalProjects(jirix, FastScan)
+	localProjects, err := LocalProjects(ctx, FastScan)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return LoadManifestFile(jirix, file, localProjects, nil)
+	return LoadManifestFile(ctx, file, localProjects, nil)
 }
 
-func (ld *loader) warnOverrides(jirix *jiri.X) {
+func (ld *loader) warnOverrides(ctx context.Context) {
+	jirix := jiri.FromContext(ctx)
 	if len(ld.ProjectOverrides) != 0 {
 		for _, v := range ld.ProjectOverrides {
 			revision := v.Revision
@@ -731,8 +734,9 @@ func (ld *loader) warnOverrides(jirix *jiri.X) {
 	}
 }
 
-func (ld *loader) enforceLocks(jirix *jiri.X) error {
-	enforceProjLocks := func(jirix *jiri.X) (err error) {
+func (ld *loader) enforceLocks(ctx context.Context) error {
+	enforceProjLocks := func(ctx context.Context) (err error) {
+		jirix := jiri.FromContext(ctx)
 		for _, v := range ld.Projects {
 			if projectLock, ok := ld.ProjectLocks[ProjectLockKey(v.Key())]; ok {
 				if v.Revision == "" || v.Revision == "HEAD" {
@@ -748,7 +752,8 @@ func (ld *loader) enforceLocks(jirix *jiri.X) error {
 		return
 	}
 
-	enforcePkgLocks := func(jirix *jiri.X) (err error) {
+	enforcePkgLocks := func(ctx context.Context) (err error) {
+		jirix := jiri.FromContext(ctx)
 		usedPkgLocks := make(map[PackageLockKey]bool)
 		for k := range ld.PackageLocks {
 			usedPkgLocks[k] = false
@@ -793,11 +798,11 @@ func (ld *loader) enforceLocks(jirix *jiri.X) error {
 		return
 	}
 
-	if err := enforceProjLocks(jirix); err != nil {
+	if err := enforceProjLocks(ctx); err != nil {
 		return err
 	}
 
-	return enforcePkgLocks(jirix)
+	return enforcePkgLocks(ctx)
 }
 
 // LoadManifestFile loads the manifest starting with the given file, resolving
@@ -808,64 +813,67 @@ func (ld *loader) enforceLocks(jirix *jiri.X) error {
 // invokes git operations which require a lock on the filesystem.  If you see
 // errors about ".git/index.lock exists", you are likely calling
 // LoadManifestFile in parallel.
-func LoadManifestFile(jirix *jiri.X, file string, localProjects Projects, localManifestProjects []string) (Projects, Hooks, Packages, error) {
+func LoadManifestFile(ctx context.Context, file string, localProjects Projects, localManifestProjects []string) (Projects, Hooks, Packages, error) {
+	jirix := jiri.FromContext(ctx)
 	ld := newManifestLoader(localProjects, false, file)
-	if err := ld.Load(jirix, "", "", file, "", "", nil, localManifestProjects); err != nil {
+	if err := ld.Load(ctx, "", "", file, "", "", nil, localManifestProjects); err != nil {
 		return nil, nil, nil, err
 	}
 	jirix.AddCleanupFunc(ld.cleanup)
 	if jirix.LockfileEnabled {
-		if err := ld.enforceLocks(jirix); err != nil {
+		if err := ld.enforceLocks(ctx); err != nil {
 			return nil, nil, nil, err
 		}
 	}
 	if !jirix.OverrideWarned {
-		ld.warnOverrides(jirix)
+		ld.warnOverrides(ctx)
 	}
-	ld.GenerateGitAttributesForProjects(jirix)
+	ld.GenerateGitAttributesForProjects(ctx)
 	return ld.Projects, ld.Hooks, ld.Packages, nil
 }
 
 // LoadUpdatedManifest loads an updated manifest starting with the .jiri_manifest file for localProjects. It will use
 // local manifest files instead of manifest files in remote repositories if localManifestProjects exists and is not empty.
-func LoadUpdatedManifest(jirix *jiri.X, localProjects Projects, localManifestProjects []string) (Projects, Hooks, Packages, error) {
+func LoadUpdatedManifest(ctx context.Context, localProjects Projects, localManifestProjects []string) (Projects, Hooks, Packages, error) {
+	jirix := jiri.FromContext(ctx)
 	jirix.TimerPush("load updated manifest")
 	defer jirix.TimerPop()
 	ld := newManifestLoader(localProjects, true, jirix.JiriManifestFile())
-	if err := ld.Load(jirix, "", "", jirix.JiriManifestFile(), "", "", nil, localManifestProjects); err != nil {
+	if err := ld.Load(ctx, "", "", jirix.JiriManifestFile(), "", "", nil, localManifestProjects); err != nil {
 		return nil, nil, nil, err
 	}
 	jirix.AddCleanupFunc(ld.cleanup)
 	if jirix.LockfileEnabled {
-		if err := ld.enforceLocks(jirix); err != nil {
+		if err := ld.enforceLocks(ctx); err != nil {
 			return nil, nil, nil, err
 		}
 	}
 	if !jirix.OverrideWarned {
-		ld.warnOverrides(jirix)
+		ld.warnOverrides(ctx)
 	}
-	ld.GenerateGitAttributesForProjects(jirix)
+	ld.GenerateGitAttributesForProjects(ctx)
 	return ld.Projects, ld.Hooks, ld.Packages, nil
 }
 
 // resolvePackageLocks resolves instance ids using versions described in given
 // pkgs using cipd.
-func resolvePackageLocks(jirix *jiri.X, pkgs Packages) (PackageLocks, error) {
+func resolvePackageLocks(ctx context.Context, pkgs Packages) (PackageLocks, error) {
+	jirix := jiri.FromContext(ctx)
 	jirix.TimerPush("resolve instance id for cipd packages")
 	defer jirix.TimerPop()
 
-	pkgs, _, err := pkgs.FilterACL(jirix)
+	pkgs, _, err := pkgs.FilterACL(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	ensureFilePath, err := generateEnsureFile(jirix, pkgs, false, "")
+	ensureFilePath, err := generateEnsureFile(ctx, pkgs, false, "")
 	if err != nil {
 		return nil, err
 	}
 	defer os.Remove(ensureFilePath)
 
-	pkgInstances, err := cipd.ResolveEnsureFile(jiri.WithX(context.TODO(), jirix), ensureFilePath)
+	pkgInstances, err := cipd.ResolveEnsureFile(ctx, ensureFilePath)
 	if err != nil {
 		return nil, err
 	}
@@ -895,15 +903,15 @@ func resolveProjectLocks(projects Projects) (ProjectLocks, error) {
 }
 
 // CipdSnapshot generates a snapshot of the cipd ensure and version file
-func CreateCipdSnapshot(jirix *jiri.X, pkgs Packages, file string) error {
+func CreateCipdSnapshot(ctx context.Context, pkgs Packages, file string) error {
 	ensureSnapshotFilePath := file + ".ensure"
 	versionSnapshotFilePath := file + ".version"
-	ensureFilePath, err := generateEnsureFile(jirix, pkgs, false, filepath.Base(versionSnapshotFilePath))
+	ensureFilePath, err := generateEnsureFile(ctx, pkgs, false, filepath.Base(versionSnapshotFilePath))
 	if err != nil {
 		return err
 	}
 
-	versionFilePath, err := generateVersionFile(jirix, ensureFilePath, pkgs)
+	versionFilePath, err := generateVersionFile(ctx, ensureFilePath, pkgs)
 	if err != nil {
 		return err
 	}
@@ -922,7 +930,8 @@ func CreateCipdSnapshot(jirix *jiri.X, pkgs Packages, file string) error {
 
 // FetchPackages fetches prebuilt packages described in given pkgs using cipd.
 // Parameter fetchTimeout is in minutes.
-func FetchPackages(jirix *jiri.X, pkgs Packages, fetchTimeout uint) error {
+func FetchPackages(ctx context.Context, pkgs Packages, fetchTimeout uint) error {
+	jirix := jiri.FromContext(ctx)
 	jirix.TimerPush("fetch cipd packages")
 	defer jirix.TimerPop()
 
@@ -937,33 +946,33 @@ func FetchPackages(jirix *jiri.X, pkgs Packages, fetchTimeout uint) error {
 
 	if len(pkgs) > 0 {
 		var err error
-		pkgsWAccess, _, err = pkgs.FilterACL(jirix)
+		pkgsWAccess, _, err = pkgs.FilterACL(ctx)
 		if err != nil {
 			return err
 		}
 	}
 
-	if err := RunUnifiedPackageCachePipeline(jirix, pkgsWAccess, fetchTimeout); err != nil {
+	if err := RunUnifiedPackageCachePipeline(ctx, pkgsWAccess, fetchTimeout); err != nil {
 		return err
 	}
 
-	if err := garbageCollectObsoletePrebuilt(jirix, pkgsWAccess); err != nil {
+	if err := garbageCollectObsoletePrebuilt(ctx, pkgsWAccess); err != nil {
 		return err
 	}
 
 	if hasInternalPkgs {
-		if err := writePackageJSON(jirix, len(pkgs) == len(pkgsWAccess)); err != nil {
+		if err := writePackageJSON(ctx, len(pkgs) == len(pkgsWAccess)); err != nil {
 			return err
 		}
 	}
 
 	// Write explicit flags.
-	if err := WritePackageFlags(jirix, pkgs, pkgsWAccess); err != nil {
+	if err := WritePackageFlags(ctx, pkgs, pkgsWAccess); err != nil {
 		return err
 	}
 
 	if len(pkgs) > len(pkgsWAccess) {
-		cipdLoggedIn, err := cipd.CheckLoggedIn(jiri.WithX(context.TODO(), jirix))
+		cipdLoggedIn, err := cipd.CheckLoggedIn(ctx)
 		if err != nil {
 			return err
 		}
@@ -971,12 +980,13 @@ func FetchPackages(jirix *jiri.X, pkgs Packages, fetchTimeout uint) error {
 			jirix.Logger.Warningf("Some packages are skipped by cipd due to lack of access, you might want to run \"%s auth-login\" and try again", jirix.CIPDPath())
 		}
 	}
-	return writeAttributesJSON(jirix)
+	return writeAttributesJSON(ctx)
 }
 
 // WritePackageFlags write flag files into project directory using in "flag"
 // attribute from pkgs.
-func WritePackageFlags(jirix *jiri.X, pkgs, pkgsWA Packages) error {
+func WritePackageFlags(ctx context.Context, pkgs, pkgsWA Packages) error {
+	jirix := jiri.FromContext(ctx)
 	// The flag attribute has a format of $FILE_NAME|$FLAG_SUCCESSFUL|$FLAG_FAILED
 	// When a package is successfully downloaded, jiri will write $FLAG_SUCCESSFUL
 	// to $FILE_NAME. If the package is not downloaded due to access reasons,
@@ -1020,7 +1030,7 @@ func WritePackageFlags(jirix *jiri.X, pkgs, pkgsWA Packages) error {
 	var writeErrorBuf bytes.Buffer
 	for k, v := range flagMap {
 		flagPath := filepath.Join(jirix.Root, k)
-		if err := SafeWriteFile(jirix, flagPath, []byte(v)); err != nil {
+		if err := SafeWriteFile(ctx, flagPath, []byte(v)); err != nil {
 			writeErrorBuf.WriteString(fmt.Sprintf("write package flag %q to file %q failed due to error: %v\n", v, k, err))
 		}
 	}
@@ -1032,7 +1042,8 @@ func WritePackageFlags(jirix *jiri.X, pkgs, pkgsWA Packages) error {
 
 // GenerateJSON generates a json file which contains fetched
 // packages.
-func writePackageJSON(jirix *jiri.X, access bool) error {
+func writePackageJSON(ctx context.Context, access bool) error {
+	jirix := jiri.FromContext(ctx)
 	var internalAccess struct {
 		Access bool `json:"internal_access"`
 	}
@@ -1046,10 +1057,11 @@ func writePackageJSON(jirix *jiri.X, access bool) error {
 		return nil
 	}
 	targetPath := filepath.Join(jirix.RootMetaDir(), jirix.PrebuiltJSON)
-	return SafeWriteFile(jirix, targetPath, jsonData)
+	return SafeWriteFile(ctx, targetPath, jsonData)
 }
 
-func generateEnsureFile(jirix *jiri.X, pkgs Packages, ignoreCryptoCheck bool, versionFilePath string) (string, error) {
+func generateEnsureFile(ctx context.Context, pkgs Packages, ignoreCryptoCheck bool, versionFilePath string) (string, error) {
+	jirix := jiri.FromContext(ctx)
 	ensureFile, err := os.CreateTemp("", "jiri*.ensure")
 	if err != nil {
 		return "", fmt.Errorf("not able to create tmp file: %v", err)
@@ -1103,7 +1115,7 @@ func generateEnsureFile(jirix *jiri.X, pkgs Packages, ignoreCryptoCheck bool, ve
 	cipdDecls := make([]string, 0, len(pkgs))
 	for _, pkg := range pkgs {
 
-		cipdDecl, err := pkg.cipdDecl(jirix)
+		cipdDecl, err := pkg.cipdDecl(ctx)
 		if err != nil {
 			return "", err
 		}
@@ -1125,7 +1137,8 @@ func generateEnsureFile(jirix *jiri.X, pkgs Packages, ignoreCryptoCheck bool, ve
 	return ensureFilePath, nil
 }
 
-func (p *Package) cipdDecl(jirix *jiri.X) (string, error) {
+func (p *Package) cipdDecl(ctx context.Context) (string, error) {
+	jirix := jiri.FromContext(ctx)
 	var buf bytes.Buffer
 	// Write "@Subdir" line to cipd declaration
 	subdir, err := p.ResolvePath()
@@ -1176,7 +1189,8 @@ func (p *Package) cipdDecl(jirix *jiri.X) (string, error) {
 	return buf.String(), nil
 }
 
-func generateVersionFile(jirix *jiri.X, ensureFile string, pkgs Packages) (string, error) {
+func generateVersionFile(ctx context.Context, ensureFile string, pkgs Packages) (string, error) {
+	jirix := jiri.FromContext(ctx)
 	versionFileName := ensureFile[:len(ensureFile)-len(".ensure")] + ".version"
 
 	var versionFileBuf bytes.Buffer
@@ -1198,7 +1212,8 @@ func generateVersionFile(jirix *jiri.X, ensureFile string, pkgs Packages) (strin
 }
 
 // RunHooks runs all given hooks.
-func RunHooks(jirix *jiri.X, hooks Hooks, runHookTimeout uint) error {
+func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
+	jirix := jiri.FromContext(ctx)
 	jirix.TimerPush("run hooks")
 	defer jirix.TimerPop()
 	jirix.Logger.Debugf("Running Jiri hooks")
@@ -1234,7 +1249,7 @@ func RunHooks(jirix *jiri.X, hooks Hooks, runHookTimeout uint) error {
 			fmt.Fprintf(outFile, "output for hook(%v) for project %q\n", hook.Name, hook.ProjectName)
 			fmt.Fprintf(errFile, "Error for hook(%v) for project %q\n", hook.Name, hook.ProjectName)
 			cmdLine := filepath.Join(hook.ActionPath, hook.Action)
-			err = retry.Function(jiri.WithX(context.TODO(), jirix), func() error {
+			err = retry.Function(ctx, func() error {
 				cmdCtx, cancel := context.WithTimeout(context.Background(), time.Duration(runHookTimeout)*time.Minute)
 				defer cancel()
 				command := exec.CommandContext(cmdCtx, cmdLine)
@@ -1249,7 +1264,7 @@ func RunHooks(jirix *jiri.X, hooks Hooks, runHookTimeout uint) error {
 				if cmdCtx.Err() == context.DeadlineExceeded {
 					err = cmdCtx.Err()
 				}
-				scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(filepath.Dir(filepath.Dir(cmdLine))))
+				scm := gitutil.New(ctx, gitutil.RootDirOpt(filepath.Dir(filepath.Dir(cmdLine))))
 				revision, err2 := scm.CurrentRevisionOfBranch("HEAD")
 				if err2 == nil {
 					jirix.Logger.Debugf("  Invoked hook(%v) for project %q on revision %q", hook.Name, hook.ProjectName, revision)
@@ -1313,11 +1328,12 @@ func RunHooks(jirix *jiri.X, hooks Hooks, runHookTimeout uint) error {
 
 type commitMsgFetcher map[string][]byte
 
-func (f commitMsgFetcher) fetch(jirix *jiri.X, gerritHost string) ([]byte, error) {
+func (f commitMsgFetcher) fetch(ctx context.Context, gerritHost string) ([]byte, error) {
+	jirix := jiri.FromContext(ctx)
 	bytes, ok := f[gerritHost]
 	if !ok {
 		jirix.Logger.Debugf("Fetching %q", gerritHost+"/tools/hooks/commit-msg")
-		data, err := gerrit.FetchFile(jiri.WithX(context.TODO(), jirix), gerritHost, "/tools/hooks/commit-msg")
+		data, err := gerrit.FetchFile(ctx, gerritHost, "/tools/hooks/commit-msg")
 		if err != nil {
 			if err != gerrit.ErrRedirectOnGerrit {
 				// Network or disk IO error, halt jiri
@@ -1357,7 +1373,7 @@ func (f commitMsgFetcher) fetch(jirix *jiri.X, gerritHost string) ([]byte, error
 			if data == nil {
 				// Could not find commit-msg in cache from domains with same eTLD and SLD.
 				// Fetch commit-msg from fuchsia's gerrit server.
-				data, err = gerrit.FetchFile(jiri.WithX(context.TODO(), jirix), fuchsiaGerritHost, "/tools/hooks/commit-msg")
+				data, err = gerrit.FetchFile(ctx, fuchsiaGerritHost, "/tools/hooks/commit-msg")
 				if err != nil {
 					// This will only happen if configuration error occurred on fuchsia gerrit server
 					return nil, fmt.Errorf("download commit-msg hook from host %q failed due to error %v", fuchsiaGerritHost, err)
@@ -1372,7 +1388,8 @@ func (f commitMsgFetcher) fetch(jirix *jiri.X, gerritHost string) ([]byte, error
 	return bytes, nil
 }
 
-func applyGitHooks(jirix *jiri.X, ops []operation) error {
+func applyGitHooks(ctx context.Context, ops []operation) error {
+	jirix := jiri.FromContext(ctx)
 	jirix.TimerPush("apply githooks")
 	defer jirix.TimerPop()
 	for _, op := range ops {
@@ -1381,7 +1398,7 @@ func applyGitHooks(jirix *jiri.X, ops []operation) error {
 			continue
 		}
 		// Dynamically find githook directory.
-		scm := gitutil.New(jiri.WithX(context.TODO(), jirix), gitutil.RootDirOpt(op.Project().Path))
+		scm := gitutil.New(ctx, gitutil.RootDirOpt(op.Project().Path))
 		gitHooksDstDir, err := scm.CurrentGitHooksPath()
 		if err != nil {
 			return err

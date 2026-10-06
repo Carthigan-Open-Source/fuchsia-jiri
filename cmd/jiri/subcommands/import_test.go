@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/jiritest/xtest"
 )
 
@@ -374,7 +375,7 @@ func testImport(t *testing.T, test importTestCase) error {
 			test.Flags.name = "manifest"
 		}
 
-		stdout, _, err := collectStdio(jirix, test.Args, test.Flags.run)
+		stdout, _, err := collectStdio(jiri.WithX(t.Context(), jirix), test.Args, test.Flags.run)
 		if err != nil {
 			if test.WantErr == "" {
 				return err

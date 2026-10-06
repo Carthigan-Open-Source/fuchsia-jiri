@@ -37,7 +37,8 @@ func (c *bootstrapCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) s
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *bootstrapCmd) run(jirix *jiri.X, args []string) error {
+func (c *bootstrapCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
 	if len(args) == 0 {
 		// Currently it only supports cipd. We may add more packages from buildtools in the future.
 		fmt.Printf("Supported package(s):\n\tcipd\n")
@@ -46,7 +47,7 @@ func (c *bootstrapCmd) run(jirix *jiri.X, args []string) error {
 	for _, v := range args {
 		switch strings.ToLower(v) {
 		case "cipd":
-			if err := cipd.Bootstrap(jiri.WithX(context.TODO(), jirix)); err != nil {
+			if err := cipd.Bootstrap(ctx); err != nil {
 				return err
 			}
 			fmt.Printf("cipd bootstrapped to path:%q\n", jirix.CIPDPath())

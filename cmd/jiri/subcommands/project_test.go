@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/project"
 )
@@ -54,7 +55,7 @@ func TestProjectIgnoresByAttribute(t *testing.T) {
 
 	// Create initial commit in each repo.
 	for _, remoteProjectDir := range fake.Projects {
-		writeReadme(t, fake.X, remoteProjectDir, "initial readme")
+		writeReadme(t, jiri.WithX(t.Context(), fake.X), remoteProjectDir, "initial readme")
 	}
 
 	// Try default mode
@@ -68,7 +69,7 @@ func TestProjectIgnoresByAttribute(t *testing.T) {
 		useRemoteProjects: true,
 	}
 
-	if err := cmd.run(fake.X, []string{}); err != nil {
+	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -91,7 +92,7 @@ func TestProjectIgnoresByAttribute(t *testing.T) {
 	fake.X.FetchingAttrs = "optional"
 	fake.UpdateUniverse(true)
 
-	if err := cmd.run(fake.X, []string{}); err != nil {
+	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
 		t.Fatal(err)
 	}
 

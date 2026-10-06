@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/jiritest"
 )
 
@@ -22,7 +23,7 @@ func TestCleanMainTree(t *testing.T) {
 	}
 
 	for _, lp := range localProjects {
-		setDummyUser(t, fake.X, lp.Path)
+		setDummyUser(t, jiri.WithX(t.Context(), fake.X), lp.Path)
 	}
 
 	// Create some untracked files and modifications in the main tree project.
@@ -32,8 +33,8 @@ func TestCleanMainTree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	writeFile(t, fake.X, fake.Projects[localProjects[0].Name], "tracked_file", "initial")
-	writeFile(t, fake.X, fake.Projects[localProjects[0].Name], ".gitignore", "ignored_file\n")
+	writeFile(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProjects[0].Name], "tracked_file", "initial")
+	writeFile(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProjects[0].Name], ".gitignore", "ignored_file\n")
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +56,7 @@ func TestCleanMainTree(t *testing.T) {
 
 	cmd := &cleanCmd{}
 	// Run clean on the main tree (passing empty args, which defaults to fake.X.Root)
-	if err := cmd.run(fake.X, []string{}); err != nil {
+	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{}); err != nil {
 		t.Fatalf("clean failed: %v", err)
 	}
 
@@ -86,13 +87,13 @@ func TestCleanWorktree(t *testing.T) {
 	}
 
 	for _, lp := range localProjects {
-		setDummyUser(t, fake.X, lp.Path)
+		setDummyUser(t, jiri.WithX(t.Context(), fake.X), lp.Path)
 	}
 
 	wtDir := filepath.Join(t.TempDir(), "wt")
 
 	addCmd := &worktreeAddCmd{}
-	if err := addCmd.run(fake.X, []string{wtDir}); err != nil {
+	if err := addCmd.run(jiri.WithX(t.Context(), fake.X), []string{wtDir}); err != nil {
 		t.Fatalf("worktree add failed: %v", err)
 	}
 
@@ -104,12 +105,12 @@ func TestCleanWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	writeFile(t, fake.X, fake.Projects[localProjects[0].Name], "tracked_file", "initial")
+	writeFile(t, jiri.WithX(t.Context(), fake.X), fake.Projects[localProjects[0].Name], "tracked_file", "initial")
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Fatal(err)
 	}
 	syncCmd := &worktreeSyncCmd{}
-	if err := syncCmd.run(fake.X, []string{wtDir}); err != nil {
+	if err := syncCmd.run(jiri.WithX(t.Context(), fake.X), []string{wtDir}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -125,7 +126,7 @@ func TestCleanWorktree(t *testing.T) {
 
 	cmd := &cleanCmd{}
 	// Run clean on the worktree
-	if err := cmd.run(fake.X, []string{wtDir}); err != nil {
+	if err := cmd.run(jiri.WithX(t.Context(), fake.X), []string{wtDir}); err != nil {
 		t.Fatalf("clean failed: %v", err)
 	}
 

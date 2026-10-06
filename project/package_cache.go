@@ -28,7 +28,8 @@ type PackageCache struct {
 
 // NewPackageCache constructs a new PackageCache manager for the specified cache root.
 // It initializes the cache struct with the provided Jiri environment.
-func NewPackageCache(jirix *jiri.X, root string) *PackageCache {
+func NewPackageCache(ctx context.Context, root string) *PackageCache {
+	jirix := jiri.FromContext(ctx)
 	return &PackageCache{
 		jirix: jirix,
 		root:  root,

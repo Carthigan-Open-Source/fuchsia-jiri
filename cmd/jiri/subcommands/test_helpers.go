@@ -7,17 +7,18 @@ package subcommands
 // This file contains helper functions related to running shell commands in tests.
 
 import (
+	"context"
 	"strings"
 
 	"go.fuchsia.dev/jiri"
 )
 
-func collectStdio(jirix *jiri.X, args []string, f func(*jiri.X, []string) error) (string, string, error) {
+func collectStdio(ctx context.Context, args []string, f func(context.Context, []string) error) (string, string, error) {
 	var stdout, stderr strings.Builder
-	jirix = jirix.Clone(jiri.ContextOpts{
+	ctx = jiri.WithX(ctx, jiri.FromContext(ctx).Clone(jiri.ContextOpts{
 		Stdout: &stdout,
 		Stderr: &stderr,
-	})
-	err := f(jirix, args)
+	}))
+	err := f(ctx, args)
 	return stdout.String(), stderr.String(), err
 }

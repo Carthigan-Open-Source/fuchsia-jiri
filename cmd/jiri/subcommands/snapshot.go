@@ -40,13 +40,14 @@ func (c *snapshotCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) su
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-func (c *snapshotCmd) run(jirix *jiri.X, args []string) error {
+func (c *snapshotCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
 	if len(args) != 1 {
 		return jirix.UsageErrorf("unexpected number of arguments")
 	}
-	localManifestProjects, err := getDefaultLocalManifestProjects(jirix)
+	localManifestProjects, err := getDefaultLocalManifestProjects(ctx)
 	if err != nil {
 		return err
 	}
-	return project.CreateSnapshot(jirix, args[0], nil, nil, c.cipdEnsure, localManifestProjects)
+	return project.CreateSnapshot(ctx, args[0], nil, nil, c.cipdEnsure, localManifestProjects)
 }

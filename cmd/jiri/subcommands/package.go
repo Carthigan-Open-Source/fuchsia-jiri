@@ -52,7 +52,8 @@ func (c *packageCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) sub
 }
 
 // runPackageInfo provides structured info on packages.
-func (c *packageCmd) run(jirix *jiri.X, args []string) error {
+func (c *packageCmd) run(ctx context.Context, args []string) error {
+	jirix := jiri.FromContext(ctx)
 	var err error
 
 	regexps := make([]*regexp.Regexp, 0)
@@ -67,15 +68,15 @@ func (c *packageCmd) run(jirix *jiri.X, args []string) error {
 		}
 	}
 
-	projects, err := project.LocalProjects(jirix, project.FastScan)
+	projects, err := project.LocalProjects(ctx, project.FastScan)
 	if err != nil {
 		return err
 	}
-	localManifestProjects, err := getDefaultLocalManifestProjects(jirix)
+	localManifestProjects, err := getDefaultLocalManifestProjects(ctx)
 	if err != nil {
 		return err
 	}
-	_, _, pkgs, err := project.LoadManifestFile(jirix, jirix.JiriManifestFile(), projects, localManifestProjects)
+	_, _, pkgs, err := project.LoadManifestFile(ctx, jirix.JiriManifestFile(), projects, localManifestProjects)
 	if err != nil {
 		return err
 	}

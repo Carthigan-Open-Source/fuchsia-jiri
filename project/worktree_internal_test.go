@@ -81,7 +81,7 @@ func TestRunProjectsParallel(t *testing.T) {
 	// Test successful run
 	var mu sync.Mutex
 	var processed []string
-	err := runProjectsParallel(jirix, projects, func(p Project) error {
+	err := runProjectsParallel(jiri.WithX(t.Context(), jirix), projects, func(p Project) error {
 		mu.Lock()
 		processed = append(processed, p.Name)
 		mu.Unlock()
@@ -96,7 +96,7 @@ func TestRunProjectsParallel(t *testing.T) {
 	}
 
 	// Test error collection
-	err = runProjectsParallel(jirix, projects, func(p Project) error {
+	err = runProjectsParallel(jiri.WithX(t.Context(), jirix), projects, func(p Project) error {
 		if p.Name == "p2" || p.Name == "p3" {
 			return errors.New("error: " + p.Name)
 		}
@@ -127,7 +127,7 @@ func TestRunProjectsParallelWithDepth(t *testing.T) {
 	// Test normal order (shallower to deeper)
 	var mu sync.Mutex
 	var processed []string
-	err := runProjectsParallelWithDepth(jirix, projects, rootPath, false /*reverse*/, func(p Project) error {
+	err := runProjectsParallelWithDepth(jiri.WithX(t.Context(), jirix), projects, rootPath, false /*reverse*/, func(p Project) error {
 		mu.Lock()
 		processed = append(processed, p.Name)
 		mu.Unlock()
@@ -161,7 +161,7 @@ func TestRunProjectsParallelWithDepth(t *testing.T) {
 
 	// Test reverse order (deeper to shallower)
 	processed = nil
-	err = runProjectsParallelWithDepth(jirix, projects, rootPath, true /*reverse*/, func(p Project) error {
+	err = runProjectsParallelWithDepth(jiri.WithX(t.Context(), jirix), projects, rootPath, true /*reverse*/, func(p Project) error {
 		mu.Lock()
 		processed = append(processed, p.Name)
 		mu.Unlock()
@@ -231,7 +231,7 @@ func TestCollectWorkspaceDestinations_SortedPaths(t *testing.T) {
 		pkg4.Key(): pkg4,
 	}
 
-	dests, err := collectWorkspaceDestinations(jirix, pkgs)
+	dests, err := collectWorkspaceDestinations(jiri.WithX(t.Context(), jirix), pkgs)
 	if err != nil {
 		t.Fatalf("collectWorkspaceDestinations failed: %v", err)
 	}
