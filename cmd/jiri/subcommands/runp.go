@@ -22,7 +22,6 @@ import (
 	"go.fuchsia.dev/jiri/envvar"
 	"go.fuchsia.dev/jiri/osutil"
 	"go.fuchsia.dev/jiri/project"
-	"go.fuchsia.dev/jiri/simplemr"
 )
 
 type runpCmd struct {
@@ -80,24 +79,18 @@ func (c *runpCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subcom
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
 }
 
-type mapInput struct {
-	project.Project
-	key          project.ProjectKey
-	index, total int
-}
-
-func projectNames(mapInputs map[project.ProjectKey]*mapInput) []string {
+func projectNames(projects map[project.ProjectKey]project.Project) []string {
 	n := []string{}
-	for _, mi := range mapInputs {
-		n = append(n, mi.Project.Name)
+	for _, p := range projects {
+		n = append(n, p.Name)
 	}
 	sort.Strings(n)
 	return n
 }
 
-func projectKeys(mapInputs map[project.ProjectKey]*mapInput) []string {
+func projectKeys(projects map[project.ProjectKey]project.Project) []string {
 	n := []string{}
-	for key := range mapInputs {
+	for key := range projects {
 		n = append(n, key.String())
 	}
 	sort.Strings(n)
@@ -105,8 +98,7 @@ func projectKeys(mapInputs map[project.ProjectKey]*mapInput) []string {
 }
 
 type runner struct {
-	// ctx is stored rather than passed because simplemr's Mapper interface
-	// doesn't take one. It stops subprocesses when the command is canceled.
+	// ctx stops subprocesses when the command is canceled.
 	ctx context.Context
 	// cancel cancels ctx, to stop the other commands when one fails and
 	// exitOnError is set.
@@ -117,7 +109,6 @@ type runner struct {
 	stderr               io.Writer
 	args                 []string
 	serializedWriterLock sync.Mutex
-	collatedOutputLock   sync.Mutex
 	tempFilesLock        sync.Mutex
 	tempFiles            []string
 	interactive          bool
@@ -158,17 +149,13 @@ func copyWithPrefix(prefix string, w io.Writer, r io.Reader) {
 }
 
 type mapOutput struct {
-	mi             *mapInput
 	outputFilename string
 	key            string
 	err            error
 }
 
-func (r *runner) Map(mr *simplemr.MR, key string, val any) error {
-	mi := val.(*mapInput)
-	output := &mapOutput{
-		key: key,
-		mi:  mi}
+func (r *runner) execute(key string, p project.Project) *mapOutput {
+	output := &mapOutput{key: key}
 	path := os.Getenv("SHELL")
 	if path == "" {
 		path = "sh"
@@ -179,7 +166,7 @@ func (r *runner) Map(mr *simplemr.MR, key string, val any) error {
 	// cancellation.
 	cmd.WaitDelay = 10 * time.Second
 	cmd.Env = envvar.MapToSlice(r.env)
-	cmd.Dir = mi.Project.Path
+	cmd.Dir = p.Path
 	cmd.Stdin = r.stdin
 	var stdoutCloser, stderrCloser io.Closer
 	if r.interactive {
@@ -188,29 +175,28 @@ func (r *runner) Map(mr *simplemr.MR, key string, val any) error {
 	} else {
 		var stdout io.Writer
 		stderr := r.serializedWriter(r.stderr)
-		var cleanup func()
 		if r.collateOutput {
 			// Write standard output to a file, stderr
 			// is not collated.
 			f, err := os.CreateTemp("", "jiri-runp-")
 			if err != nil {
-				return err
+				output.err = err
+				if r.exitOnError {
+					r.cancel()
+				}
+				return output
 			}
 			stdout = f
 			output.outputFilename = f.Name()
 			r.tempFilesLock.Lock()
 			r.tempFiles = append(r.tempFiles, f.Name())
 			r.tempFilesLock.Unlock()
-			cleanup = func() {
-				os.Remove(output.outputFilename)
-			}
 			// The child process will have exited by the
 			// time this method returns so it's safe to close the file
 			// here.
 			defer f.Close()
 		} else {
 			stdout = r.serializedWriter(r.stdout)
-			cleanup = func() {}
 		}
 		if !r.showNamePrefix && !r.showKeyPrefix && !r.showPathPrefix {
 			// write directly to stdout, stderr if there's no prefix
@@ -219,15 +205,21 @@ func (r *runner) Map(mr *simplemr.MR, key string, val any) error {
 		} else {
 			stdoutReader, stdoutWriter, err := os.Pipe()
 			if err != nil {
-				cleanup()
-				return err
+				output.err = err
+				if r.exitOnError {
+					r.cancel()
+				}
+				return output
 			}
 			stderrReader, stderrWriter, err := os.Pipe()
 			if err != nil {
-				cleanup()
 				stdoutReader.Close()
 				stdoutWriter.Close()
-				return err
+				output.err = err
+				if r.exitOnError {
+					r.cancel()
+				}
+				return output
 			}
 			cmd.Stdout = stdoutWriter
 			cmd.Stderr = stderrWriter
@@ -238,15 +230,14 @@ func (r *runner) Map(mr *simplemr.MR, key string, val any) error {
 			stderrCloser = stderrWriter
 			prefix := key
 			if r.showNamePrefix {
-				prefix = mi.Project.Name
+				prefix = p.Name
 			}
 			if r.showPathPrefix {
-				prefix = mi.Project.Path
+				prefix = p.Path
 			}
 			wg.Add(2)
 			go func() { copyWithPrefix(prefix, stdout, stdoutReader); wg.Done() }()
 			go func() { copyWithPrefix(prefix, stderr, stderrReader); wg.Done() }()
-
 		}
 	}
 	// Canceling r.ctx interrupts the command, giving it a chance to clean
@@ -263,31 +254,7 @@ func (r *runner) Map(mr *simplemr.MR, key string, val any) error {
 		}
 	}
 	wg.Wait()
-	mr.MapOut(key, output)
-	return nil
-}
-
-func (r *runner) Reduce(mr *simplemr.MR, key string, values []any) error {
-	for _, v := range values {
-		mo := v.(*mapOutput)
-		if mo.err != nil {
-			fmt.Fprintf(r.stdout, "FAILED: %v: %s %v\n", mo.key, strings.Join(r.args, " "), mo.err)
-			return nil
-		} else {
-			if r.collateOutput {
-				r.collatedOutputLock.Lock()
-				defer r.collatedOutputLock.Unlock()
-				defer os.Remove(mo.outputFilename)
-				if fi, err := os.Open(mo.outputFilename); err == nil {
-					io.Copy(r.stdout, fi)
-					fi.Close()
-				} else {
-					return err
-				}
-			}
-		}
-	}
-	return nil
+	return output
 }
 
 func (c *runpCmd) run(ctx context.Context, args []string) error {
@@ -353,7 +320,7 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	mapInputs := map[project.ProjectKey]*mapInput{}
+	mapInputs := map[project.ProjectKey]project.Project{}
 	var keys project.ProjectKeys
 	for _, localProject := range projects {
 		key := localProject.Key()
@@ -384,19 +351,8 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 		if (c.uncommitted && !state.HasUncommitted) || (c.noUncommitted && state.HasUncommitted) {
 			continue
 		}
-		mapInputs[key] = &mapInput{
-			Project: localProject,
-			key:     key,
-		}
+		mapInputs[key] = localProject
 		keys = append(keys, key)
-	}
-
-	total := len(mapInputs)
-	index := 1
-	for _, mi := range mapInputs {
-		mi.index = index
-		mi.total = total
-		index++
 	}
 
 	if c.topLevelFlags.DebugVerbose {
@@ -404,10 +360,10 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 		fmt.Fprintf(jiri.Stdout(ctx), "Project Keys: %s\n", strings.Join(projectKeys(mapInputs), " "))
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
+	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	runner := &runner{
-		ctx:            ctx,
+		ctx:            childCtx,
 		cancel:         cancel,
 		env:            jiri.EnvVars(ctx),
 		stdin:          jiri.Stdin(ctx),
@@ -421,28 +377,79 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 		showKeyPrefix:  c.showKeyPrefix,
 		showPathPrefix: c.showPathPrefix,
 	}
-	mr := simplemr.MR{}
-	if c.interactive {
-		// Run one mapper at a time.
-		mr.NumMappers = 1
-		sort.Sort(keys)
-	} else {
-		mr.NumMappers = int(checkout.Jobs)
+
+	defer func() {
+		runner.tempFilesLock.Lock()
+		defer runner.tempFilesLock.Unlock()
+		for _, f := range runner.tempFiles {
+			os.Remove(f)
+		}
+	}()
+
+	numWorkers := int(checkout.Jobs)
+	if c.interactive || numWorkers <= 0 {
+		numWorkers = 1
 	}
-	in, out := make(chan *simplemr.Record, len(mapInputs)), make(chan *simplemr.Record, len(mapInputs))
-	jiri.TimerPush(ctx, "Map and Reduce")
-	defer context.AfterFunc(ctx, mr.Cancel)()
-	go mr.Run(in, out, runner, runner)
-	for _, key := range keys {
-		in <- &simplemr.Record{Key: key.String(), Values: []any{mapInputs[key]}}
+	if numWorkers > len(keys) {
+		numWorkers = len(keys)
 	}
-	close(in)
-	<-out
-	// Normally Reduce deletes each temp file after printing it, but simplemr
-	// skips reducers once mr is canceled, so delete any that are left.
-	for _, f := range runner.tempFiles {
-		os.Remove(f)
+
+	sort.Slice(keys, func(i, j int) bool {
+		return keys[i].String() < keys[j].String()
+	})
+
+	results := make([]*mapOutput, len(keys))
+	jobs := make(chan int, len(keys))
+	for i := range keys {
+		jobs <- i
 	}
-	jiri.TimerPop(ctx)
-	return mr.Error()
+	close(jobs)
+
+	jiri.TimerPush(ctx, "run projects")
+	defer jiri.TimerPop(ctx)
+
+	var wg sync.WaitGroup
+	for range numWorkers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if childCtx.Err() != nil {
+					return
+				}
+				key := keys[idx]
+				results[idx] = runner.execute(key.String(), mapInputs[key])
+			}
+		}()
+	}
+	wg.Wait()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	var firstErr error
+	for _, res := range results {
+		if res == nil {
+			continue
+		}
+		if res.err != nil {
+			fmt.Fprintf(runner.stdout, "FAILED: %v: %s %v\n", res.key, strings.Join(runner.args, " "), res.err)
+			if firstErr == nil {
+				firstErr = res.err
+			}
+		} else if runner.collateOutput && res.outputFilename != "" {
+			if fi, err := os.Open(res.outputFilename); err == nil {
+				io.Copy(runner.stdout, fi)
+				fi.Close()
+			} else {
+				return err
+			}
+			os.Remove(res.outputFilename)
+		}
+	}
+	if c.exitOnError {
+		return firstErr
+	}
+	return nil
 }

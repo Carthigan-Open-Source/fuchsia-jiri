@@ -264,4 +264,39 @@ func TestRunP(t *testing.T) {
 	if want := "sub/r.t1: \nsub/sub2/r.t2:"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
+
+	// Test exitOnError returns an error when a command fails and reports FAILED.
+	cmd = runpCmd{
+		exitOnError: true,
+	}
+	stdout, stderr, err := collectStdio(fake.Context(), []string{"false"}, cmd.run)
+	if err == nil {
+		t.Errorf("expected error with exit-on-error, got nil")
+	}
+	if combined := stdout + stderr; !strings.Contains(combined, "FAILED:") {
+		t.Errorf("expected FAILED in output with exit-on-error, got: %q", combined)
+	}
+
+	// Test failure without exitOnError reports FAILED to stdout and returns nil.
+	cmd = runpCmd{
+		projectKeys:   "r.a",
+		collateOutput: true,
+	}
+	stdout, stderr, err = collectStdio(fake.Context(), []string{"false"}, cmd.run)
+	if err != nil {
+		t.Errorf("unexpected error without exit-on-error: %v", err)
+	}
+	if combined := stdout + stderr; !strings.Contains(combined, "FAILED:") {
+		t.Errorf("expected FAILED in output, got: %q", combined)
+	}
+
+	// Test interactive mode runs sequentially without collation.
+	cmd = runpCmd{
+		projectKeys: "r.a",
+		interactive: true,
+	}
+	got = executeRunp(t, fake, cmd, "echo", "hello")
+	if want := "hello"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
 }
