@@ -8,8 +8,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"os"
-	"time"
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
@@ -17,11 +15,6 @@ import (
 	"go.fuchsia.dev/jiri/project"
 	"go.fuchsia.dev/jiri/retry"
 	"go.fuchsia.dev/jiri/selfupdate"
-)
-
-const (
-	minExecutionTimingThreshold time.Duration = time.Duration(30) * time.Minute        // 30 min
-	maxExecutionTimingThreshold time.Duration = time.Duration(2) * time.Hour * 24 * 14 // 2 weeks
 )
 
 type updateCmd struct {
@@ -132,15 +125,6 @@ func (c *updateCmd) run(ctx context.Context, args []string) error {
 			return err
 		}
 	} else {
-		lastSnapshot := checkout.UpdateHistoryLatestLink()
-		duration := time.Duration(0)
-		if info, err := os.Stat(lastSnapshot); err == nil {
-			duration = time.Since(info.ModTime())
-			if duration < minExecutionTimingThreshold || duration > maxExecutionTimingThreshold {
-				duration = time.Duration(0)
-			}
-		}
-
 		// Hacky workaround to reduce redundancy while maintaining compatibility
 		// with legacy manifest loading logic and minimizing developer workflow
 		// disruption. Previously, localManifest was a boolean value set by the
@@ -169,11 +153,6 @@ func (c *updateCmd) run(ctx context.Context, args []string) error {
 		})
 		if err != nil {
 			return err
-		}
-
-		// Only track on successful update
-		if duration.Nanoseconds() > 0 {
-			jiri.AnalyticsSession(ctx).AddCommandExecutionTiming("update", duration)
 		}
 	}
 

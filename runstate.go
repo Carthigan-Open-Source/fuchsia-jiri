@@ -8,8 +8,6 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
-
-	"go.fuchsia.dev/jiri/analytics_util"
 )
 
 // runState holds state that accumulates over a single jiri command
@@ -20,9 +18,8 @@ type runState struct {
 	failures        atomic.Uint32
 	overridesWarned atomic.Bool
 
-	mu        sync.Mutex
-	cleanups  []func()
-	analytics *analytics_util.AnalyticsSession
+	mu       sync.Mutex
+	cleanups []func()
 }
 
 type runStateContextKey struct{}
@@ -93,18 +90,3 @@ func MarkOverridesWarned(ctx context.Context) {
 	runStateFromContext(ctx).overridesWarned.Store(true)
 }
 
-// AnalyticsSession returns the analytics session for the current command, or
-// nil if the command doesn't run within a checkout.
-func AnalyticsSession(ctx context.Context) *analytics_util.AnalyticsSession {
-	s := runStateFromContext(ctx)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.analytics
-}
-
-func setAnalyticsSession(ctx context.Context, as *analytics_util.AnalyticsSession) {
-	s := runStateFromContext(ctx)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.analytics = as
-}

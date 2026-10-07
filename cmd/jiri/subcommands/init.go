@@ -6,17 +6,14 @@ package subcommands
 
 import (
 	"context"
-	"crypto/rand"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
-	"go.fuchsia.dev/jiri/analytics_util"
 )
 
 const (
@@ -69,8 +66,8 @@ func (c *initCmd) SetFlags(f *flag.FlagSet) {
 	f.StringVar(&c.cache, "cache", "", "Jiri cache directory.")
 	f.BoolVar(&c.shared, "shared", false, "[DEPRECATED] All caches are shared.")
 	f.BoolVar(&c.dissociate, "dissociate", false, "Dissociate the git cache after a clone or fetch.")
-	f.BoolVar(&c.showAnalyticsData, "show-analytics-data", false, "Show analytics data that jiri collect when you opt-in and exits.")
-	f.StringVar(&c.analyticsOpt, "analytics-opt", "", "Opt in/out of analytics collection. Takes true/false")
+	f.BoolVar(&c.showAnalyticsData, "show-analytics-data", false, "[DEPRECATED] Show analytics data that jiri collect when you opt-in and exits.")
+	f.StringVar(&c.analyticsOpt, "analytics-opt", "", "[DEPRECATED] Opt in/out of analytics collection. Takes true/false")
 	f.StringVar(&c.rewriteSsoToHttps, "rewrite-sso-to-https", "", "Rewrites sso fetches, clones, etc to https. Takes true/false.")
 	f.StringVar(&c.ssoCookie, "sso-cookie-path", "", "Path to master SSO cookie file.")
 	f.StringVar(&c.keepGitHooks, "keep-git-hooks", "", "Whether to keep current git hooks in '.git/hooks' when doing 'jiri update'. Takes true/false.")
@@ -102,7 +99,6 @@ func (c *initCmd) run(_ context.Context, args []string) error {
 	}
 
 	if c.showAnalyticsData {
-		fmt.Printf("%s\n", analytics_util.CollectedData)
 		return nil
 	}
 
@@ -240,27 +236,8 @@ func (c *initCmd) run(_ context.Context, args []string) error {
 	config.CipdMaxThreads = c.cipdMaxThreads
 
 	if c.analyticsOpt != "" {
-		if val, err := strconv.ParseBool(c.analyticsOpt); err != nil {
+		if _, err := strconv.ParseBool(c.analyticsOpt); err != nil {
 			return fmt.Errorf("'analytics-opt' should be true or false")
-		} else {
-			if val {
-				config.AnalyticsOptIn = "yes"
-				config.AnalyticsVersion = analytics_util.Version
-
-				bytes := make([]byte, 16)
-				_, err = io.ReadFull(rand.Reader, bytes)
-				if err != nil {
-					return err
-				}
-				bytes[6] = (bytes[6] & 0x0f) | 0x40
-				bytes[8] = (bytes[8] & 0x3f) | 0x80
-
-				config.AnalyticsUserId = fmt.Sprintf("%x-%x-%x-%x-%x", bytes[0:4], bytes[4:6], bytes[6:8], bytes[8:10], bytes[10:])
-			} else {
-				config.AnalyticsOptIn = "no"
-				config.AnalyticsVersion = ""
-				config.AnalyticsUserId = ""
-			}
 		}
 	}
 

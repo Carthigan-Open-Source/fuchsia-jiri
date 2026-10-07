@@ -20,9 +20,6 @@ import (
 	"strings"
 	"time"
 
-	"go.fuchsia.dev/jiri/analytics_util"
-	"go.fuchsia.dev/jiri/cmdline"
-	"go.fuchsia.dev/jiri/color"
 	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/timing"
 )
@@ -56,15 +53,11 @@ type Config struct {
 	LockfileName      string `xml:"lockfile>name,omitempty"`
 	PrebuiltJSON      string `xml:"prebuilt>JSON,omitempty"`
 	FetchingAttrs     string `xml:"fetchingAttrs,omitempty"`
-	AnalyticsOptIn    string `xml:"analytics>optin,omitempty"`
-	AnalyticsUserId   string `xml:"analytics>userId,omitempty"`
 	// Deprecated: Partial is deprecated, use PartialFilter instead.
 	Partial          bool     `xml:"partial,omitempty"`
 	PartialFilter    string   `xml:"partialFilter,omitempty"`
 	PartialSkip      []string `xml:"partialSkip,omitempty"`
 	OffloadPackfiles bool     `xml:"offloadPackfiles,omitempty"`
-	// version user has opted-in to
-	AnalyticsVersion string   `xml:"analytics>version,omitempty"`
 	KeepGitHooks     bool     `xml:"keepGitHooks,omitempty"`
 	ExcludeDirs      []string `xml:"excludeDirs,omitempty"`
 	// WorktreeParentRoot is the path to the root directory of the parent main checkout.
@@ -314,7 +307,6 @@ func newCheckout(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*
 		if err != nil {
 			return nil, err
 		}
-		setupAnalytics(ctx, c, env)
 	}
 	AddCleanup(ctx, func() {
 		// When an error interrupts program execution, there may be lingering progress messages.
@@ -452,40 +444,6 @@ func (c *Checkout) UpdateHistoryLogLatestLink() string {
 // the second latest update in the update history directory.
 func (c *Checkout) UpdateHistoryLogSecondLatestLink() string {
 	return filepath.Join(c.UpdateHistoryLogDir(), "second-latest")
-}
-
-func setupAnalytics(ctx context.Context, c *Checkout, env *cmdline.Env) {
-	enabledAnalytics := false
-	var userID string
-	analyticsCommandMsg := fmt.Sprintf("To check what data we collect run: %s\n"+
-		"To opt-in run: %s\n"+
-		"To opt-out run: %s",
-		color.FromContext(ctx).Yellow("jiri init -show-analytics-data"),
-		color.FromContext(ctx).Yellow("jiri init -analytics-opt=true %q", c.Root),
-		color.FromContext(ctx).Yellow("jiri init -analytics-opt=false %q", c.Root))
-	if c.config == nil || c.config.AnalyticsOptIn == "" {
-		log.Warningf(ctx, "Please opt in or out of analytics collection. You will receive this warning until an option is selected.\n%s\n\n", analyticsCommandMsg)
-	} else if c.config.AnalyticsOptIn == "yes" {
-		if c.config.AnalyticsUserId == "" || c.config.AnalyticsVersion == "" {
-			log.Warningf(ctx, "Please opt in or out of analytics collection. You will receive this warning until an option is selected.\n%s\n\n", analyticsCommandMsg)
-		} else if c.config.AnalyticsVersion != analytics_util.Version {
-			log.Warningf(ctx, "You have opted in for old version of data collection. Please opt in/out again\n%s\n\n", analyticsCommandMsg)
-		} else {
-			userID = c.config.AnalyticsUserId
-			enabledAnalytics = true
-		}
-	}
-	as := analytics_util.NewAnalyticsSession(enabledAnalytics, "UA-101128147-1", userID)
-	setAnalyticsSession(ctx, as)
-	id := as.AddCommand(env.CommandName, env.CommandFlags)
-
-	AddCleanup(ctx, func() {
-		if enabledAnalytics {
-			log.Tracef(ctx, "Finalizing analytics session")
-		}
-		as.Done(id)
-		as.SendAllAndWaitToFinish()
-	})
 }
 
 // PackageCacheDir returns the path to the unified package cache directory.
