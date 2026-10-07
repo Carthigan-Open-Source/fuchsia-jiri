@@ -13,7 +13,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"runtime"
 	"syscall"
 	"testing"
 
@@ -56,9 +55,6 @@ func TestMain(m *testing.M) {
 }
 
 func TestMainCancelsAndDiesOnSignal(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("signals aren't supported on Windows")
-	}
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), os.Args[0])

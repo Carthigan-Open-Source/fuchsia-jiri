@@ -5,6 +5,8 @@
 // The following enables go generate to generate the doc.go file.
 //go:generate go run go.fuchsia.dev/jiri/cmdline/testdata/gendoc.go -env="" .
 
+//go:build !windows
+
 package main
 
 import (

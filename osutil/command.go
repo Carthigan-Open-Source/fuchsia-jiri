@@ -8,7 +8,6 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"runtime"
 )
 
 // CommandContext is like exec.CommandContext, except that when ctx is done it
@@ -25,10 +24,6 @@ import (
 func CommandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Cancel = func() error {
-		if runtime.GOOS == "windows" {
-			// Windows doesn't support sending os.Interrupt.
-			return cmd.Process.Kill()
-		}
 		return cmd.Process.Signal(os.Interrupt)
 	}
 	return cmd

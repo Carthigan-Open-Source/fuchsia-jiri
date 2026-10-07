@@ -9,14 +9,10 @@ import (
 	"context"
 	"errors"
 	"os/exec"
-	"runtime"
 	"testing"
 )
 
 func TestCommandContextInterrupts(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("os.Interrupt isn't supported on Windows")
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 

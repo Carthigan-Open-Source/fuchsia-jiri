@@ -91,8 +91,7 @@ func dieFromSignal(s os.Signal) subcommands.ExitStatus {
 			time.Sleep(time.Second)
 		}
 	}
-	// Fall back to the shell convention for "killed by signal", e.g. on
-	// Windows, which can't send signals.
+	// Fall back to the shell convention for "killed by signal".
 	if n, ok := s.(syscall.Signal); ok {
 		return subcommands.ExitStatus(128 + int(n))
 	}
