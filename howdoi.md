@@ -42,10 +42,6 @@ jiri status -changes=false -commits=false
 
 `jiri runp [command]`
 
-### grep across projects
-
-Run `jiri grep [text]`. Run `jiri help grep` to see supported flags.
-
 ### Run hooks without updating sources
 `jiri run-hooks`
 
