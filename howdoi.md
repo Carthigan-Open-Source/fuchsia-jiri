@@ -48,20 +48,6 @@ jiri status -changes=false -commits=false
 ### Set hook timeout
 `jiri update -hook-timeout=<minutes>` or `jiri run-hooks -hook-timeout=<minutes>`
 
-### delete branch across projects
-
-Run `jiri branch -d [branch_name]`, this will run `git branch -d [branch_name]` in all the projects. `-D` can also be used to replicate functionality of `git branch -D`.
-
-### delete merged branches
-`jiri branch -delete-merged`
-
-### delete merged branches with different commits
-Run `jiri branch -delete-merged-cl`. This will check gerrit and delete all those branches whose commits have been submitted, by matching gerrit change list ID. **Use this with caution**.
-
-### get projects and branches other than main
-
-`jiri branch`
-
 ### download whole gerrit topic
 
 `jiri patch -topic <topic>`

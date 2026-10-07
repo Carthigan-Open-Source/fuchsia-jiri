@@ -568,18 +568,6 @@ func (g *Git) CreateBranchWithUpstream(ctx context.Context, branch, upstream str
 	return g.run(ctx, "branch", branch, upstream)
 }
 
-// ShortHash returns the short hash for a given reference.
-func (g *Git) ShortHash(ctx context.Context, ref string) (string, error) {
-	out, err := g.runOutput(ctx, "rev-parse", "--short", ref)
-	if err != nil {
-		return "", err
-	}
-	if got, want := len(out), 1; got != want {
-		return "", fmt.Errorf("unexpected length of %v: got %v, want %v", out, got, want)
-	}
-	return out[0], nil
-}
-
 // UserInfoForCommit returns user name and email for a given reference.
 func (g *Git) UserInfoForCommit(ctx context.Context, ref string) (string, string, error) {
 	out, err := g.runOutput(ctx, "log", "-n", "1", "--format=format:%cn:%ce", ref)
@@ -921,12 +909,6 @@ func (g *Git) IsDirty(ctx context.Context) (bool, error) {
 		return false, Error(stdout.String(), stderr.String(), err, g.rootDir, "--no-optional-locks", "status", "--porcelain")
 	}
 	return stdout.Len() > 0, nil
-}
-
-// MergedBranches returns the list of all branches that were already merged.
-func (g *Git) MergedBranches(ctx context.Context, ref string) ([]string, error) {
-	branches, _, err := g.GetBranches(ctx, "--merged", ref)
-	return branches, err
 }
 
 // GetBranches returns a slice of the local branches of the current

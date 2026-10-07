@@ -454,22 +454,6 @@ func (g *Gerrit) GetRelatedChanges(ctx context.Context, changeNumber int, revisi
 	return &rc, nil
 }
 
-func (g *Gerrit) GetChangeByID(ctx context.Context, changeID string) (*Change, error) {
-	clList, err := g.Query(ctx, fmt.Sprintf("%s", changeID))
-	if err != nil {
-		return nil, err
-	}
-	if len(clList) == 0 {
-		return nil, nil
-	}
-	if len(clList) > 1 {
-		// Based on cursory testing with Gerrit, I don't expect this to ever happen, but in
-		// case it does, I'm raising an error to inspire investigation. -- lanechr
-		return nil, fmt.Errorf("Too many changes returned for query '%s'", changeID)
-	}
-	return &clList[0], nil
-}
-
 func (g *Gerrit) GetChangeURL(changeNumber int) string {
 	return fmt.Sprintf("%s/c/%d", g.host, changeNumber)
 }

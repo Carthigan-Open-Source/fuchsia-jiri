@@ -42,7 +42,6 @@ func NewCommander(args []string) (*subcommands.Commander, error) {
 
 	cdr.Register(cdr.HelpCommand(), "")
 	cdr.Register(cdr.FlagsCommand(), "")
-	cdr.Register(&branchCmd{cmdBase: b}, "")
 	cdr.Register(&cleanCmd{cmdBase: b}, "")
 	cdr.Register(&initCmd{cmdBase: b}, "")
 	cdr.Register(&patchCmd{cmdBase: b}, "")
