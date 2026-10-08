@@ -109,18 +109,8 @@ func (d WorkspaceDestination) Link(ctx context.Context, wsRoot string, cache *Pa
 		return nil
 	}
 
-	// Validate destination relative path before inspecting or modifying the directory.
-	// Ensure that d.RelPath does not attempt path traversal or resolve to the workspace
-	// root itself, preventing accidental deletion of the entire repository or escaping wsRoot.
-	relClean := filepath.Clean(d.RelPath)
-	if relClean == "" || relClean == "." || filepath.IsAbs(d.RelPath) || strings.HasPrefix(relClean, ".."+string(filepath.Separator)) || relClean == ".." {
-		return fmt.Errorf("invalid destination relative path: %q", d.RelPath)
-	}
-	cleanWsRoot := filepath.Clean(wsRoot)
-	cleanDestDir := filepath.Clean(destDir)
-	relToWs, err := filepath.Rel(cleanWsRoot, cleanDestDir)
-	if err != nil || relToWs == "." || relToWs == ".." || strings.HasPrefix(relToWs, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("destination directory %q is outside workspace root %q", destDir, wsRoot)
+	if err := d.validatePath(wsRoot); err != nil {
+		return err
 	}
 
 	// If the existing destination directory is already an exact match for the target
@@ -164,6 +154,23 @@ func (d WorkspaceDestination) Link(ctx context.Context, wsRoot string, cache *Pa
 
 	// Record atomic completion stamp
 	return stamp.Write(d)
+}
+
+// validatePath ensures that d.RelPath does not attempt path traversal or resolve to the
+// workspace root itself, preventing accidental deletion of the entire repository or escaping wsRoot.
+func (d WorkspaceDestination) validatePath(wsRoot string) error {
+	relClean := filepath.Clean(d.RelPath)
+	if relClean == "" || relClean == "." || filepath.IsAbs(d.RelPath) || strings.HasPrefix(relClean, ".."+string(filepath.Separator)) || relClean == ".." {
+		return fmt.Errorf("invalid destination relative path: %q", d.RelPath)
+	}
+	destDir := d.AbsDir(wsRoot)
+	cleanWsRoot := filepath.Clean(wsRoot)
+	cleanDestDir := filepath.Clean(destDir)
+	relToWs, err := filepath.Rel(cleanWsRoot, cleanDestDir)
+	if err != nil || relToWs == "." || relToWs == ".." || strings.HasPrefix(relToWs, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("destination directory %q is outside workspace root %q", destDir, wsRoot)
+	}
+	return nil
 }
 
 var errMismatch = errors.New("destination does not match instance")

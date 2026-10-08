@@ -8,9 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/log"
@@ -127,12 +130,19 @@ func MigratePackageCacheToStandalone(ctx context.Context, activePkgs Packages, c
 	}
 	dests := index.DestinationsFor(checkout.Root)
 
+	pkgsByRel := make(map[string][]Package)
 	for key, pkg := range activePkgs {
 		rel, err := pkg.ResolvePath()
 		if err != nil {
 			fetchPkgs[key] = pkg
 			continue
 		}
+		pkgsByRel[rel] = append(pkgsByRel[rel], pkg)
+	}
+
+	// Process destinations in deterministic parent-first order so parent checks and
+	// restorations occur before nested child destinations.
+	for _, rel := range slices.Sorted(maps.Keys(pkgsByRel)) {
 		wsDir := filepath.Join(checkout.Root, rel)
 		stamp := NewCacheStamp(wsDir)
 
@@ -144,42 +154,48 @@ func MigratePackageCacheToStandalone(ctx context.Context, activePkgs Packages, c
 			}
 		}
 
-		// In-place detachment: if matching target is already present, detach stamp
-		if stamp.MatchesDestination(dest) {
+		// In-place detachment: if matching target is already present, detach stamp.
+		// Older stamps are also detached in-place if canAttachInPlace confirms the files match the cache.
+		if stamp.MatchesDestination(dest) || (stamp.MatchesInstances(dest) && dest.canAttachInPlace(checkout.Root, cache)) {
 			stamp.Remove()
 			continue
 		}
 
-		// Cache-assisted restoration: if directory is missing but instances exist in cache
+		// Cache-assisted restoration: if instances exist in cache, restore clean files locally
+		// without network traffic when the directory is missing or contained mismatched files.
 		if cache.HasAllInstances(dest.Instances) {
-			if _, err := os.Stat(wsDir); os.IsNotExist(err) {
-				restoreErr := func() error {
-					if err := os.MkdirAll(filepath.Dir(wsDir), 0755); err != nil {
-						return err
-					}
-					for _, inst := range dest.Instances {
-						instDir := cache.InstanceDir(inst)
-						if err := linkDirectoryTreeWithOverwrite(instDir, wsDir); err != nil {
-							return err
-						}
-					}
-					if err := fixSymlinksAfterRestoration(ctx, wsDir, cache); err != nil && err != errBrokenSymlink {
-						return err
-					}
-					return nil
-				}()
-				if restoreErr != nil {
-					log.Warningf(ctx, "Failed to restore package %s from cache to %s: %v", pkg.Name, wsDir, restoreErr)
-					os.RemoveAll(wsDir)
-				} else {
-					continue
+			if err := dest.validatePath(checkout.Root); err != nil {
+				return nil, err
+			}
+			_ = os.RemoveAll(wsDir)
+			restoreErr := func() error {
+				if err := os.MkdirAll(filepath.Dir(wsDir), 0755); err != nil {
+					return err
 				}
+				for _, inst := range dest.Instances {
+					instDir := cache.InstanceDir(inst)
+					if err := linkDirectoryTreeWithOverwrite(instDir, wsDir); err != nil {
+						return err
+					}
+				}
+				if err := fixSymlinksAfterRestoration(ctx, wsDir, cache); err != nil && err != errBrokenSymlink {
+					return err
+				}
+				return nil
+			}()
+			if restoreErr != nil {
+				log.Warningf(ctx, "Failed to restore destination %s from cache to %s: %v", rel, wsDir, restoreErr)
+				os.RemoveAll(wsDir)
+			} else {
+				continue
 			}
 		}
 
 		// Version roll or missing cache entry: remove stale stamp and queue for CIPD download
 		stamp.Remove()
-		fetchPkgs[key] = pkg
+		for _, pkg := range pkgsByRel[rel] {
+			fetchPkgs[pkg.Key()] = pkg
+		}
 	}
 
 	return fetchPkgs, nil
@@ -211,6 +227,19 @@ func adoptCIPDPackages(ctx context.Context, sourceCipdPkgsDir, instancesDir, cip
 	if err != nil {
 		return pkgIndex, false
 	}
+
+	type cipdPkgInfo struct {
+		pDir        string
+		packageName string
+		subdir      string
+		cleanSubdir string
+	}
+	var validPkgs []cipdPkgInfo
+	subdirCounts := make(map[string]int)
+
+	// Parse description.json once and count how many packages share each destination subdirectory.
+	// When multiple packages share the same destination (or point to root "."), the deployed files
+	// on disk are merged together.
 	for _, pEntry := range pkgEntries {
 		if !pEntry.IsDir() {
 			continue
@@ -229,8 +258,20 @@ func adoptCIPDPackages(ctx context.Context, sourceCipdPkgsDir, instancesDir, cip
 			allSuccess = false
 			continue
 		}
+		cleanSubdir := filepath.Clean(desc.Subdir)
+		subdirCounts[cleanSubdir]++
+		validPkgs = append(validPkgs, cipdPkgInfo{
+			pDir:        pDir,
+			packageName: desc.PackageName,
+			subdir:      desc.Subdir,
+			cleanSubdir: cleanSubdir,
+		})
+	}
 
-		sourceRootDir := filepath.Dir(filepath.Dir(sourceCipdPkgsDir))
+	sourceRootDir := filepath.Dir(filepath.Dir(sourceCipdPkgsDir))
+	for _, pkg := range validPkgs {
+		pDir := pkg.pDir
+		cleanSubdir := pkg.cleanSubdir
 
 		instEntries, _ := os.ReadDir(pDir)
 		for _, instEntry := range instEntries {
@@ -247,9 +288,25 @@ func adoptCIPDPackages(ctx context.Context, sourceCipdPkgsDir, instancesDir, cip
 			srcInstDir := filepath.Join(pDir, instID)
 			targetInstDir := filepath.Join(instancesDir, instID)
 
-			// If the actual package files exist at the deployed subdir, hardlink them into
-			// targetInstDir, skipping any .cipd metadata directory and removing any stale cache stamp.
-			actualSourceDir := filepath.Join(sourceRootDir, desc.Subdir)
+			// If the destination subdirectory is shared by multiple packages, encloses a nested package
+			// destination, or points to the root directory ".", skip local adoption entirely. Adopting
+			// from a shared, parent, or root directory would contaminate the instance cache with foreign
+			// files from other packages or the workspace. CIPD will download clean, isolated instances
+			// during cache sync.
+			hasNestedSubdir := false
+			for sub := range subdirCounts {
+				if isNestedUnder(sub, cleanSubdir) {
+					hasNestedSubdir = true
+					break
+				}
+			}
+			if subdirCounts[cleanSubdir] > 1 || hasNestedSubdir || cleanSubdir == "." {
+				log.Debugf(ctx, "Skipping standalone adoption for %s (shares or encloses destination %s with multiple packages); CIPD will install cleanly", pkg.packageName, pkg.subdir)
+				continue
+			}
+
+			// Single-package destination: adopt from the deployed subdirectory, falling back to srcInstDir.
+			actualSourceDir := filepath.Join(sourceRootDir, pkg.subdir)
 			if fi, err := os.Stat(actualSourceDir); err == nil && fi.IsDir() {
 				if _, err := os.Stat(targetInstDir); os.IsNotExist(err) {
 					if err := linkDirectoryTree(actualSourceDir, targetInstDir, ".cipd"); err != nil {
@@ -276,7 +333,7 @@ func adoptCIPDPackages(ctx context.Context, sourceCipdPkgsDir, instancesDir, cip
 					allSuccess = false
 					continue
 				}
-				newDesc := fmt.Sprintf("{\n  \"subdir\": \"instances/%s\",\n  \"package_name\": %q\n}\n", instID, desc.PackageName)
+				newDesc := fmt.Sprintf("{\n  \"subdir\": \"instances/%s\",\n  \"package_name\": %q\n}\n", instID, pkg.packageName)
 				if err := os.WriteFile(filepath.Join(targetPkgDir, "description.json"), []byte(newDesc), 0644); err != nil {
 					log.Warningf(ctx, "Failed to write description.json for %s: %v", instID, err)
 					allSuccess = false
@@ -306,6 +363,11 @@ func adoptCIPDPackages(ctx context.Context, sourceCipdPkgsDir, instancesDir, cip
 		}
 	}
 	return pkgIndex, allSuccess
+}
+
+func isNestedUnder(child, parent string) bool {
+	rel, err := filepath.Rel(parent, child)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // isHex checks whether a string contains only valid hexadecimal characters.

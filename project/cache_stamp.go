@@ -15,6 +15,11 @@ import (
 // CacheStampFileName is the standard filename for the workspace cache verification stamp.
 const CacheStampFileName = ".jiri_cache_hash"
 
+// CurrentCacheStampFormatVersion is the current schema version of the cache stamp.
+// When bumping this version, existing stamps with an older version will not match,
+// allowing Jiri to sanitize destinations and update them to the new schema.
+const CurrentCacheStampFormatVersion = 2
+
 // CacheStampData represents the structured JSON metadata saved in `.jiri_cache_hash`.
 //
 // When packages are linked into a workspace directory, Jiri writes this metadata
@@ -92,14 +97,13 @@ func (s CacheStamp) ReadData() (*CacheStampData, string, error) {
 	return nil, raw, nil
 }
 
-// MatchesDestination checks if the stamp file on disk matches the expected WorkspaceDestination.
-// It verifies against the structured JSON data if present, or falls back to matching
-// the legacy plain-text hash or instance ID.
+// MatchesInstances checks if the stamp file on disk lists the exact instances
+// expected for dest, regardless of the stamp format version.
 //
 // Destinations or stamps with zero instances never match. A stamp or destination with
 // zero instances indicates a corrupted stamp or an unpopulated destination, so it is
 // never treated as up-to-date or safely matching.
-func (s CacheStamp) MatchesDestination(dest WorkspaceDestination) bool {
+func (s CacheStamp) MatchesInstances(dest WorkspaceDestination) bool {
 	if len(dest.Instances) == 0 {
 		return false
 	}
@@ -136,13 +140,23 @@ func (s CacheStamp) MatchesDestination(dest WorkspaceDestination) bool {
 	return raw == dest.TargetHash() || (len(dest.Instances) == 1 && raw == dest.Instances[0].InstanceID)
 }
 
+// MatchesDestination checks if the stamp file on disk matches the expected WorkspaceDestination
+// and satisfies CurrentCacheStampFormatVersion.
+func (s CacheStamp) MatchesDestination(dest WorkspaceDestination) bool {
+	data, _, err := s.ReadData()
+	if err != nil || data == nil || data.FormatVersion < CurrentCacheStampFormatVersion {
+		return false
+	}
+	return s.MatchesInstances(dest)
+}
+
 // Write writes the destination metadata atomically to disk using the structured JSON format.
 func (s CacheStamp) Write(dest WorkspaceDestination) error {
 	// Capturing and restoring the directory's modification time (mtime) prevents
 	// build systems from detecting directory timestamp changes when stamps are written.
 	dirFi, statErr := os.Stat(s.dir)
 	data := CacheStampData{
-		FormatVersion: 1,
+		FormatVersion: CurrentCacheStampFormatVersion,
 		TargetPath:    dest.RelPath,
 		Instances:     dest.Instances,
 	}
