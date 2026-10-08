@@ -5,7 +5,9 @@
 package jiritest
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // IsolateGitEnv isolates the test environment from system-wide and global Git
@@ -29,4 +31,21 @@ func IsolateGitEnv() {
 	// Bypasses system-wide configuration in Git versions >= 2.32.0, acting as
 	// defense-in-depth alongside GIT_CONFIG_NOSYSTEM.
 	os.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	// Provide a default author and committer identity so test repositories do
+	// not need to spawn separate `git config` subprocesses per repository.
+	os.Setenv("GIT_AUTHOR_NAME", "John Doe")
+	os.Setenv("GIT_AUTHOR_EMAIL", "john.doe@example.com")
+	os.Setenv("GIT_COMMITTER_NAME", "John Doe")
+	os.Setenv("GIT_COMMITTER_EMAIL", "john.doe@example.com")
+	// Prevent jiri.NewContext from mutating the process-global PATH via
+	// os.Setenv("PATH", ...) when tests run in parallel.
+	os.Setenv("JIRI_PRESERVE_PATH", "true")
+	// Reuse a shared CIPD instance cache across tests to avoid re-downloading
+	// the same test packages on every cipd ensure invocation.
+	if os.Getenv("CIPD_CACHE_DIR") == "" {
+		cipdCacheDir := filepath.Join(os.TempDir(), fmt.Sprintf("jiri-test-cipd-cache-%d", os.Getuid()))
+		if err := os.MkdirAll(cipdCacheDir, 0o700); err == nil {
+			os.Setenv("CIPD_CACHE_DIR", cipdCacheDir)
+		}
+	}
 }

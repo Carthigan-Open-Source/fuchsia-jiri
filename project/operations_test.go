@@ -12,6 +12,7 @@ import (
 )
 
 func TestGetProjectsToSkip(t *testing.T) {
+	t.Parallel()
 	// Set up a sequence of nested dependencies in the given order (A imports B,
 	// B imports C, etc.).
 	names := []string{"A", "B", "C", "D", "E"}

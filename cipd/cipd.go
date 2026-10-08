@@ -89,6 +89,11 @@ func init() {
 	CurrentPlatform = Platform{cipdOS, cipdArch}
 }
 
+// Version returns the pinned version of the CIPD CLI.
+func Version() string {
+	return cipdVersion
+}
+
 // FetchBinary downloads CIPD to the specified path.
 func FetchBinary(ctx context.Context, binaryPath string) error {
 	// Fetch cipd digest

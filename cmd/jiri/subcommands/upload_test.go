@@ -30,6 +30,10 @@ func setupUniverse(t *testing.T) ([]project.Project, *jiritest.FakeJiriRoot) {
 	// Create some projects and add them to the remote manifest.
 	numProjects := 3
 	localProjects := []project.Project{}
+	manifest, err := fake.ReadRemoteManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < numProjects; i++ {
 		name := projectName(i)
 		path := fmt.Sprintf("path-%d", i)
@@ -42,9 +46,10 @@ func setupUniverse(t *testing.T) ([]project.Project, *jiritest.FakeJiriRoot) {
 			Remote: fake.Projects[name],
 		}
 		localProjects = append(localProjects, p)
-		if err := fake.AddProject(p); err != nil {
-			t.Fatal(err)
-		}
+		manifest.Projects = append(manifest.Projects, p)
+	}
+	if err := fake.WriteRemoteManifest(manifest); err != nil {
+		t.Fatal(err)
 	}
 
 	// Create initial commit in each repo.

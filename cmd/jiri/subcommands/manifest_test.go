@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"go.fuchsia.dev/jiri/cipd"
-	"go.fuchsia.dev/jiri/jiritest"
+	"go.fuchsia.dev/jiri/jiritest/xtest"
 )
 
 func TestManifest(t *testing.T) {
@@ -58,10 +58,7 @@ func TestManifest(t *testing.T) {
 	runCommand := func(t *testing.T, cmd manifestCmd, args []string) (string, error) {
 		t.Helper()
 
-		// Set up a fake Jiri root to pass to our command.
-		fake := jiritest.NewFakeJiriRoot(t)
-
-		stdout, _, err := collectStdio(fake.Context(), args, cmd.run)
+		stdout, _, err := collectStdio(xtest.NewContext(t), args, cmd.run)
 		return stdout, err
 	}
 

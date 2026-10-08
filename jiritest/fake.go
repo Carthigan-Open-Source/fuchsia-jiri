@@ -175,14 +175,7 @@ func (fake FakeJiriRoot) CreateRemoteProject(name string) error {
 	if err := gitutil.New(fake.Context()).Init(fake.Context(), projectDir); err != nil {
 		return err
 	}
-	git := gitutil.New(fake.Context(), gitutil.RootDirOpt(projectDir))
-	if err := git.Config(fake.Context(), "user.email", "john.doe@example.com"); err != nil {
-		return err
-	}
-	if err := git.Config(fake.Context(), "user.name", "John Doe"); err != nil {
-		return err
-	}
-
+	git := gitutil.New(fake.Context(), gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(projectDir))
 	if err := git.CommitWithMessage(fake.Context(), "initial commit"); err != nil {
 		return err
 	}

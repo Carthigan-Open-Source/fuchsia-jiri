@@ -69,9 +69,7 @@ func checkReadme(t *testing.T, p project.Project, message string) {
 }
 
 func checkJiriRevFiles(t *testing.T, p project.Project) {
-	fake := jiritest.NewFakeJiriRoot(t)
-
-	g := gitutil.New(fake.Context(), gitutil.RootDirOpt(p.Path))
+	g := gitutil.New(xtest.NewContext(t), gitutil.RootDirOpt(p.Path))
 
 	gitDir, err := g.AbsoluteGitDir(t.Context())
 	if err != nil {
@@ -300,10 +298,13 @@ func setupUniverse(t *testing.T) ([]project.Project, *jiritest.FakeJiriRoot) {
 	localProjects[6].Path = filepath.Join(localProjects[0].Path, "path-6")
 	localProjects[8].Path = filepath.Join(localProjects[7].Path, "path-8")
 	localProjects[9].Path = filepath.Join(localProjects[7].Path, "path-9")
-	for _, p := range localProjects {
-		if err := fake.AddProject(p); err != nil {
-			t.Fatal(err)
-		}
+	manifest, err := fake.ReadRemoteManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.Projects = append(manifest.Projects, localProjects...)
+	if err := fake.WriteRemoteManifest(manifest); err != nil {
+		t.Fatal(err)
 	}
 
 	// Create initial commit in each repo.
@@ -1360,9 +1361,18 @@ func testUpdateUniverseDeletedProject(t *testing.T, testDirtyProjectDelete, test
 func TestUpdateUniverseDeletedProject(t *testing.T) {
 	t.Parallel()
 
-	testUpdateUniverseDeletedProject(t, false, false)
-	testUpdateUniverseDeletedProject(t, true, false)
-	testUpdateUniverseDeletedProject(t, false, true)
+	t.Run("default", func(t *testing.T) {
+		t.Parallel()
+		testUpdateUniverseDeletedProject(t, false, false)
+	})
+	t.Run("branch", func(t *testing.T) {
+		t.Parallel()
+		testUpdateUniverseDeletedProject(t, true, false)
+	})
+	t.Run("dirty", func(t *testing.T) {
+		t.Parallel()
+		testUpdateUniverseDeletedProject(t, false, true)
+	})
 }
 
 func TestIgnoredProjectsNotDeleted(t *testing.T) {

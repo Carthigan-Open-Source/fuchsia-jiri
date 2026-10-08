@@ -58,6 +58,8 @@ func testConfig(t *testing.T, fake *jiritest.FakeJiriRoot, localProjects []proje
 }
 
 func TestConfig(t *testing.T) {
+	t.Parallel()
+
 	localProjects, fake := setupUniverse(t)
 	if err := fake.UpdateUniverse(false); err != nil {
 		t.Fatal(err)

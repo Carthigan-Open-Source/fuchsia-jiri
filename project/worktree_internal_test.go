@@ -17,6 +17,7 @@ import (
 )
 
 func TestGroupProjectsByDepth(t *testing.T) {
+	t.Parallel()
 	rootPath := "/root"
 	projects := []Project{
 		{Name: "p1", Path: "/root/p1"},
@@ -71,6 +72,7 @@ func TestGroupProjectsByDepth(t *testing.T) {
 }
 
 func TestRunProjectsParallel(t *testing.T) {
+	t.Parallel()
 	checkout := &jiri.Checkout{}
 	checkout.Jobs = 2
 
@@ -115,6 +117,7 @@ func TestRunProjectsParallel(t *testing.T) {
 }
 
 func TestRunProjectsParallelWithDepth(t *testing.T) {
+	t.Parallel()
 	checkout := &jiri.Checkout{}
 	checkout.Jobs = 2
 
@@ -256,6 +259,7 @@ func TestCollectWorkspaceDestinations_SortedPaths(t *testing.T) {
 }
 
 func TestRunProjectsParallelStopsWhenCanceled(t *testing.T) {
+	t.Parallel()
 	checkout := &jiri.Checkout{Jobs: 2}
 	ctx, cancel := context.WithCancel(jiri.WithCheckout(t.Context(), checkout))
 	cancel()

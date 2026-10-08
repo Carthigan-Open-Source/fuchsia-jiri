@@ -19,6 +19,8 @@ import (
 )
 
 func TestWorktreeAdd(t *testing.T) {
+	t.Parallel()
+
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	// Add a project.
@@ -94,6 +96,8 @@ func TestWorktreeAdd(t *testing.T) {
 }
 
 func TestWorktreeSync(t *testing.T) {
+	t.Parallel()
+
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	numProjects := 1
@@ -151,6 +155,8 @@ func TestWorktreeSync(t *testing.T) {
 }
 
 func TestWorktreeRemove(t *testing.T) {
+	t.Parallel()
+
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	numProjects := 1
@@ -198,6 +204,8 @@ func TestWorktreeRemove(t *testing.T) {
 }
 
 func TestWorktreeList(t *testing.T) {
+	t.Parallel()
+
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	numProjects := 1
@@ -251,6 +259,8 @@ func TestWorktreeList(t *testing.T) {
 }
 
 func TestWorktreeListStatus(t *testing.T) {
+	t.Parallel()
+
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	numProjects := 1
@@ -321,6 +331,8 @@ func TestWorktreeListStatus(t *testing.T) {
 }
 
 func TestWorktreeAddWarning(t *testing.T) {
+	t.Parallel()
+
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	numProjects := 1

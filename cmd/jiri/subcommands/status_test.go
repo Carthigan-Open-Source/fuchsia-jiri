@@ -56,6 +56,10 @@ func createCommits(t *testing.T, fake *jiritest.FakeJiriRoot, localProjects []pr
 
 func createProjects(t *testing.T, fake *jiritest.FakeJiriRoot, numProjects int) []project.Project {
 	localProjects := []project.Project{}
+	manifest, err := fake.ReadRemoteManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < numProjects; i++ {
 		name := fmt.Sprintf("project-%d", i)
 		path := fmt.Sprintf("path-%d", i)
@@ -68,9 +72,10 @@ func createProjects(t *testing.T, fake *jiritest.FakeJiriRoot, numProjects int) 
 			Remote: fake.Projects[name],
 		}
 		localProjects = append(localProjects, p)
-		if err := fake.AddProject(p); err != nil {
-			t.Fatal(err)
-		}
+		manifest.Projects = append(manifest.Projects, p)
+	}
+	if err := fake.WriteRemoteManifest(manifest); err != nil {
+		t.Fatal(err)
 	}
 	return localProjects
 }
@@ -249,7 +254,7 @@ func TestStatusDeleted(t *testing.T) {
 	}
 }
 
-func statusFlagsTest(t *testing.T, cmd *statusCmd) {
+func TestStatusFlags(t *testing.T) {
 	t.Parallel()
 
 	fake := jiritest.NewFakeJiriRoot(t)
@@ -302,19 +307,18 @@ func statusFlagsTest(t *testing.T, cmd *statusCmd) {
 	if err != nil {
 		t.Error(err)
 	}
-	got := executeStatus(t, fake, cmd, "")
 	currentCommits := []string{file2CommitRevs[0], file1CommitRevs[1], latestCommitRevs[2], file1CommitRevs[3], latestCommitRevs[4], currentCommit5}
 	extraCommitLogs := [][]string{nil, nil, nil, nil, nil, extraCommits5}
 	currentBranch := []string{"", "file-2", "", "", "main", "main"}
 	changes := []string{"?? untracked1\n?? untracked2", "A  uncommitted.go", "A  uncommitted.go\n?? untracked1", "", "", ""}
-	want := expectedOutput(t, fake, cmd, localProjects, latestCommitRevs, currentCommits, changes, currentBranch, relativePaths, extraCommitLogs)
-	if !equal(got, want) {
-		t.Errorf("got %s, want %s", got, want)
-	}
-}
 
-func TestStatusFlags(t *testing.T) {
-	t.Parallel()
+	statusFlagsTest := func(t *testing.T, cmd *statusCmd) {
+		got := executeStatus(t, fake, cmd, "")
+		want := expectedOutput(t, fake, cmd, localProjects, latestCommitRevs, currentCommits, changes, currentBranch, relativePaths, extraCommitLogs)
+		if !equal(got, want) {
+			t.Errorf("got %s, want %s", got, want)
+		}
+	}
 
 	t.Run("default flags", func(t *testing.T) {
 		statusFlagsTest(t, defaultStatusFlags())

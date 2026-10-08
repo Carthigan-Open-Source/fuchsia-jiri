@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -57,8 +58,9 @@ var (
 )
 
 var (
-	downloadCIPDOnce   sync.Once
-	cipdBinaryContents []byte
+	downloadCIPDOnce sync.Once
+	cipdBinaryPath   string
+	cipdDownloadErr  error
 )
 
 // newContext is copied from `jiritest/xtest/x.go` to avoid circular
@@ -90,24 +92,32 @@ func newContext(t *testing.T) context.Context {
 	ctx = jiri.WithCheckout(ctx, checkout)
 
 	downloadCIPDOnce.Do(func() {
-		binaryPath := filepath.Join(t.TempDir(), "cipd")
-		if err := FetchBinary(ctx, binaryPath); err != nil {
-			t.Fatal(err)
+		cachePath := filepath.Join(os.TempDir(), fmt.Sprintf("jiri-test-cipd-%d-%s", os.Getuid(), cipdVersion))
+		if fi, err := os.Stat(cachePath); err == nil && fi.Size() > 0 && fi.Mode()&0o111 != 0 {
+			cipdBinaryPath = cachePath
+			return
 		}
-		b, err := os.ReadFile(binaryPath)
-		if err != nil {
-			t.Fatal(err)
+		if err := FetchBinary(context.WithoutCancel(ctx), cachePath); err != nil {
+			cipdDownloadErr = err
+			return
 		}
-
-		// Set global variable.
-		cipdBinaryContents = b
+		cipdBinaryPath = cachePath
 	})
+	if cipdDownloadErr != nil {
+		t.Fatal(cipdDownloadErr)
+	}
 
 	if err := os.MkdirAll(filepath.Dir(checkout.CIPDPath()), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeFile(checkout.CIPDPath(), cipdBinaryContents); err != nil {
-		t.Fatal(err)
+	if err := os.Link(cipdBinaryPath, checkout.CIPDPath()); err != nil {
+		b, readErr := os.ReadFile(cipdBinaryPath)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if err := writeFile(checkout.CIPDPath(), b); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return ctx
 }
@@ -128,14 +138,20 @@ func TestFetchBinary(t *testing.T) {
 		{cipdVersionForTestB, digestMapB},
 	}
 
+	var wg sync.WaitGroup
 	for i, test := range tests {
 		for platform, digest := range test.digest {
-			cipdPath := path.Join(tmpDir, "cipd"+platform+test.version)
-			if err := fetchBinaryImpl(ctx, cipdPath, platform, test.version, digest); err != nil {
-				t.Errorf("test %d failed while retrieving cipd binary for platform %q on version %q with digest %q: %v", i, platform, test.version, digest, err)
-			}
+			wg.Add(1)
+			go func(i int, version, platform, digest string) {
+				defer wg.Done()
+				cipdPath := path.Join(tmpDir, "cipd"+platform+version)
+				if err := fetchBinaryImpl(ctx, cipdPath, platform, version, digest); err != nil {
+					t.Errorf("test %d failed while retrieving cipd binary for platform %q on version %q with digest %q: %v", i, platform, version, digest, err)
+				}
+			}(i, test.version, platform, digest)
 		}
 	}
+	wg.Wait()
 }
 
 func TestCipdVersion(t *testing.T) {

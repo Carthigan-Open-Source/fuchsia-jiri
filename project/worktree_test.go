@@ -16,6 +16,7 @@ import (
 )
 
 func TestWorktreeAdd(t *testing.T) {
+	t.Parallel()
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	if err := fake.CreateRemoteProject("project-0"); err != nil {
@@ -67,6 +68,7 @@ func TestWorktreeAdd(t *testing.T) {
 }
 
 func TestWorktreeSync(t *testing.T) {
+	t.Parallel()
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	if err := fake.CreateRemoteProject("project-0"); err != nil {
@@ -163,6 +165,7 @@ func TestWorktreeSync(t *testing.T) {
 }
 
 func TestWorktreeRemove(t *testing.T) {
+	t.Parallel()
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	if err := fake.CreateRemoteProject("project-0"); err != nil {
@@ -197,6 +200,7 @@ func TestWorktreeRemove(t *testing.T) {
 }
 
 func TestWorktreeRootProject(t *testing.T) {
+	t.Parallel()
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	// Create root project.
@@ -318,6 +322,7 @@ func TestWorktreeRootProject(t *testing.T) {
 }
 
 func TestWorktreeProjectDeletion(t *testing.T) {
+	t.Parallel()
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	// 1. Create two projects in the main tree
@@ -403,6 +408,7 @@ func TestWorktreeProjectDeletion(t *testing.T) {
 }
 
 func TestWorktreeRemoveSafety(t *testing.T) {
+	t.Parallel()
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	if err := fake.CreateRemoteProject("project-0"); err != nil {
@@ -444,6 +450,7 @@ func TestWorktreeRemoveSafety(t *testing.T) {
 }
 
 func TestWorktreeRemoveNonExistent(t *testing.T) {
+	t.Parallel()
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	wtRoot := filepath.Join(fake.Checkout.Root, "nonexistent-wt")
@@ -456,6 +463,7 @@ func TestWorktreeRemoveNonExistent(t *testing.T) {
 }
 
 func TestWorktreeRemoveForceBroken(t *testing.T) {
+	t.Parallel()
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	if err := fake.CreateRemoteProject("project-0"); err != nil {

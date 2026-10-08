@@ -22,6 +22,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestWorktree(t *testing.T) {
+	t.Parallel()
 	ctx := xtest.NewContext(t)
 
 	// Create a temporary directory for the main repository.
@@ -95,6 +96,7 @@ func TestWorktree(t *testing.T) {
 }
 
 func TestClean(t *testing.T) {
+	t.Parallel()
 	ctx := xtest.NewContext(t)
 	repoDir := t.TempDir()
 
@@ -189,6 +191,7 @@ func TestClean(t *testing.T) {
 }
 
 func TestRefreshIndex(t *testing.T) {
+	t.Parallel()
 	ctx := xtest.NewContext(t)
 	repoDir := t.TempDir()
 
@@ -239,6 +242,7 @@ func TestRefreshIndex(t *testing.T) {
 }
 
 func TestCommonGitDir(t *testing.T) {
+	t.Parallel()
 	ctx := xtest.NewContext(t)
 
 	repoDir := t.TempDir()
@@ -335,6 +339,7 @@ func TestCommonGitDir(t *testing.T) {
 }
 
 func TestStatus(t *testing.T) {
+	t.Parallel()
 	ctx := xtest.NewContext(t)
 	repoDir := t.TempDir()
 	g := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
@@ -453,6 +458,7 @@ func TestStatus(t *testing.T) {
 }
 
 func TestConfig(t *testing.T) {
+	t.Parallel()
 	ctx := xtest.NewContext(t)
 	repoDir := t.TempDir()
 
@@ -502,6 +508,7 @@ func TestConfig(t *testing.T) {
 }
 
 func TestAddOrReplacePartialRemote(t *testing.T) {
+	t.Parallel()
 	ctx := xtest.NewContext(t)
 	repoDir := t.TempDir()
 

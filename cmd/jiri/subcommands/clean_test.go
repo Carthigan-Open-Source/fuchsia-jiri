@@ -13,6 +13,8 @@ import (
 )
 
 func TestCleanMainTree(t *testing.T) {
+	t.Parallel()
+
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	numProjects := 1
@@ -77,6 +79,8 @@ func TestCleanMainTree(t *testing.T) {
 }
 
 func TestCleanWorktree(t *testing.T) {
+	t.Parallel()
+
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	numProjects := 1

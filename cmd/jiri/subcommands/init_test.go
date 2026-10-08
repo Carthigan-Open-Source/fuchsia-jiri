@@ -16,6 +16,8 @@ import (
 )
 
 func TestInitPartial(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name              string
 		flags             []string
@@ -61,6 +63,7 @@ func TestInitPartial(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 
 			cmd := &initCmd{}
@@ -95,6 +98,8 @@ func TestInitPartial(t *testing.T) {
 }
 
 func TestInitPackageCache(t *testing.T) {
+	t.Parallel()
+
 	boolPtr := func(b bool) *bool { return &b }
 
 	tests := []struct {
@@ -137,6 +142,7 @@ func TestInitPackageCache(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 
 			for _, flags := range tc.inits {

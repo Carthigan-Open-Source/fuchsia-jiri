@@ -204,6 +204,7 @@ func TestWorktreeRemoveArbitraryPath(t *testing.T) {
 }
 
 func TestWorktreeListAndRemove(t *testing.T) {
+	t.Parallel()
 	root, jiri := setupWorktreeTest(t)
 
 	wtDir := filepath.Join(t.TempDir(), "my-custom-wt")
@@ -236,6 +237,7 @@ func TestWorktreeListAndRemove(t *testing.T) {
 }
 
 func TestWorktreeSyncMirrorsSyncPoint(t *testing.T) {
+	t.Parallel()
 	root, jiri := setupWorktreeTest(t)
 
 	// Get the initial revision of subproj in the parent root (sync point)

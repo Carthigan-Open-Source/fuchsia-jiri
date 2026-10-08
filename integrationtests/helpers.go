@@ -46,7 +46,7 @@ func jiriInit(t *testing.T, root string, initArgs ...string) func(args ...string
 			for _, arg := range args {
 				// Skip over global flags.
 				if !strings.HasPrefix(arg, "-") {
-					subcommand = args[0]
+					subcommand = arg
 					break
 				}
 			}
@@ -65,15 +65,15 @@ func jiriInit(t *testing.T, root string, initArgs ...string) func(args ...string
 			Stderr: &stderr,
 			Vars:   envvar.SliceToMap(os.Environ()),
 		}
-		args = append([]string{"--root", root}, args...)
-		commander, err := jirisubcommands.NewCommander(args)
+		finalArgs = append([]string{"--root", root}, finalArgs...)
+		commander, err := jirisubcommands.NewCommander(finalArgs)
 		if err != nil {
 			t.Fatal(err)
 		}
 		retcode := cmdline.Main(env, commander)
 		if retcode != subcommands.ExitSuccess {
 			t.Fatalf("%q failed:\n%s",
-				strings.Join(append([]string{"jiri"}, args...), " "),
+				strings.Join(append([]string{"jiri"}, finalArgs...), " "),
 				string(stderr.Bytes()),
 			)
 		}

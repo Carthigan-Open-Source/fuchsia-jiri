@@ -14,6 +14,8 @@ import (
 )
 
 func TestUpdateGC(t *testing.T) {
+	t.Parallel()
+
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.Checkout.Attempts = 1
 
@@ -54,6 +56,8 @@ func TestUpdateGC(t *testing.T) {
 }
 
 func TestUpdateInWorktree(t *testing.T) {
+	t.Parallel()
+
 	fake := jiritest.NewFakeJiriRoot(t)
 	fake.Checkout.Attempts = 1
 

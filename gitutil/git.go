@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/envvar"
@@ -1505,6 +1506,13 @@ func (g *Git) runOutput(ctx context.Context, args ...string) ([]string, error) {
 	return trimOutput(stdout.String()), nil
 }
 
+var gitBin = sync.OnceValue(func() string {
+	if p, err := exec.LookPath("git"); err == nil {
+		return p
+	}
+	return "git"
+})
+
 func (g *Git) runGit(ctx context.Context, stdout, stderr io.Writer, args ...string) error {
 	config := make(map[string]string)
 	if g.userName != "" {
@@ -1524,7 +1532,7 @@ func (g *Git) runGit(ctx context.Context, stdout, stderr io.Writer, args ...stri
 
 	var outbuf bytes.Buffer
 	var errbuf bytes.Buffer
-	command := osutil.CommandContext(ctx, "git", args...)
+	command := osutil.CommandContext(ctx, gitBin(), args...)
 	command.Dir = g.rootDir
 	command.Stdin = os.Stdin
 	command.Stdout = io.MultiWriter(stdout, &outbuf)

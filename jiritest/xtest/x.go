@@ -7,6 +7,7 @@ package xtest
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,8 +23,9 @@ import (
 )
 
 var (
-	downloadCIPDOnce   sync.Once
-	cipdBinaryContents []byte
+	downloadCIPDOnce sync.Once
+	cipdBinaryPath   string
+	cipdDownloadErr  error
 )
 
 // NewContext is similar to jiri.NewContext, but is meant for usage in a
@@ -54,24 +56,32 @@ func NewContext(t *testing.T) context.Context {
 	ctx = jiri.WithCheckout(ctx, checkout)
 
 	downloadCIPDOnce.Do(func() {
-		binaryPath := filepath.Join(t.TempDir(), "cipd")
-		if err := cipd.FetchBinary(ctx, binaryPath); err != nil {
-			t.Fatal(err)
+		cachePath := filepath.Join(os.TempDir(), fmt.Sprintf("jiri-test-cipd-%d-%s", os.Getuid(), cipd.Version()))
+		if fi, err := os.Stat(cachePath); err == nil && fi.Size() > 0 && fi.Mode()&0o111 != 0 {
+			cipdBinaryPath = cachePath
+			return
 		}
-		b, err := os.ReadFile(binaryPath)
-		if err != nil {
-			t.Fatal(err)
+		if err := cipd.FetchBinary(context.WithoutCancel(ctx), cachePath); err != nil {
+			cipdDownloadErr = err
+			return
 		}
-
-		// Set global variable.
-		cipdBinaryContents = b
+		cipdBinaryPath = cachePath
 	})
+	if cipdDownloadErr != nil {
+		t.Fatal(cipdDownloadErr)
+	}
 
 	if err := os.MkdirAll(filepath.Dir(checkout.CIPDPath()), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(checkout.CIPDPath(), cipdBinaryContents, 0o755); err != nil {
-		t.Fatal(err)
+	if err := os.Link(cipdBinaryPath, checkout.CIPDPath()); err != nil {
+		b, readErr := os.ReadFile(cipdBinaryPath)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if err := os.WriteFile(checkout.CIPDPath(), b, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return ctx
 }

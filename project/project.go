@@ -42,6 +42,10 @@ var (
 	sha1Re                = regexp.MustCompile("^[0-9a-f]{40}$")
 	DefaultHookTimeout    = uint(5)  // DefaultHookTimeout is the time in minutes to wait for a hook to timeout.
 	DefaultPackageTimeout = uint(20) // DefaultPackageTimeout is the time in minutes to wait for cipd fetching packages.
+	hasGitRemoteSso       = sync.OnceValue(func() bool {
+		_, err := exec.LookPath("git-remote-sso")
+		return err == nil
+	})
 )
 
 const (
@@ -2694,10 +2698,7 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 	jiri.TimerPush(ctx, "jiri revision files")
 	// Check if the user has `git-remote-sso` on $PATH, this indicates the user is a Googler
 	// and should be pushing with the sso:// protocol.
-	hasSso := false
-	if _, err := exec.LookPath("git-remote-sso"); err == nil {
-		hasSso = true
-	}
+	hasSso := hasGitRemoteSso()
 
 	var eg errgroup.Group
 	for _, op := range ops {

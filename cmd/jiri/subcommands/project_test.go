@@ -16,6 +16,8 @@ import (
 )
 
 func TestProjectIgnoresByAttribute(t *testing.T) {
+	t.Parallel()
+
 	fake := jiritest.NewFakeJiriRoot(t)
 
 	// Set up projects and packages with explicit attributes
@@ -26,6 +28,10 @@ func TestProjectIgnoresByAttribute(t *testing.T) {
 	// Project info returns the manifest project info as well.
 	numManifestProjects := 1
 
+	manifest, err := fake.ReadRemoteManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
 	createRemoteProj := func(i int, attributes string) {
 		name := projectName(i)
 		path := fmt.Sprintf("path-%d", i)
@@ -39,9 +45,7 @@ func TestProjectIgnoresByAttribute(t *testing.T) {
 			Attributes: attributes,
 		}
 		localProjects = append(localProjects, p)
-		if err := fake.AddProject(p); err != nil {
-			t.Fatalf("failed to add a project to manifest due to error: %v", err)
-		}
+		manifest.Projects = append(manifest.Projects, p)
 	}
 
 	for i := 0; i < numProjects; i++ {
@@ -50,6 +54,9 @@ func TestProjectIgnoresByAttribute(t *testing.T) {
 
 	for i := numProjects; i < totalProjects; i++ {
 		createRemoteProj(i, "optional")
+	}
+	if err := fake.WriteRemoteManifest(manifest); err != nil {
+		t.Fatalf("failed to add projects to manifest due to error: %v", err)
 	}
 
 	// Create initial commit in each repo.

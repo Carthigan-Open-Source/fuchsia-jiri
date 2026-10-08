@@ -9,6 +9,7 @@ import (
 )
 
 func TestPackageKeyLessStrictWeakOrdering(t *testing.T) {
+	t.Parallel()
 	// Verify asymmetry: we must not have both a.Less(b) and b.Less(a) be true.
 	// This was a problem when a.path > b.path but a.name < b.name.
 	// For example:
