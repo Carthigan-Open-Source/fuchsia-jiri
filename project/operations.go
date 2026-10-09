@@ -453,7 +453,13 @@ func (op moveOperation) Test(ctx context.Context) error {
 		return fmtError(err)
 	}
 
-	if _, err := os.Stat(op.destination); err != nil {
+	return checkMoveDestination(op.source, op.destination)
+}
+
+// checkMoveDestination verifies that moving a project directory from src to dst
+// will not overwrite unrelated files.
+func checkMoveDestination(src, dst string) error {
+	if _, err := os.Stat(dst); err != nil {
 		if !os.IsNotExist(err) {
 			return fmtError(err)
 		}
@@ -472,12 +478,12 @@ func (op moveOperation) Test(ctx context.Context) error {
 	// be moved even if their paths were not updated. In practice it should be
 	// quite rare to change the path of a project that contains nested projects,
 	// so we don't bother handling that case.
-	if strings.HasPrefix(op.destination, op.source+string(filepath.Separator)) {
+	if strings.HasPrefix(dst, src+string(filepath.Separator)) {
 		return nil
 	}
 
 	// Check if the project is being moved up a directory.
-	files, err := os.ReadDir(op.destination)
+	files, err := os.ReadDir(dst)
 	if err != nil {
 		return fmtError(err)
 	}
@@ -485,8 +491,8 @@ func (op moveOperation) Test(ctx context.Context) error {
 		// If we find any file in the destination directory besides the source
 		// directory, it's not safe to move the source directory to the
 		// destination.
-		if filepath.Join(op.destination, file.Name()) != op.source {
-			return fmt.Errorf("cannot move %q to %q as the destination already exists", op.source, op.destination)
+		if filepath.Join(dst, file.Name()) != src {
+			return fmt.Errorf("cannot move %q to %q as the destination already exists", src, dst)
 		}
 	}
 

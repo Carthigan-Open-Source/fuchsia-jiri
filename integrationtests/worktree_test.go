@@ -342,6 +342,83 @@ func TestWorktreeSyncPathChange(t *testing.T) {
 	}
 }
 
+func TestWorktreeSyncSubdirPathChange(t *testing.T) {
+	t.Parallel()
+
+	subprojRemoteDir := t.TempDir()
+	setupGitRepo(t, subprojRemoteDir, map[string]any{
+		"foo.txt": "subproj content",
+	})
+
+	manifestRemoteDir := t.TempDir()
+	manifest := project.Manifest{
+		Projects: []project.Project{
+			{
+				Name:   "manifest",
+				Path:   "manifest_dir",
+				Remote: manifestRemoteDir,
+			},
+			{
+				Name:   "subproj",
+				Path:   "third_party/markupsafe",
+				Remote: subprojRemoteDir,
+			},
+		},
+	}
+	setupGitRepo(t, manifestRemoteDir, map[string]any{
+		"manifest": manifest,
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemoteDir)
+	jiri("update")
+
+	wtDir := t.TempDir()
+	jiri("worktree", "add", wtDir)
+
+	if !fileExists(t, filepath.Join(wtDir, "third_party", "markupsafe", "foo.txt")) {
+		t.Fatal("Expected subproj at initial path in worktree")
+	}
+
+	// Move project to a subdirectory of its previous path.
+	manifest.Projects[1].Path = "third_party/markupsafe/markupsafe"
+	updateGitRepo(t, manifestRemoteDir, map[string]any{
+		"manifest": manifest,
+	})
+
+	jiri("update")
+	if !fileExists(t, filepath.Join(root, "third_party", "markupsafe", "markupsafe", "foo.txt")) {
+		t.Fatal("Expected subproj at subdirectory path in parent")
+	}
+
+	jiri("worktree", "sync", wtDir)
+	if !fileExists(t, filepath.Join(wtDir, "third_party", "markupsafe", "markupsafe", "foo.txt")) {
+		t.Fatal("Expected subproj at subdirectory path in worktree")
+	}
+	runSubprocess(t, filepath.Join(wtDir, "third_party", "markupsafe", "markupsafe"), "git", "rev-parse", "HEAD")
+
+	// Move project back up to its parent directory.
+	manifest.Projects[1].Path = "third_party/markupsafe"
+	updateGitRepo(t, manifestRemoteDir, map[string]any{
+		"manifest": manifest,
+	})
+
+	jiri("update")
+	if !fileExists(t, filepath.Join(root, "third_party", "markupsafe", "foo.txt")) {
+		t.Fatal("Expected subproj back at parent path in parent")
+	}
+
+	jiri("worktree", "sync", wtDir)
+	if !fileExists(t, filepath.Join(wtDir, "third_party", "markupsafe", "foo.txt")) {
+		t.Fatal("Expected subproj back at parent path in worktree")
+	}
+	if fileExists(t, filepath.Join(wtDir, "third_party", "markupsafe", "markupsafe")) {
+		t.Error("Expected old subdirectory path to be removed in worktree")
+	}
+	runSubprocess(t, filepath.Join(wtDir, "third_party", "markupsafe"), "git", "rev-parse", "HEAD")
+}
+
 func TestWorktreeRemoveParentProjectNotFound(t *testing.T) {
 	t.Parallel()
 

@@ -1072,16 +1072,8 @@ func relocateMovedWorktreeProjects(ctx context.Context, parentCheckout *jiri.Che
 		}
 
 		newWtProjPath := filepath.Join(checkout.Root, relParentPath)
-		if _, err := os.Stat(newWtProjPath); !os.IsNotExist(err) {
-			if err == nil {
-				return fmt.Errorf("cannot move worktree project %s from %s to %s: destination already exists", prevProj.Name, prevProj.Path, newWtProjPath)
-			}
-			return fmt.Errorf("checking destination path %s for worktree project %s: %w", newWtProjPath, prevProj.Name, err)
-		}
-
-		// Ensure intermediate directories exist before moving.
-		if err := os.MkdirAll(filepath.Dir(newWtProjPath), 0755); err != nil {
-			return fmt.Errorf("creating directory %s for worktree project %s: %w", filepath.Dir(newWtProjPath), prevProj.Name, err)
+		if err := checkMoveDestination(prevProj.Path, newWtProjPath); err != nil {
+			return fmt.Errorf("cannot move worktree project %s from %s to %s: %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
 		}
 
 		// Repair bidirectional gitlinks between worktree and parent.
@@ -1089,8 +1081,9 @@ func relocateMovedWorktreeProjects(ctx context.Context, parentCheckout *jiri.Che
 			return fmt.Errorf("repairing gitlink for project %s (%s -> %s): %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
 		}
 
-		// Rename directory in the worktree to the new path.
-		if err := os.Rename(prevProj.Path, newWtProjPath); err != nil {
+		// Rename directory in the worktree to the new path using renameDir (via swap
+		// directory) so moves into a subdirectory or parent of the old path succeed.
+		if err := renameDir(ctx, prevProj.Path, newWtProjPath); err != nil {
 			return fmt.Errorf("renaming worktree project %s directory from %s to %s: %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
 		}
 
