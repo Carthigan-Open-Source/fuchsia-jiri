@@ -67,6 +67,11 @@ func WorktreeAdd(ctx context.Context, wtRoot string) error {
 	if !filepath.IsAbs(wtRoot) {
 		wtRoot = filepath.Clean(filepath.Join(checkout.Cwd, wtRoot))
 	}
+	var err error
+	ctx, checkout, err = getMainCheckoutContext(ctx)
+	if err != nil {
+		return err
+	}
 
 	if !checkout.PackageCacheEnabled {
 		log.Warningf(ctx, "package-cache is not enabled. Enabling it makes 'jiri worktree add' faster by sharing packages with the main tree.\n"+
@@ -318,6 +323,10 @@ func getWorkspaceContext(ctx context.Context, root string) (*jiri.Checkout, erro
 	wsCheckout := *checkout
 	wsCheckout.Root = root
 	wsCheckout.Cwd = root
+	if root != checkout.Root {
+		wsCheckout.WorktreeParentRoot = ""
+		wsCheckout.WorktreeCurrentUpdateID = ""
+	}
 
 	cfgPath := filepath.Join(root, jiri.RootMetaDir, jiri.ConfigFile)
 	if _, err := os.Stat(cfgPath); err == nil {
@@ -329,6 +338,26 @@ func getWorkspaceContext(ctx context.Context, root string) (*jiri.Checkout, erro
 		wsCheckout.WorktreeCurrentUpdateID = cfg.WorktreeCurrentUpdateID
 	}
 	return &wsCheckout, nil
+}
+
+// getMainCheckoutContext returns a context and Checkout rooted at the parent
+// main checkout when ctx carries a worktree Checkout. If ctx already carries
+// the main checkout, it is returned unchanged.
+func getMainCheckoutContext(ctx context.Context) (context.Context, *jiri.Checkout, error) {
+	checkout := jiri.CheckoutFromContext(ctx)
+	for checkout.WorktreeParentRoot != "" {
+		parentRoot := checkout.WorktreeParentRoot
+		var err error
+		checkout, err = getWorkspaceContext(ctx, parentRoot)
+		if err != nil {
+			return nil, nil, err
+		}
+		if checkout.WorktreeParentRoot == parentRoot {
+			checkout.WorktreeParentRoot = ""
+		}
+		ctx = jiri.WithCheckout(ctx, checkout)
+	}
+	return ctx, checkout, nil
 }
 
 func WorktreeSync(ctx context.Context, wtRoot string) error {
@@ -496,7 +525,10 @@ func checkoutProjects(ctx context.Context, worktreeProjects, parentProjects Proj
 }
 
 func WorktreePrune(ctx context.Context) error {
-	checkout := jiri.CheckoutFromContext(ctx)
+	ctx, checkout, err := getMainCheckoutContext(ctx)
+	if err != nil {
+		return err
+	}
 	paths, err := WorktreeList(ctx)
 	if err != nil {
 		return err
@@ -538,6 +570,11 @@ func WorktreeRemove(ctx context.Context, wtRoot string, force bool) error {
 	checkout := jiri.CheckoutFromContext(ctx)
 	if !filepath.IsAbs(wtRoot) {
 		wtRoot = filepath.Clean(filepath.Join(checkout.Cwd, wtRoot))
+	}
+	var err error
+	ctx, _, err = getMainCheckoutContext(ctx)
+	if err != nil {
+		return err
 	}
 
 	if _, err := os.Stat(wtRoot); os.IsNotExist(err) {

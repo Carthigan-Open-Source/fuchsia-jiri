@@ -5,11 +5,17 @@
 package integrationtests
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/google/subcommands"
+	"go.fuchsia.dev/jiri"
+	jirisubcommands "go.fuchsia.dev/jiri/cmd/jiri/subcommands"
+	"go.fuchsia.dev/jiri/cmdline"
+	"go.fuchsia.dev/jiri/envvar"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -82,6 +88,15 @@ func verifyWorktree(t *testing.T, root, wtDir string) {
 	expectedBinDir := filepath.Join(root, ".jiri_root", "bin")
 	if linkTarget != expectedBinDir {
 		t.Errorf("Expected symlink to point to %s, got %s", expectedBinDir, linkTarget)
+	}
+
+	// - The .jiri_root/config records the parent checkout root.
+	wtCfg, err := jiri.ConfigFromFile(filepath.Join(wtDir, ".jiri_root", "config"))
+	if err != nil {
+		t.Fatalf("ConfigFromFile failed for %s: %v", wtDir, err)
+	}
+	if wtCfg.WorktreeParentRoot != root {
+		t.Errorf("Expected WorktreeParentRoot %s, got %s", root, wtCfg.WorktreeParentRoot)
 	}
 
 	// - The .git file exists and contains the gitdir pointer.
@@ -507,5 +522,85 @@ func TestWorktreeRemoveParentProjectNotFound(t *testing.T) {
 	// Verify worktree directory is gone
 	if fileExists(t, wtDir) {
 		t.Errorf("Expected worktree directory %s to be deleted", wtDir)
+	}
+}
+
+func runJiriInDir(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	t.Chdir(dir)
+
+	var stdout, stderr bytes.Buffer
+	env := &cmdline.Env{
+		Stdout: &stdout,
+		Stderr: &stderr,
+		Vars:   envvar.SliceToMap(os.Environ()),
+	}
+	commander, err := jirisubcommands.NewCommander(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retcode := cmdline.Main(env, commander)
+	if retcode != subcommands.ExitSuccess {
+		t.Fatalf("%q in %s failed:\n%s",
+			strings.Join(append([]string{"jiri"}, args...), " "),
+			dir,
+			stderr.String(),
+		)
+	}
+	return stdout.String()
+}
+
+func TestWorktreeFromInsideWorktree(t *testing.T) {
+	// Do not use t.Parallel() because runJiriInDir mutates process CWD via t.Chdir.
+	root, jiri := setupWorktreeTest(t)
+
+	wtBaseDir := t.TempDir()
+	wtADir := filepath.Join(wtBaseDir, "wt-a")
+	wtBDir := filepath.Join(wtBaseDir, "wt-b")
+	wtCDir := filepath.Join(wtBaseDir, "wt-c")
+
+	jiri("worktree", "add", wtADir)
+	verifyWorktree(t, root, wtADir)
+
+	// Provision wt-b from inside wt-a without --root using a path relative to wt-a.
+	relWtB, err := filepath.Rel(wtADir, wtBDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runJiriInDir(t, wtADir, "worktree", "add", relWtB)
+	verifyWorktree(t, root, wtBDir)
+
+	// Verify worktree list from inside wt-b lists both wt-a and wt-b.
+	listOut := runJiriInDir(t, wtBDir, "worktree", "list")
+	listLines := strings.Split(strings.TrimSpace(listOut), "\n")
+	if len(listLines) != 2 || listLines[0] != wtADir || listLines[1] != wtBDir {
+		t.Errorf("Expected worktree list [%s, %s], got %v", wtADir, wtBDir, listLines)
+	}
+
+	// Provision wt-c from inside wt-b, delete it manually, and prune from inside wt-b.
+	runJiriInDir(t, wtBDir, "worktree", "add", wtCDir)
+	if err := os.RemoveAll(wtCDir); err != nil {
+		t.Fatal(err)
+	}
+	runJiriInDir(t, wtBDir, "worktree", "prune")
+	listOut = runJiriInDir(t, wtBDir, "worktree", "list")
+	listLines = strings.Split(strings.TrimSpace(listOut), "\n")
+	if len(listLines) != 2 || listLines[0] != wtADir || listLines[1] != wtBDir {
+		t.Errorf("Expected worktree list [%s, %s] after prune, got %v", wtADir, wtBDir, listLines)
+	}
+
+	// Remove wt-a from inside wt-b using a relative path.
+	relWtA, err := filepath.Rel(wtBDir, wtADir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runJiriInDir(t, wtBDir, "worktree", "remove", relWtA)
+	if fileExists(t, wtADir) {
+		t.Errorf("Expected worktree directory %s to be deleted", wtADir)
+	}
+	listOut = runJiriInDir(t, wtBDir, "worktree", "list")
+	listLines = strings.Split(strings.TrimSpace(listOut), "\n")
+	if len(listLines) != 1 || listLines[0] != wtBDir {
+		t.Errorf("Expected worktree list [%s] after removing wt-a, got %v", wtBDir, listLines)
 	}
 }
