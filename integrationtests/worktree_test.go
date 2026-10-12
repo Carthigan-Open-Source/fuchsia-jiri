@@ -7,6 +7,7 @@ package integrationtests
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -197,8 +198,7 @@ func TestWorktreeRemoveArbitraryPath(t *testing.T) {
 	for _, projDir := range []string{"manifest_dir", "subproj_dir"} {
 		projPath := filepath.Join(root, projDir)
 		stdout := runSubprocess(t, projPath, "git", "worktree", "list")
-		lines := strings.Split(stdout, "\n")
-		for _, line := range lines {
+		for line := range strings.SplitSeq(stdout, "\n") {
 			if strings.HasPrefix(line, wtDir) {
 				t.Errorf("Worktree %s still listed in %s git worktree list: %s", wtDir, projDir, line)
 			}
@@ -218,13 +218,7 @@ func TestWorktreeListAndRemove(t *testing.T) {
 	// Verify it is listed
 	listStdout := jiri("worktree", "list")
 	listLines := strings.Split(strings.TrimSpace(listStdout), "\n")
-	found := false
-	for _, line := range listLines {
-		if line == wtDir {
-			found = true
-			break
-		}
-	}
+	found := slices.Contains(listLines, wtDir)
 	if !found {
 		t.Errorf("Expected worktree path %s to be listed in:\n%s", wtDir, listStdout)
 	}

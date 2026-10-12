@@ -98,7 +98,7 @@ func TestLocalProjects(t *testing.T) {
 
 	// Create some projects.
 	numProjects, projectPaths := 3, []string{}
-	for i := 0; i < numProjects; i++ {
+	for i := range numProjects {
 		name := projectName(i)
 		path := filepath.Join(checkout.Root, name)
 		if err := os.MkdirAll(path, 0755); err != nil {

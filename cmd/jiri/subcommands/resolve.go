@@ -54,8 +54,7 @@ func (c *resolveCmd) EnableProjectLock() bool {
 
 func (c *resolveCmd) HostnameAllowList() []string {
 	ret := make([]string, 0)
-	hosts := strings.Split(c.hostnameAllowList, ",")
-	for _, item := range hosts {
+	for item := range strings.SplitSeq(c.hostnameAllowList, ",") {
 		item = strings.TrimSpace(item)
 		if item == "" {
 			continue

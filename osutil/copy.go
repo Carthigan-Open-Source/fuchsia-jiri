@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -123,8 +124,7 @@ func CopyPath(src, dst string) error {
 		return err
 	}
 	// Apply directory mtimes in reverse order (bottom-up).
-	for i := len(dirsToChtime) - 1; i >= 0; i-- {
-		d := dirsToChtime[i]
+	for _, d := range slices.Backward(dirsToChtime) {
 		if err := os.Chtimes(d.path, d.time, d.time); err != nil {
 			return err
 		}
@@ -194,8 +194,7 @@ func LinkPath(src, dst string) error {
 		return err
 	}
 	// Apply directory mtimes in reverse order (bottom-up).
-	for i := len(dirsToChtime) - 1; i >= 0; i-- {
-		d := dirsToChtime[i]
+	for _, d := range slices.Backward(dirsToChtime) {
 		if err := os.Chtimes(d.path, d.time, d.time); err != nil {
 			return err
 		}

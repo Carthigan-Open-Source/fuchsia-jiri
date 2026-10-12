@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -486,9 +487,7 @@ func TestFloatingRefs(t *testing.T) {
 	}
 
 	tests := make(map[PackageInstance]bool)
-	for k, v := range testExpects {
-		tests[k] = v
-	}
+	maps.Copy(tests, testExpects)
 
 	CheckFloatingRefs(tests)
 

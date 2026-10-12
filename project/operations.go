@@ -977,9 +977,8 @@ func runCreateOperations(ctx context.Context, ops []createOperation) error {
 	for _, op := range ops {
 
 		node := head
-		parts := strings.Split(op.Project().Path, string(filepath.Separator))
 		// walk down the file path tree, creating any work tree nodes as required
-		for _, part := range parts {
+		for part := range strings.SplitSeq(op.Project().Path, string(filepath.Separator)) {
 			if part == "" {
 				continue
 			}

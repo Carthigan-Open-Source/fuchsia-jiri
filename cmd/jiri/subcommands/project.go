@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"text/template"
 
@@ -236,11 +237,8 @@ func (c *projectCmd) runProjectInfo(ctx context.Context, args []string) error {
 					}
 				}
 			} else {
-				for _, arg := range args {
-					if arg == state.Project.Name {
-						keys = append(keys, key)
-						break
-					}
+				if slices.Contains(args, state.Project.Name) {
+					keys = append(keys, key)
 				}
 			}
 		}

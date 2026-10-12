@@ -678,8 +678,7 @@ func (p *Package) GetPlatforms() ([]cipd.Platform, error) {
 		return nil, err
 	}
 	retList := make([]cipd.Platform, 0)
-	platStrs := strings.Split(p.Platforms, ",")
-	for _, platStr := range platStrs {
+	for platStr := range strings.SplitSeq(p.Platforms, ",") {
 		if platStr == "" {
 			continue
 		}

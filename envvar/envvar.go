@@ -121,7 +121,7 @@ func JoinKeyValue(key, value string) string {
 // strings.SplitTokens which returns a slice with a single empty string.
 func SplitTokens(value, separator string) []string {
 	var tokens []string
-	for _, token := range strings.Split(value, separator) {
+	for token := range strings.SplitSeq(value, separator) {
 		if token != "" {
 			tokens = append(tokens, token)
 		}

@@ -75,7 +75,7 @@ func (x finish) run(f *fakeNow, t *Timer) {
 func stripGaps(out string) string {
 	out = strings.TrimLeft(out, "\n")
 	var lines []string
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if !strings.ContainsRune(line, '*') {
 			lines = append(lines, line)
 		}
@@ -703,7 +703,7 @@ func timerRandom(rng *rand.Rand, t *Timer) {
 func BenchmarkTimerString(b *testing.B) {
 	t, rng, now := NewTimer("root"), rand.New(randSource), &stepNow{0}
 	nowFunc = now.Now
-	for i := 0; i < 1000; i++ {
+	for range 1000 {
 		timerRandom(rng, t)
 	}
 	t.Finish() // Make sure all intervals are closed.

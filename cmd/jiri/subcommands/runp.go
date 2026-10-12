@@ -268,7 +268,7 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 
 	if c.projectKeys != "" {
 		re := ""
-		for _, pre := range strings.Split(c.projectKeys, ",") {
+		for pre := range strings.SplitSeq(c.projectKeys, ",") {
 			re += pre + "|"
 		}
 		re = strings.TrimRight(re, "|")
@@ -410,9 +410,7 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 
 	var wg sync.WaitGroup
 	for range numWorkers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for idx := range jobs {
 				if childCtx.Err() != nil {
 					return
@@ -420,7 +418,7 @@ func (c *runpCmd) run(ctx context.Context, args []string) error {
 				key := keys[idx]
 				results[idx] = runner.execute(key.String(), mapInputs[key])
 			}
-		}()
+		})
 	}
 	wg.Wait()
 

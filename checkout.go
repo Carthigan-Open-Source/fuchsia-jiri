@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -111,7 +112,7 @@ func GitGetConfig(key string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	config := strings.Split(string(out), "\n")[0]
+	config, _, _ := strings.Cut(string(out), "\n")
 	return config, nil
 }
 
@@ -152,10 +153,8 @@ type Checkout struct {
 
 func (c *Checkout) PartialCloneFilter(remote string) string {
 	if c.PartialFilter != "" {
-		for _, r := range c.PartialSkip {
-			if remote == r {
-				return ""
-			}
+		if slices.Contains(c.PartialSkip, remote) {
+			return ""
 		}
 		return c.PartialFilter
 	}

@@ -69,7 +69,7 @@ func TestMapSliceFuncs(t *testing.T) {
 		}
 		// Test MergeMaps merging each map multiple times.
 		var maps []map[string]string
-		for ix := 0; ix < 3; ix++ {
+		for range 3 {
 			maps = append(maps, test.FromMap, test.Map)
 		}
 		if got, want := MergeMaps(maps...), test.Map; !reflect.DeepEqual(got, want) {
@@ -77,7 +77,7 @@ func TestMapSliceFuncs(t *testing.T) {
 		}
 		// Test MergeSlices merging each slice multiple times.
 		var slices [][]string
-		for ix := 0; ix < 3; ix++ {
+		for range 3 {
 			slices = append(slices, test.FromSlice, test.Slice)
 		}
 		if got, want := MergeSlices(slices...), test.Slice; !reflect.DeepEqual(got, want) {

@@ -589,7 +589,7 @@ func Push(ctx context.Context, dir string, clOpts CLOpts) error {
 	if err := command.Run(); err != nil {
 		return PushError{args, stdout.String(), stderr.String()}
 	}
-	for _, line := range strings.Split(stderr.String(), "\n") {
+	for line := range strings.SplitSeq(stderr.String(), "\n") {
 		if remoteRE.MatchString(line) {
 			fmt.Println(line)
 		}

@@ -166,8 +166,7 @@ func (c *statusCmd) run(ctx context.Context, args []string) error {
 				}
 			}
 			if changes != "" {
-				changesArr := strings.Split(changes, "\n")
-				for _, change := range changesArr {
+				for change := range strings.SplitSeq(changes, "\n") {
 					fmt.Fprintln(jiri.Stdout(ctx), colorFormatGitiStatusLog(ctx, change))
 				}
 			}

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.fuchsia.dev/jiri/osutil"
@@ -175,8 +176,7 @@ func (d WorkspaceDestination) canAttachInPlace(wsRoot string, cache *PackageCach
 	// Since later instances overwrite earlier instances during Link, we iterate in
 	// reverse order. If a relative path is present in multiple instances, destDir
 	// will match the last instance that wrote it.
-	for i := len(d.Instances) - 1; i >= 0; i-- {
-		inst := d.Instances[i]
+	for _, inst := range slices.Backward(d.Instances) {
 		instDir := cache.InstanceDir(inst)
 		err := filepath.WalkDir(instDir, func(path string, dEntry os.DirEntry, err error) error {
 			if err != nil {

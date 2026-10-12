@@ -51,6 +51,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"reflect"
 	"runtime"
@@ -101,9 +102,7 @@ func (x *T) ToMap() map[string]string {
 		return nil
 	}
 	ret := make(map[string]string, len(x.entries))
-	for id, value := range x.entries {
-		ret[id] = value
-	}
+	maps.Copy(ret, x.entries)
 	return ret
 }
 
@@ -237,7 +236,7 @@ func (x *T) ToBase64() string {
 	return base64.StdEncoding.EncodeToString(b.Bytes())
 }
 
-var thisPkgPath = reflect.TypeOf(T{}).PkgPath()
+var thisPkgPath = reflect.TypeFor[T]().PkgPath()
 
 // LDFlag returns the flag to pass to the Go ld linker to initialize the
 // built-in metadata with x.  Calls LDFlagExternal with the appropriate package

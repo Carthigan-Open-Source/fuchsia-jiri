@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -371,7 +372,7 @@ type attributes map[string]bool
 func newAttributes(attrs string) attributes {
 	retMap := make(attributes)
 	attrs = strings.TrimPrefix(attrs, "+")
-	for _, v := range strings.Split(attrs, ",") {
+	for v := range strings.SplitSeq(attrs, ",") {
 		key := strings.TrimSpace(v)
 		if key != "" {
 			retMap[key] = true
@@ -1483,9 +1484,7 @@ func GenerateJiriLockFile(ctx context.Context, manifestFiles []string, resolveCo
 				for k := range locksToProcess {
 					delete(ePkgLocks, k)
 				}
-				for k, v := range ePkgLocks {
-					pkgLocks[k] = v
-				}
+				maps.Copy(pkgLocks, ePkgLocks)
 			}
 			// sort the keys of pkgs to avoid nondeterministic output.
 			pkgKeys := make([]PackageKey, 0)
@@ -1931,13 +1930,11 @@ func findLocalProjects(ctx context.Context, path string, projects Projects) erro
 	pwg.Add(1)
 	workq <- path
 	for i := uint(0); i < checkout.Jobs; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for path := range workq {
 				processPath(path)
 			}
-		}()
+		})
 	}
 	pwg.Wait()
 	close(errs)
@@ -2071,15 +2068,16 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 	if diff, err := scm.FilesWithUncommittedChanges(ctx); err != nil {
 		return fmt.Errorf("Cannot get uncommitted changes for project %q: %s", project.Name, err)
 	} else if len(diff) != 0 {
-		msg := fmt.Sprintf("Project %s(%s) contains uncommitted changes", project.Name, relativePath)
+		var msg strings.Builder
+		fmt.Fprintf(&msg, "Project %s(%s) contains uncommitted changes", project.Name, relativePath)
 		if log.FromContext(ctx).LoggerLevel >= log.DebugLevel {
-			msg += ":"
+			msg.WriteString(":")
 			for _, item := range diff {
-				msg += "\n" + item
+				msg.WriteString("\n" + item)
 			}
 		}
-		msg += "\nCommit or discard the changes and try again.\n\n"
-		log.Errorf(ctx, "%s", msg)
+		msg.WriteString("\nCommit or discard the changes and try again.\n\n")
+		log.Errorf(ctx, "%s", msg.String())
 		jiri.IncrementFailures(ctx)
 		return nil
 	}
@@ -2268,9 +2266,7 @@ func setRemoteHeadRevisions(ctx context.Context, remoteProjects Projects, localP
 	var wg sync.WaitGroup
 
 	for i := uint(0); i < checkout.Jobs; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for key := range keys {
 				local := localProjects[key]
 				remote := remoteProjects[key]
@@ -2287,7 +2283,7 @@ func setRemoteHeadRevisions(ctx context.Context, remoteProjects Projects, localP
 				remote.Revision = rev
 				updatedRemotes <- remote
 			}
-		}()
+		})
 	}
 
 	for key, local := range localProjects {
@@ -2870,9 +2866,7 @@ func getProjectStatus(ctx context.Context, ps Projects) ([]ProjectStatus, error)
 	}
 	close(workQueue)
 	for i := uint(0); i < checkout.Jobs; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for project := range workQueue {
 				if project.LocalConfig.Ignore || project.LocalConfig.NoUpdate {
 					continue
@@ -2902,7 +2896,7 @@ func getProjectStatus(ctx context.Context, ps Projects) ([]ProjectStatus, error)
 					projectStatuses <- ProjectStatus{project, uncommitted, isOnJiriHead, changes.String()}
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(projectStatuses)
@@ -2954,4 +2948,3 @@ func writeAttributesJSON(ctx context.Context) error {
 	log.Debugf(ctx, "package optional attributes written to %s", jsonFile)
 	return nil
 }
-

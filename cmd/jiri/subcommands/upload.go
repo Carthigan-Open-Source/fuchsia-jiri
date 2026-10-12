@@ -277,8 +277,7 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 // them to turn them into email addresses.
 func parseEmails(value string) []string {
 	var emails []string
-	tokens := strings.Split(value, ",")
-	for _, token := range tokens {
+	for token := range strings.SplitSeq(value, ",") {
 		if token == "" {
 			continue
 		}
@@ -294,8 +293,7 @@ func parseEmails(value string) []string {
 // list of tokens without whitespaces
 func parseLabels(value string) []string {
 	var ret []string
-	tokens := strings.Split(value, ",")
-	for _, token := range tokens {
+	for token := range strings.SplitSeq(value, ",") {
 		token = strings.TrimSpace(token)
 		if token == "" {
 			continue

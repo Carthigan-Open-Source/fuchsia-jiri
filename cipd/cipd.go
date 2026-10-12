@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -818,10 +819,8 @@ func (t Resolver) Resolve(template string) (pkg string, err error) {
 			return parm
 		}
 
-		for _, val := range strings.Split(varNameValues[1], ",") {
-			if val == ourValue {
-				return ourValue
-			}
+		if slices.Contains(strings.Split(varNameValues[1], ","), ourValue) {
+			return ourValue
 		}
 		skip = true
 		return parm

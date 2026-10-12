@@ -924,8 +924,8 @@ func (g *Git) GetBranches(ctx context.Context, args ...string) ([]string, string
 	}
 	branches, current := []string{}, ""
 	for _, branch := range out {
-		if strings.HasPrefix(branch, "*") {
-			branch = strings.TrimSpace(strings.TrimPrefix(branch, "*"))
+		if after, ok := strings.CutPrefix(branch, "*"); ok {
+			branch = strings.TrimSpace(after)
 			if g.IsOnBranch(ctx) {
 				current = branch
 			} else {
@@ -1083,7 +1083,7 @@ func (g *Git) Log(ctx context.Context, branch, base, format string) ([][]string,
 		return nil, err
 	}
 	result := [][]string{}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		skipArg := fmt.Sprintf("--skip=%d", i)
 		formatArg := fmt.Sprintf("--format=%s", format)
 		branchArg := fmt.Sprintf("%v..%v", base, branch)

@@ -169,15 +169,13 @@ func NewSourceManifest(ctx context.Context, projects Projects) (*SourceManifest,
 
 	var wg sync.WaitGroup
 	for i := uint(0); i < checkout.Jobs; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for p := range workQueue {
 				if err := processProject(p); err != nil {
 					errs <- err
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)

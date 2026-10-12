@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -138,13 +139,7 @@ func TestToBase64(t *testing.T) {
 	t.Parallel()
 	for _, test := range allTests {
 		got := test.MD.ToBase64()
-		found := false
-		for _, want := range test.B64 {
-			if got == want {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(test.B64, got)
 		if !found {
 			t.Errorf("got %q, want one of %q", got, test.B64)
 		}

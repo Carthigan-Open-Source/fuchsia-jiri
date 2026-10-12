@@ -598,7 +598,7 @@ func readMasterSSOCookie(path string) (*http.Cookie, error) {
 	lines := strings.SplitN(string(data), "\n", 2)
 	cookie := http.Cookie{}
 
-	for _, field := range strings.Split(lines[0], ",") {
+	for field := range strings.SplitSeq(lines[0], ",") {
 		kv := strings.SplitN(field, "=", 2)
 		switch kv[0] {
 		case "domain":

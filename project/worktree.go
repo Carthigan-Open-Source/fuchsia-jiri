@@ -873,10 +873,8 @@ func registerWorktree(ctx context.Context, path string) error {
 		return err
 	}
 
-	for _, wt := range wts {
-		if wt == path {
-			return nil // Already registered
-		}
+	if slices.Contains(wts, path) {
+		return nil // Already registered
 	}
 
 	wts = append(wts, path)
@@ -914,8 +912,7 @@ func readRegistry(regPath string) ([]string, error) {
 		return nil, err
 	}
 	var wts []string
-	lines := strings.Split(string(data), "\n")
-	for _, line := range lines {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line != "" {
 			wts = append(wts, line)
@@ -1157,8 +1154,8 @@ func repairWorktreeGitLink(wtProjPath, wtProjNewPath, parentProjPath string) err
 	// Extract the worktree name from the existing gitdir path (.../.git/worktrees/<wt_name>).
 	parts := strings.Split(gitdir, string(filepath.Separator))
 	wtName := ""
-	for i := len(parts) - 1; i >= 0; i-- {
-		if parts[i] == "worktrees" && i < len(parts)-1 {
+	for i, part := range slices.Backward(parts) {
+		if part == "worktrees" && i < len(parts)-1 {
 			wtName = parts[i+1]
 			break
 		}
