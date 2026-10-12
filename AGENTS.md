@@ -50,13 +50,22 @@ synchronization tool for Fuchsia.
 
 ---
 
+## Static Analysis (`shac`)
+
+Run `shac check` before uploading. It enforces `gofmt -s`, `go vet`, and the
+`go fix` modernizers (range-over-int, `slices.Contains`, `maps.Copy`,
+`strings.SplitSeq`, `wg.Go`, etc.), so don't fix those by hand:
+
+- `shac fmt` applies `gofmt` fixes.
+- `go fix ./...` applies `go fix` fixes.
+
+The checks are defined in `shac.star`. If you change them, run `shac test`.
+
 ## Go Style, Concurrency & Testing Guidelines
 
 ### 1. Modern Go Idioms & Standard Library (Go 1.22+)
 
-- **Range-over-int**: Use `for i := range n` instead of
-  `for i := 0; i < n; i++`.
-- **`slices` & `maps` over manual loops**: Prefer `slices.Clone`, `slices.Sort`,
+- **`slices` & `maps` over manual loops**: Prefer `slices.Clone`,
   `slices.SortFunc` (with `cmp.Compare`), `slices.Equal`, and
   `slices.Sorted(maps.Keys(m))` over manual copy/compare loops or legacy
   `sort.Strings`.

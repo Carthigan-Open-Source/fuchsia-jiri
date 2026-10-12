@@ -1,0 +1,31 @@
+# Copyright 2026 The Fuchsia Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style
+# license that can be found in the LICENSE file.
+
+min_shac_version: "0.1.45"
+allow_network: False
+passthrough_env: [
+    {
+        # Provide Go commands access to the Go cache to speed up compilation.
+        name: "GOCACHE"
+        is_path: true
+        writeable: true
+    },
+    {
+        name: "GOMODCACHE"
+        is_path: true
+        writeable: true
+    },
+    {
+        name: "GOPATH"
+        is_path: true
+        writeable: true
+    },
+    # The Go cache and module cache directories are computed based on $HOME in
+    # the absence of $GOCACHE / $GOMODCACHE / $GOPATH.
+    {
+        name: "HOME"
+        is_path: true
+        writeable: true
+    }
+]
