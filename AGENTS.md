@@ -52,14 +52,15 @@ synchronization tool for Fuchsia.
 
 ## Static Analysis (`shac`)
 
-Run `shac check` before uploading. It enforces `gofmt -s`, `go vet`, and the
-`go fix` modernizers (range-over-int, `slices.Contains`, `maps.Copy`,
+Run `scripts/shac check` before uploading. It enforces `gofmt -s`, `go vet`,
+and the `go fix` modernizers (range-over-int, `slices.Contains`, `maps.Copy`,
 `strings.SplitSeq`, `wg.Go`, etc.), so don't fix those by hand:
 
-- `shac fmt` applies `gofmt` fixes.
-- `go fix ./...` applies `go fix` fixes.
+- `scripts/shac fmt` applies `gofmt` fixes.
+- `scripts/shac fix` applies `go fix` fixes.
 
-The checks are defined in `shac.star`. If you change them, run `shac test`.
+`scripts/shac` installs pinned versions of shac and Go, matching presubmit. The
+checks are defined in `shac.star`. If you change them, run `scripts/shac test`.
 
 ## Go Style, Concurrency & Testing Guidelines
 
