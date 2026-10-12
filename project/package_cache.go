@@ -58,20 +58,6 @@ func (c *PackageCache) InstanceExists(inst PackageCacheInstance) bool {
 	return err == nil && fi.IsDir()
 }
 
-// HasAllInstances reports whether all specified instances exist in the cache.
-// It returns false if instances is empty or any instance is missing.
-func (c *PackageCache) HasAllInstances(instances []PackageCacheInstance) bool {
-	if len(instances) == 0 {
-		return false
-	}
-	for _, inst := range instances {
-		if !c.InstanceExists(inst) {
-			return false
-		}
-	}
-	return true
-}
-
 // Lock acquires an exclusive, non-blocking lock on `.cache.lock` within the cache root.
 // This guarantees fail-fast concurrency control across concurrent Jiri processes
 // or active worktrees running package synchronization.

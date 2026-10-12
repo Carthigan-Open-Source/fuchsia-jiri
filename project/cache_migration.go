@@ -8,10 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -112,93 +110,6 @@ func MigrateStandaloneToPackageCache(ctx context.Context, cache *PackageCache) e
 		log.Warningf(ctx, "Preserving standalone .cipd directory due to adoption errors")
 	}
 	return nil
-}
-
-// MigratePackageCacheToStandalone migrates a checkout from package-cache=true to package-cache=false.
-//
-// For directories whose cache stamp matches the target instances, it detaches the directory
-// in-place by removing .jiri_cache_hash.
-// For missing destination directories whose instances exist in cache, it restores the directory
-// via local hardlinks without downloading.
-// It returns the subset of packages requiring a direct CIPD fetch (e.g. version rolls or uncached packages).
-func MigratePackageCacheToStandalone(ctx context.Context, activePkgs Packages, cache *PackageCache) (Packages, error) {
-	checkout := jiri.CheckoutFromContext(ctx)
-	fetchPkgs := make(Packages)
-	index, err := LoadWorktreePackageIndex(ctx, activePkgs)
-	if err != nil {
-		return nil, err
-	}
-	dests := index.DestinationsFor(checkout.Root)
-
-	pkgsByRel := make(map[string][]Package)
-	for key, pkg := range activePkgs {
-		rel, err := pkg.ResolvePath()
-		if err != nil {
-			fetchPkgs[key] = pkg
-			continue
-		}
-		pkgsByRel[rel] = append(pkgsByRel[rel], pkg)
-	}
-
-	// Process destinations in deterministic parent-first order so parent checks and
-	// restorations occur before nested child destinations.
-	for _, rel := range slices.Sorted(maps.Keys(pkgsByRel)) {
-		wsDir := filepath.Join(checkout.Root, rel)
-		stamp := NewCacheStamp(wsDir)
-
-		var dest WorkspaceDestination
-		for _, d := range dests {
-			if d.RelPath == rel {
-				dest = d
-				break
-			}
-		}
-
-		// In-place detachment: if matching target is already present, detach stamp.
-		// Older stamps are also detached in-place if canAttachInPlace confirms the files match the cache.
-		if stamp.MatchesDestination(dest) || (stamp.MatchesInstances(dest) && dest.canAttachInPlace(checkout.Root, cache)) {
-			stamp.Remove()
-			continue
-		}
-
-		// Cache-assisted restoration: if instances exist in cache, restore clean files locally
-		// without network traffic when the directory is missing or contained mismatched files.
-		if cache.HasAllInstances(dest.Instances) {
-			if err := dest.validatePath(checkout.Root); err != nil {
-				return nil, err
-			}
-			_ = os.RemoveAll(wsDir)
-			restoreErr := func() error {
-				if err := os.MkdirAll(filepath.Dir(wsDir), 0755); err != nil {
-					return err
-				}
-				for _, inst := range dest.Instances {
-					instDir := cache.InstanceDir(inst)
-					if err := linkDirectoryTreeWithOverwrite(instDir, wsDir); err != nil {
-						return err
-					}
-				}
-				if err := fixSymlinksAfterRestoration(ctx, wsDir, cache); err != nil && err != errBrokenSymlink {
-					return err
-				}
-				return nil
-			}()
-			if restoreErr != nil {
-				log.Warningf(ctx, "Failed to restore destination %s from cache to %s: %v", rel, wsDir, restoreErr)
-				os.RemoveAll(wsDir)
-			} else {
-				continue
-			}
-		}
-
-		// Version roll or missing cache entry: remove stale stamp and queue for CIPD download
-		stamp.Remove()
-		for _, pkg := range pkgsByRel[rel] {
-			fetchPkgs[pkg.Key()] = pkg
-		}
-	}
-
-	return fetchPkgs, nil
 }
 
 // nextCIPDPkgIndex calculates the next available integer index for CIPD package metadata

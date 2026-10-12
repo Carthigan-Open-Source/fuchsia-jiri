@@ -79,7 +79,6 @@ executes through a single, unified three-stage pipeline:
 │ • Adopts legacy package-group entries (.jiri_root/packages/<hex64>)         │
 │ • Adopts standalone CIPD installations (<root>/.cipd) into package cache    │
 │ • Immediately removes legacy directories upon adoption                      │
-│ • Detaches workspace in O(1) time when package-cache=false is selected      │
 │ • Best-effort: failures are never fatal; Stage 2 guarantees convergence     │
 └──────────────────────────────────────┬──────────────────────────────────────┘
                                        │
@@ -103,7 +102,6 @@ executes through a single, unified three-stage pipeline:
 │ • SLOW-PATH: Reconstructs clean hardlink forest from PackageCacheInstance   │
 │ • Resolves file collisions in manifest order, matching CIPD semantics       │
 │ • Writes atomic completion stamp (.jiri_cache_hash) as structured JSON      │
-│ • Standalone checkouts (package-cache=false) remain untouched               │
 │ • Held under .cache.lock; released upon completion of Stage 3 via defer     │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -122,16 +120,11 @@ Stage 1 is a dedicated, zero-network migration phase executed under `.cache.lock
     the existing cache locally in **~1–2 seconds** with **0 bytes of network
     traffic**, immediately removing the legacy directory upon completion.
 
-*   **Zero-Download Standalone Adoption (`MigrateStandaloneToPackageCache`)**: When a developer
-    enables the package cache on a previously standalone checkout, Jiri inspects `<root>/.cipd/pkgs/`,
+*   **Zero-Download Standalone Adoption (`MigrateStandaloneToPackageCache`)**: When a checkout
+    previously used a standalone CIPD installation, Jiri inspects `<root>/.cipd/pkgs/`,
     hardlinks the pristine instances into `instances/<instance_id>`, seeds CIPD metadata into the
     shared cache, and retires `<root>/.cipd`. Stage 2 then recognizes the packages as already installed,
     requiring **0 bytes of network download**.
-
-*   **Zero-Download Cache Opt-Out (`MigratePackageCacheToStandalone`)**: When switching to
-    `package-cache=false`, Jiri detaches each matching workspace directory in $O(1)$ time (<1ms)
-    by removing `.jiri_cache_hash`, and restores any missing directories from the local package cache
-    via hardlinks without downloading.
 
 *   **Best-Effort Tolerance**: Any unexpected read error during adoption is
     logged as debug information and safely skipped; Stage 2 guarantees that all
@@ -272,52 +265,30 @@ recursively walking and statting every inode.
 
 ---
 
-## 5. Unified Pipeline for `package-cache=false` and `true`
-
-Jiri avoids divergent code paths between cache-enabled and standalone checkouts.
-Both configurations pass through the same 3-stage lifecycle:
-
-<!-- mdformat off(reason: pipeline table) -->
-| Stage | `package-cache=true` | `package-cache=false` |
-|---|---|---|
-| **Stage 1: Local Adoption** | Adopts legacy group cache directories into `instances/<id>`. | Detaches `WorkspaceDestination` in-place by removing `CacheStamp` (<1ms). |
-| **Stage 2: Cache Sync** | Synchronizes `PackageCache` for the main tree and all worktrees via `WorktreePackageIndex`. | Synchronizes `PackageCache` for any active worktrees that require caching. |
-| **Stage 3: Workspace Projection** | Projects hardlink forest and writes `CacheStamp`. | Reuses cached instances via `LinkPath` if destination directory is missing; otherwise leaves standalone checkout untouched. |
-<!-- mdformat on -->
-
----
-
-## 6. State Machine & Invariants (S1–S18)
+## 5. State Machine & Invariants
 
 During package synchronization, Jiri evaluates each workspace destination
 against an exhaustive state matrix:
 
 <!-- mdformat off(reason: state matrix table) -->
-| State | Config | Cache (`instances/<id>`) | Workspace Directory | Scenario | Expected Behavior | Network Download? |
-|---|---|---|---|---|---|---|
-| **S1** | Enabled | Missing | Missing | Fresh checkout | Download instance to cache; hardlink to workspace; write stamp | **Yes** (initial fetch) |
-| **S2** | Enabled | Valid | Valid Hardlink | Steady-state / no-op | Stamp matches: fast-path return nil (<1ms) | **No** (fast path) |
-| **S3** | Enabled | Valid | Missing | New worktree or deleted workspace | Reconstruct hardlinks from cache; write stamp | **No** (instant link) |
-| **S4** | Enabled | Valid | Stale Hardlink | Roll to pre-cached version | Replace workspace with hardlinks to target cache; update stamp | **No** (instant link) |
-| **S5** | Enabled | Valid | Legacy Symlink | Upgrade legacy symlink checkout | Remove symlink; replace with hardlink forest; write stamp | **No** (local conversion) |
-| **S6** | Enabled | Missing | Stale Hardlink | Version roll with cache enabled | Clean workspace; download new instance to cache; hardlink to workspace | **Yes** (mandatory) |
-| **S7** | Enabled | Missing | Valid Standalone | Opt-in without roll | Download/verify clean instance in cache; link to workspace; write stamp | **Yes** (clean seed) |
-| **S8** | Enabled | Missing | Stale Standalone | Opt-in across a roll | Discard stale standalone; download new version clean to cache; hardlink | **Yes** (mandatory) |
-| **S9** | Enabled | Missing | Dirty Standalone | Dirty / untracked files in workspace | Discard dirty directory; clean download into cache; hardlink to workspace | **Yes** (clean download) |
-| **S10** | Enabled | Invalid | Any | Corrupted cache (non-dir or file) | Purge corrupt entry; re-download to cache; reconstruct hardlinks | **Yes** |
-| **S11** | Disabled | N/A | Missing | Fresh checkout, cache disabled | CIPD downloads standalone package directly to workspace; no stamp | **Yes** |
-| **S12** | Disabled | N/A | Valid Standalone | Steady-state, cache disabled | CIPD verifies standalone package in-place, no-op | **No** (CIPD no-op) |
-| **S13** | Disabled | N/A | Stale Standalone | Version roll, cache disabled | CIPD updates standalone workspace directory in-place | **Yes** (update download) |
-| **S14** | Disabled | Valid | Valid Hardlink | Opt-out of cache (`true -> false`) | Retain existing hardlinks in-place; remove stamp file in O(1) time | **No** (instant detach) |
-| **S15** | Disabled | Valid | Missing | Cache disabled, missing workspace | Hardlink from cache to workspace via `LinkPath`, avoiding network download | **No** (local hardlink) |
-| **S16** | Disabled | Missing | Stale Hardlink | Opt-out across a version roll | Remove stale hardlinks and stamp; CIPD downloads new standalone version | **Yes** (mandatory) |
-| **S17** | Disabled | Valid | Missing (Roll) | Roll while restoring from cache | Restore matching version from cache or clean download if uncached | **No** (if cached) |
-| **S18** | Multi-WT | Valid | Multiple Worktrees | Multi-worktree roll & GC | Instances used by any worktree are preserved by CIPD; obsolete prebuilts cleaned | **Yes** (for new version) |
+| State | Cache (`instances/<id>`) | Workspace Directory | Scenario | Expected Behavior | Network Download? |
+|---|---|---|---|---|---|
+| **S1** | Missing | Missing | Fresh checkout | Download instance to cache; hardlink to workspace; write stamp | **Yes** (initial fetch) |
+| **S2** | Valid | Valid Hardlink | Steady-state / no-op | Stamp matches: fast-path return nil (<1ms) | **No** (fast path) |
+| **S3** | Valid | Missing | New worktree or deleted workspace | Reconstruct hardlinks from cache; write stamp | **No** (instant link) |
+| **S4** | Valid | Stale Hardlink | Roll to pre-cached version | Replace workspace with hardlinks to target cache; update stamp | **No** (instant link) |
+| **S5** | Valid | Legacy Symlink | Upgrade legacy symlink checkout | Remove symlink; replace with hardlink forest; write stamp | **No** (local conversion) |
+| **S6** | Missing | Stale Hardlink | Version roll | Clean workspace; download new instance to cache; hardlink to workspace | **Yes** (mandatory) |
+| **S7** | Missing | Valid Standalone | Migrate standalone without roll | Adopt/verify clean instance in cache; link to workspace; write stamp | **No** (local adoption) |
+| **S8** | Missing | Stale Standalone | Migrate standalone across a roll | Discard stale standalone; download new version clean to cache; hardlink | **Yes** (mandatory) |
+| **S9** | Missing | Dirty Standalone | Dirty / untracked files in workspace | Discard dirty directory; clean download into cache; hardlink to workspace | **Yes** (clean download) |
+| **S10** | Invalid | Any | Corrupted cache (non-dir or file) | Purge corrupt entry; re-download to cache; reconstruct hardlinks | **Yes** |
+| **S18** | Valid | Multiple Worktrees | Multi-worktree roll & GC | Instances used by any worktree are preserved by CIPD; obsolete prebuilts cleaned | **Yes** (for new version) |
 <!-- mdformat on -->
 
 ---
 
-## 7. Garbage Collection & Obsolete Prebuilts
+## 6. Garbage Collection & Obsolete Prebuilts
 
 With the package cache, garbage collection is completely streamlined:
 
@@ -336,19 +307,15 @@ With the package cache, garbage collection is completely streamlined:
 
 ---
 
-## 8. Verification & Test Suite
+## 7. Verification & Test Suite
 
 The package cache implementation is verified by unit and integration test
 suites:
 
-*   **`//project/package_cache_test.go`**:
-    Consolidated test suite executing all 18 state machine scenarios (S1–S18),
-    verifying inode relationships (`stat.Ino`), fast-path stamp verification,
-    concurrency locking, multi-worktree rolls, and native CIPD pruning.
-
-*   **`//integrationtests/package_cache_toggle_test.go`**:
-    End-to-end integration test verifying seamless toggling between
-    `package-cache=true` and `package-cache=false`.
+*   **`//project/package_cache_test.go`** and **`//integrationtests/package_cache_test.go`**:
+    Test suites executing the state machine scenarios, verifying inode
+    relationships (`stat.Ino`), fast-path stamp verification, concurrency
+    locking, multi-worktree rolls, and native CIPD pruning.
 
 *   **`//cmd/jiri/subcommands/update_test.go`**:
     Verifies `jiri update -gc` cleans obsolete cached prebuilt directories.

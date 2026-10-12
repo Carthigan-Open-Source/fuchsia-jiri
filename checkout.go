@@ -66,11 +66,7 @@ type Config struct {
 	// WorktreeCurrentUpdateID is the parent's current update history ID (snapshot hash)
 	// at the time this worktree was last synchronized.
 	WorktreeCurrentUpdateID string `xml:"worktree>parent_update_id,omitempty"`
-	// PackageCacheEnabled indicates whether the CIPD package cache is enabled.
-	// Uses a pointer so nil distinguishes an unconfigured setting (which defaults
-	// to true) from an explicitly configured false (*PackageCacheEnabled == false).
-	PackageCacheEnabled *bool  `xml:"package_cache>enabled,omitempty"`
-	PackageCachePath    string `xml:"package_cache>path,omitempty"`
+	PackageCachePath        string `xml:"package_cache>path,omitempty"`
 
 	XMLName struct{} `xml:"config"`
 }
@@ -150,7 +146,6 @@ type Checkout struct {
 	IgnoreLockConflicts     bool
 	Attempts                uint
 	ExcludeDirs             []string
-	PackageCacheEnabled     bool
 	WorktreeParentRoot      string
 	WorktreeCurrentUpdateID string
 }
@@ -242,12 +237,11 @@ func newCheckout(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*
 	}
 
 	c := &Checkout{
-		Cwd:                 cwd,
-		Root:                root,
-		Jobs:                flags.Jobs,
-		Attempts:            1,
-		PackageCacheEnabled: true,
-		config:              &Config{},
+		Cwd:      cwd,
+		Root:     root,
+		Jobs:     flags.Jobs,
+		Attempts: 1,
+		config:   &Config{},
 	}
 
 	if root != "" {
@@ -315,9 +309,6 @@ func newCheckout(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*
 			}
 			c.WorktreeParentRoot = c.config.WorktreeParentRoot
 			c.WorktreeCurrentUpdateID = c.config.WorktreeCurrentUpdateID
-			if c.config.PackageCacheEnabled != nil {
-				c.PackageCacheEnabled = *c.config.PackageCacheEnabled
-			}
 		}
 		c.Cache, err = findCache(c.config)
 		if err != nil {

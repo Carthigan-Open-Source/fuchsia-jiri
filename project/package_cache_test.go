@@ -28,7 +28,6 @@ func TestWorkspaceDestination_MultiInstanceOrder(t *testing.T) {
 	t.Parallel()
 	ctx := xtest.NewContext(t)
 	checkout := jiri.CheckoutFromContext(ctx)
-	checkout.PackageCacheEnabled = true
 	cacheDir := checkout.PackageCacheDir()
 	cache := project.NewPackageCache(cacheDir)
 
@@ -69,7 +68,6 @@ func TestWorkspaceDestination_MultiInstanceFallbackPreservesAllInstances(t *test
 	t.Parallel()
 	ctx := xtest.NewContext(t)
 	checkout := jiri.CheckoutFromContext(ctx)
-	checkout.PackageCacheEnabled = true
 	cacheDir := checkout.PackageCacheDir()
 	cache := project.NewPackageCache(cacheDir)
 
@@ -115,7 +113,6 @@ func TestWorkspaceDestination_FallbackCopyCleansPartialHardlinks(t *testing.T) {
 	t.Parallel()
 	ctx := xtest.NewContext(t)
 	checkout := jiri.CheckoutFromContext(ctx)
-	checkout.PackageCacheEnabled = true
 	cacheDir := checkout.PackageCacheDir()
 	cache := project.NewPackageCache(cacheDir)
 
@@ -413,7 +410,6 @@ func TestWorkspaceDestination_AttachInPlace(t *testing.T) {
 	}
 	ctx := xtest.NewContext(t)
 	checkout := jiri.CheckoutFromContext(ctx)
-	checkout.PackageCacheEnabled = true
 	cache := project.NewPackageCache(checkout.PackageCacheDir())
 
 	inst := project.PackageCacheInstance{
@@ -496,7 +492,6 @@ func TestWorkspaceDestination_AttachInPlace_MismatchWipesAndRelinks(t *testing.T
 	}
 	ctx := xtest.NewContext(t)
 	checkout := jiri.CheckoutFromContext(ctx)
-	checkout.PackageCacheEnabled = true
 	cache := project.NewPackageCache(checkout.PackageCacheDir())
 
 	inst := project.PackageCacheInstance{
@@ -566,7 +561,6 @@ func TestWorkspaceDestination_AttachInPlace_Symlinks(t *testing.T) {
 		t.Parallel()
 		ctx := xtest.NewContext(t)
 		checkout := jiri.CheckoutFromContext(ctx)
-		checkout.PackageCacheEnabled = true
 		cache := project.NewPackageCache(checkout.PackageCacheDir())
 
 		inst := project.PackageCacheInstance{
@@ -629,7 +623,6 @@ func TestWorkspaceDestination_AttachInPlace_Symlinks(t *testing.T) {
 		t.Parallel()
 		ctx := xtest.NewContext(t)
 		checkout := jiri.CheckoutFromContext(ctx)
-		checkout.PackageCacheEnabled = true
 		cache := project.NewPackageCache(checkout.PackageCacheDir())
 
 		inst := project.PackageCacheInstance{
@@ -703,7 +696,6 @@ func TestWorkspaceDestination_AttachInPlace_MultiInstanceOverlap(t *testing.T) {
 
 	ctx := xtest.NewContext(t)
 	checkout := jiri.CheckoutFromContext(ctx)
-	checkout.PackageCacheEnabled = true
 	cache := project.NewPackageCache(checkout.PackageCacheDir())
 
 	inst1 := project.PackageCacheInstance{
@@ -785,7 +777,6 @@ func TestWorkspaceDestination_AttachInPlace_IgnoresRuntimeArtifacts(t *testing.T
 	}
 	ctx := xtest.NewContext(t)
 	checkout := jiri.CheckoutFromContext(ctx)
-	checkout.PackageCacheEnabled = true
 	cache := project.NewPackageCache(checkout.PackageCacheDir())
 
 	inst := project.PackageCacheInstance{
@@ -876,7 +867,6 @@ func TestWorkspaceDestination_AttachInPlace_NestedDestination(t *testing.T) {
 	}
 	ctx := xtest.NewContext(t)
 	checkout := jiri.CheckoutFromContext(ctx)
-	checkout.PackageCacheEnabled = true
 	cache := project.NewPackageCache(checkout.PackageCacheDir())
 
 	parentInst := project.PackageCacheInstance{
@@ -960,7 +950,6 @@ func TestWorkspaceDestination_AttachInPlace_SymlinkCanonicalization(t *testing.T
 	}
 	ctx := xtest.NewContext(t)
 	checkout := jiri.CheckoutFromContext(ctx)
-	checkout.PackageCacheEnabled = true
 	cache := project.NewPackageCache(checkout.PackageCacheDir())
 
 	inst := project.PackageCacheInstance{
@@ -1058,62 +1047,8 @@ func TestWorkspaceDestination_AttachInPlace_SymlinkCanonicalization(t *testing.T
 	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
 		t.Fatalf("fourth dest.Link failed: %v", err)
 	}
-	target, err = os.Readlink(destSymlink)
-	if err != nil || target != "clang" {
-		t.Errorf("expected absolute symlink to be replaced with relative symlink clang, got %q, err %v", target, err)
-	}
-}
-
-// TestMigratePackageCacheToStandalone_EmptyStampQueuesFetch verifies that migrating from
-// package-cache=true to standalone mode does not treat an empty/corrupted .jiri_cache_hash
-// stamp (with 0 instances) as up-to-date, and instead removes the stamp and queues the
-// package for standalone CIPD extraction on the first pass.
-func TestMigratePackageCacheToStandalone_EmptyStampQueuesFetch(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-
-	ctx := xtest.NewContext(t)
-	checkout := jiri.CheckoutFromContext(ctx)
-	cache := project.NewPackageCache(checkout.PackageCacheDir())
-
-	rawIID := "GvbSt6gklhdVYRp9r7bot-rllr0smxfv9rAElX3K798C"
-	pkg := project.Package{
-		Name:    gnPkgName,
-		Path:    gnPkgPath,
-		Version: rawIID,
-	}
-	manifest := &project.Manifest{
-		Packages: []project.Package{pkg},
-	}
-	if err := manifest.ToFile(ctx, checkout.JiriManifestFile()); err != nil {
-		t.Fatal(err)
-	}
-
-	// Simulate a directory containing only an empty .jiri_cache_hash stamp (0 instances)
-	wsDir := filepath.Join(checkout.Root, gnPkgPath)
-	if err := os.MkdirAll(wsDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	stamp := project.NewCacheStamp(wsDir)
-	if err := stamp.Write(project.WorkspaceDestination{RelPath: gnPkgPath}); err != nil {
-		t.Fatal(err)
-	}
-
-	pkgs := project.Packages{
-		pkg.Key(): pkg,
-	}
-	fetchPkgs, err := project.MigratePackageCacheToStandalone(ctx, pkgs, cache)
-	if err != nil {
-		t.Fatalf("MigratePackageCacheToStandalone failed: %v", err)
-	}
-
-	if _, ok := fetchPkgs[pkg.Key()]; !ok {
-		t.Errorf("expected package %v to be queued in fetchPkgs for standalone download", pkg.Key())
-	}
-	if stamp.Exists() {
-		t.Errorf("expected corrupted .jiri_cache_hash stamp at %s to be removed", stamp.Path())
+	if got, err := os.Readlink(destSymlink); err != nil || got != "clang" {
+		t.Errorf("expected absolute symlink to be replaced with relative symlink clang, got %q, err %v", got, err)
 	}
 }
 
@@ -1129,7 +1064,6 @@ func TestWorkspaceDestination_MultiInstanceCIPDSymlinks(t *testing.T) {
 
 	ctx := xtest.NewContext(t)
 	checkout := jiri.CheckoutFromContext(ctx)
-	checkout.PackageCacheEnabled = true
 	cache := project.NewPackageCache(checkout.PackageCacheDir())
 
 	// Create underlying files in .jiri_root/packages/.cipd/pkgs/0/_current/
@@ -1250,7 +1184,6 @@ func TestMultiPackageDestination_MigrationFix(t *testing.T) {
 	t.Parallel()
 	ctx := xtest.NewContext(t)
 	checkout := jiri.CheckoutFromContext(ctx)
-	checkout.PackageCacheEnabled = true
 	cache := project.NewPackageCache(checkout.PackageCacheDir())
 
 	destRel := filepath.Join("prebuilt", "third_party", "rust", "linux-x64")
@@ -1426,7 +1359,6 @@ func TestCacheStamp_FormatVersionBump(t *testing.T) {
 	t.Parallel()
 	ctx := xtest.NewContext(t)
 	checkout := jiri.CheckoutFromContext(ctx)
-	checkout.PackageCacheEnabled = true
 	cache := project.NewPackageCache(checkout.PackageCacheDir())
 
 	destRel := filepath.Join("prebuilt", "tools", "foo")
@@ -1611,87 +1543,6 @@ func TestPackageCache_ContaminationDetection(t *testing.T) {
 	}
 }
 
-// TestMigratePackageCacheToStandalone_V1StampDetachesInPlace verifies that opting out
-// of the package cache when an existing destination has a v1 stamp detaches in-place
-// without triggering a redundant network download when destination files match the cache.
-func TestMigratePackageCacheToStandalone_V1StampDetachesInPlace(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-
-	ctx := xtest.NewContext(t)
-	checkout := jiri.CheckoutFromContext(ctx)
-	checkout.PackageCacheEnabled = true
-	cache := project.NewPackageCache(checkout.PackageCacheDir())
-
-	rawIID := "GvbSt6gklhdVYRp9r7bot-rllr0smxfv9rAElX3K798C"
-	pkg := project.Package{
-		Name:    gnPkgName,
-		Path:    gnPkgPath,
-		Version: rawIID,
-	}
-	manifest := &project.Manifest{
-		Packages: []project.Package{pkg},
-	}
-	if err := manifest.ToFile(ctx, checkout.JiriManifestFile()); err != nil {
-		t.Fatal(err)
-	}
-
-	inst := project.PackageCacheInstance{
-		Name:       gnPkgName,
-		Version:    rawIID,
-		InstanceID: rawIID,
-	}
-	instDir := cache.InstanceDir(inst)
-	if err := os.MkdirAll(instDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	instFile := filepath.Join(instDir, "bar.sh")
-	if err := os.WriteFile(instFile, []byte("#!/bin/sh\necho bar"), 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	// Deploy matching file in workspace destination
-	wsDestDir := filepath.Join(checkout.Root, gnPkgPath)
-	if err := os.MkdirAll(wsDestDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	wsFile := filepath.Join(wsDestDir, "bar.sh")
-	if err := os.Link(instFile, wsFile); err != nil {
-		t.Fatal(err)
-	}
-
-	// Write v1 stamp into destination
-	v1StampData := fmt.Sprintf("{\n  \"format_version\": 1,\n  \"target_path\": %q,\n  \"instances\": [\n    {\"package_name\": %q, \"instance_id\": %q}\n  ]\n}\n",
-		gnPkgPath, inst.Name, inst.InstanceID)
-	stamp := project.NewCacheStamp(wsDestDir)
-	if err := os.WriteFile(stamp.Path(), []byte(v1StampData), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	pkgs := project.Packages{
-		pkg.Key(): pkg,
-	}
-
-	// Run migration to standalone
-	fetchPkgs, err := project.MigratePackageCacheToStandalone(ctx, pkgs, cache)
-	if err != nil {
-		t.Fatalf("MigratePackageCacheToStandalone failed: %v", err)
-	}
-
-	// Detachment should happen in-place: stamp is removed and no packages queued for fetch
-	if stamp.Exists() {
-		t.Errorf("expected stamp to be removed after in-place detachment")
-	}
-	if len(fetchPkgs) != 0 {
-		t.Errorf("expected 0 packages queued for download, got %d: %+v", len(fetchPkgs), fetchPkgs)
-	}
-	if _, err := os.Stat(wsFile); err != nil {
-		t.Errorf("expected workspace file to remain intact after in-place detachment: %v", err)
-	}
-}
-
 // TestMigrateStandaloneToPackageCache_SkipsParentOfNestedSubdir verifies that when
 // package A is at prebuilt/foo and package B is at prebuilt/foo/bar, standalone adoption
 // skips package A (preventing B's files from contaminating A's instance) while adopting B.
@@ -1754,108 +1605,24 @@ func TestMigrateStandaloneToPackageCache_SkipsParentOfNestedSubdir(t *testing.T)
 	}
 }
 
-// TestMigratePackageCacheToStandalone_NestedDestinationsParentFirst verifies that
-// parent destinations are processed before nested child destinations during opt-out,
-// preserving child destinations when both have v1 stamps or when parent is restored,
-// and that invalid destination paths (such as ".") are rejected before deletion.
-func TestMigratePackageCacheToStandalone_NestedDestinationsParentFirst(t *testing.T) {
+// TestWorkspaceDestination_RejectsRootPath verifies that an invalid destination path (e.g. ".")
+// is rejected by validatePath before RemoveAll.
+func TestWorkspaceDestination_RejectsRootPath(t *testing.T) {
 	t.Parallel()
 	ctx := xtest.NewContext(t)
 	checkout := jiri.CheckoutFromContext(ctx)
 	cache := project.NewPackageCache(checkout.PackageCacheDir())
 
-	parentIID := "GvbSt6gklhdVYRp9r7bot-rllr0smxfv9rAElX3K798C"
-	childIID := "HwcTu7hlmieWZSq0s8cpu-smms1tnygw0sBFmY4L809D"
-
-	parentRel := filepath.Join("prebuilt", "foo")
-	childRel := filepath.Join("prebuilt", "foo", "bar")
-
-	parentPkg := project.Package{
-		Name:    "test/parent/foo",
-		Path:    parentRel,
-		Version: parentIID,
+	inst := project.PackageCacheInstance{
+		Name:       "test/root/pkg",
+		Version:    "v1",
+		InstanceID: "GvbSt6gklhdVYRp9r7bot-rllr0smxfv9rAElX3K798C",
 	}
-	childPkg := project.Package{
-		Name:    "test/child/bar",
-		Path:    childRel,
-		Version: childIID,
+	dest := project.WorkspaceDestination{
+		RelPath:   ".",
+		Instances: []project.PackageCacheInstance{inst},
 	}
-
-	manifestXML := fmt.Sprintf("<manifest><packages><package name=%q version=%q path=%q/><package name=%q version=%q path=%q/></packages></manifest>\n",
-		parentPkg.Name, parentPkg.Version, parentPkg.Path,
-		childPkg.Name, childPkg.Version, childPkg.Path)
-	if err := os.WriteFile(filepath.Join(checkout.Root, jiri.JiriManifestFile), []byte(manifestXML), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	parentInst := project.PackageCacheInstance{Name: parentPkg.Name, Version: parentIID, InstanceID: parentIID}
-	childInst := project.PackageCacheInstance{Name: childPkg.Name, Version: childIID, InstanceID: childIID}
-
-	parentInstDir := cache.InstanceDir(parentInst)
-	childInstDir := cache.InstanceDir(childInst)
-	if err := os.MkdirAll(parentInstDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(childInstDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(parentInstDir, "parent.txt"), []byte("parent"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(childInstDir, "child.txt"), []byte("child"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	wsParentDir := filepath.Join(checkout.Root, parentRel)
-	wsChildDir := filepath.Join(checkout.Root, childRel)
-	if err := os.MkdirAll(wsChildDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Link(filepath.Join(parentInstDir, "parent.txt"), filepath.Join(wsParentDir, "parent.txt")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Link(filepath.Join(childInstDir, "child.txt"), filepath.Join(wsChildDir, "child.txt")); err != nil {
-		t.Fatal(err)
-	}
-
-	// Write v1 stamps to both parent and child destinations.
-	parentStamp := fmt.Sprintf("{\n  \"format_version\": 1,\n  \"target_path\": %q,\n  \"instances\": [{\"package_name\": %q, \"instance_id\": %q}]\n}\n",
-		parentRel, parentInst.Name, parentInst.InstanceID)
-	childStamp := fmt.Sprintf("{\n  \"format_version\": 1,\n  \"target_path\": %q,\n  \"instances\": [{\"package_name\": %q, \"instance_id\": %q}]\n}\n",
-		childRel, childInst.Name, childInst.InstanceID)
-	if err := os.WriteFile(project.NewCacheStamp(wsParentDir).Path(), []byte(parentStamp), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(project.NewCacheStamp(wsChildDir).Path(), []byte(childStamp), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	pkgs := project.Packages{
-		parentPkg.Key(): parentPkg,
-		childPkg.Key():  childPkg,
-	}
-
-	fetchPkgs, err := project.MigratePackageCacheToStandalone(ctx, pkgs, cache)
-	if err != nil {
-		t.Fatalf("MigratePackageCacheToStandalone failed: %v", err)
-	}
-	if len(fetchPkgs) != 0 {
-		t.Errorf("expected 0 fetchPkgs, got %d", len(fetchPkgs))
-	}
-	if _, err := os.Stat(filepath.Join(wsParentDir, "parent.txt")); err != nil {
-		t.Errorf("expected parent.txt to be preserved: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(wsChildDir, "child.txt")); err != nil {
-		t.Errorf("expected nested child.txt to be preserved: %v", err)
-	}
-
-	// Verify that an invalid destination path (e.g. ".") is rejected by validatePath before RemoveAll.
-	rootPkg := project.Package{
-		Name:    "test/root/pkg",
-		Path:    ".",
-		Version: parentIID,
-	}
-	if _, err := project.MigratePackageCacheToStandalone(ctx, project.Packages{rootPkg.Key(): rootPkg}, cache); err == nil {
-		t.Errorf("expected MigratePackageCacheToStandalone to reject root path '.'")
+	if err := dest.Link(ctx, checkout.Root, cache); err == nil {
+		t.Errorf("expected WorkspaceDestination.Link to reject root path '.'")
 	}
 }

@@ -7,8 +7,11 @@ package subcommands
 import (
 	"context"
 	"flag"
+	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.fuchsia.dev/jiri"
@@ -100,32 +103,29 @@ func TestInitPartial(t *testing.T) {
 func TestInitPackageCache(t *testing.T) {
 	t.Parallel()
 
-	boolPtr := func(b bool) *bool { return &b }
+	customPkgCacheDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	tests := []struct {
-		name        string
-		inits       [][]string
-		wantConfig  *bool
-		wantEnabled bool
-		wantErr     bool
+		name             string
+		initialConfigXML string
+		inits            [][]string
+		wantPkgCachePath string
+		wantErr          bool
 	}{
 		{
-			name:        "default init",
-			inits:       [][]string{{}},
-			wantConfig:  nil,
-			wantEnabled: true,
+			name:  "default init",
+			inits: [][]string{{}},
 		},
 		{
-			name:        "explicit package-cache=true",
-			inits:       [][]string{{"-package-cache=true"}},
-			wantConfig:  boolPtr(true),
-			wantEnabled: true,
+			name:  "explicit package-cache=true is no-op",
+			inits: [][]string{{"-package-cache=true"}},
 		},
 		{
-			name:        "explicit package-cache=false",
-			inits:       [][]string{{"-package-cache=false"}},
-			wantConfig:  boolPtr(false),
-			wantEnabled: false,
+			name:  "explicit package-cache=false is no-op",
+			inits: [][]string{{"-package-cache=false"}},
 		},
 		{
 			name:    "invalid package-cache",
@@ -133,10 +133,20 @@ func TestInitPackageCache(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:        "subsequent init preserves explicit false",
-			inits:       [][]string{{"-package-cache=false"}, {}},
-			wantConfig:  boolPtr(false),
-			wantEnabled: false,
+			name:             "init purges legacy enabled=false",
+			initialConfigXML: `<config><package_cache><enabled>false</enabled></package_cache></config>`,
+			inits:            [][]string{{}},
+		},
+		{
+			name:             "init purges legacy enabled=true",
+			initialConfigXML: `<config><package_cache><enabled>true</enabled></package_cache></config>`,
+			inits:            [][]string{{"-package-cache=false"}},
+		},
+		{
+			name:             "init purges legacy enabled while preserving package-cache-path",
+			initialConfigXML: fmt.Sprintf(`<config><package_cache><enabled>false</enabled><path>%s</path></package_cache></config>`, customPkgCacheDir),
+			inits:            [][]string{{"-package-cache=false", "-package-cache-path=" + customPkgCacheDir}},
+			wantPkgCachePath: customPkgCacheDir,
 		},
 	}
 
@@ -144,6 +154,16 @@ func TestInitPackageCache(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
+			configPath := filepath.Join(dir, jiri.RootMetaDir, jiri.ConfigFile)
+
+			if tc.initialConfigXML != "" {
+				if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(configPath, []byte(tc.initialConfigXML), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			for _, flags := range tc.inits {
 				cmd := &initCmd{}
@@ -165,30 +185,28 @@ func TestInitPackageCache(t *testing.T) {
 				}
 			}
 
-			cfg, err := jiri.ConfigFromFile(filepath.Join(dir, jiri.RootMetaDir, jiri.ConfigFile))
+			writtenBytes, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatalf("ReadFile failed: %v", err)
+			}
+			written := string(writtenBytes)
+			if strings.Contains(written, "<enabled>") {
+				t.Errorf("expected <enabled> not to be written to config XML, got:\n%s", written)
+			}
+
+			cfg, err := jiri.ConfigFromFile(configPath)
 			if err != nil {
 				t.Fatalf("ConfigFromFile failed: %v", err)
 			}
-			if tc.wantConfig == nil {
-				if cfg.PackageCacheEnabled != nil {
-					t.Errorf("PackageCacheEnabled should be nil in config, got %v", *cfg.PackageCacheEnabled)
-				}
-			} else {
-				if cfg.PackageCacheEnabled == nil || *cfg.PackageCacheEnabled != *tc.wantConfig {
-					t.Errorf("PackageCacheEnabled in config should be %v, got %v", *tc.wantConfig, cfg.PackageCacheEnabled)
-				}
+			if cfg.PackageCachePath != tc.wantPkgCachePath {
+				t.Errorf("PackageCachePath in config = %q, want %q", cfg.PackageCachePath, tc.wantPkgCachePath)
 			}
 
 			env := cmdline.EnvFromOS()
 			env.Stdout = io.Discard
 			env.Stderr = io.Discard
-			ctx, err := jiri.NewContext(cmdline.AddEnvToContext(t.Context(), env), jiri.TopLevelFlags{Root: dir, Jobs: jiri.DefaultJobs, Color: "never"})
-			if err != nil {
+			if _, err := jiri.NewContext(cmdline.AddEnvToContext(t.Context(), env), jiri.TopLevelFlags{Root: dir, Jobs: jiri.DefaultJobs, Color: "never"}); err != nil {
 				t.Fatalf("NewContext failed: %s", err)
-			}
-			checkout := jiri.CheckoutFromContext(ctx)
-			if checkout.PackageCacheEnabled != tc.wantEnabled {
-				t.Errorf("PackageCacheEnabled on jiri.Checkout = %v, want %v", checkout.PackageCacheEnabled, tc.wantEnabled)
 			}
 		})
 	}

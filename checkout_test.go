@@ -5,9 +5,11 @@
 package jiri
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.fuchsia.dev/jiri/cmdline"
@@ -63,35 +65,39 @@ func TestConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	customPkgCacheDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	tests := []struct {
-		configContent string
-		wantEnabled   bool
-		expectErr     bool
+		name             string
+		configContent    string
+		wantKeepGitHooks bool
+		wantPkgCachePath string
 	}{
 		{
+			name:          "empty config",
 			configContent: `<config></config>`,
-			wantEnabled:   true,
 		},
 		{
-			configContent: `<config><cache path="/foo"/></config>`,
-			wantEnabled:   true,
-		},
-		{
+			name:          "legacy package_cache enabled true",
 			configContent: `<config><package_cache><enabled>true</enabled></package_cache></config>`,
-			wantEnabled:   true,
 		},
 		{
+			name:          "legacy package_cache enabled false",
 			configContent: `<config><package_cache><enabled>false</enabled></package_cache></config>`,
-			wantEnabled:   false,
 		},
 		{
-			configContent: `<config><package_cache><enabled>invalid</enabled></package_cache></config>`,
-			expectErr:     true,
+			name:             "legacy package_cache enabled with path and other fields",
+			configContent:    fmt.Sprintf(`<config><keepGitHooks>true</keepGitHooks><package_cache><enabled>false</enabled><path>%s</path></package_cache></config>`, customPkgCacheDir),
+			wantKeepGitHooks: true,
+			wantPkgCachePath: customPkgCacheDir,
 		},
 	}
 
 	for _, tc := range tests {
-		t.Run(tc.configContent, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			configPath := filepath.Join(jiriRootDir, ConfigFile)
 			if err := os.WriteFile(configPath, []byte(tc.configContent), 0644); err != nil {
 				t.Fatal(err)
@@ -103,21 +109,40 @@ func TestConfig(t *testing.T) {
 
 			flags := TopLevelFlags{Root: tmpDir, Jobs: DefaultJobs, Color: "never"}
 			ctx, err := NewContext(cmdline.AddEnvToContext(t.Context(), env), flags)
-			var checkout *Checkout
-			if err == nil {
-				checkout = CheckoutFromContext(ctx)
+			if err != nil {
+				t.Fatalf("NewContext failed: %s", err)
 			}
-			if tc.expectErr {
-				if err == nil {
-					t.Error("expected error, got nil")
-				}
-			} else {
-				if err != nil {
-					t.Fatalf("NewContext failed: %s", err)
-				}
-				if checkout.PackageCacheEnabled != tc.wantEnabled {
-					t.Errorf("PackageCacheEnabled: got %t, want %t", checkout.PackageCacheEnabled, tc.wantEnabled)
-				}
+			checkout := CheckoutFromContext(ctx)
+			if checkout.KeepGitHooks != tc.wantKeepGitHooks {
+				t.Errorf("KeepGitHooks: got %t, want %t", checkout.KeepGitHooks, tc.wantKeepGitHooks)
+			}
+
+			cfg, err := ConfigFromFile(configPath)
+			if err != nil {
+				t.Fatalf("ConfigFromFile failed: %v", err)
+			}
+			if err := cfg.Write(configPath); err != nil {
+				t.Fatalf("Config.Write failed: %v", err)
+			}
+
+			writtenBytes, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatalf("ReadFile failed: %v", err)
+			}
+			written := string(writtenBytes)
+			if strings.Contains(written, "<enabled>") {
+				t.Errorf("expected <enabled> to be purged from config XML, got:\n%s", written)
+			}
+
+			reloadedCfg, err := ConfigFromFile(configPath)
+			if err != nil {
+				t.Fatalf("ConfigFromFile after Write failed: %v", err)
+			}
+			if reloadedCfg.KeepGitHooks != tc.wantKeepGitHooks {
+				t.Errorf("reloaded KeepGitHooks = %t, want %t", reloadedCfg.KeepGitHooks, tc.wantKeepGitHooks)
+			}
+			if reloadedCfg.PackageCachePath != tc.wantPkgCachePath {
+				t.Errorf("reloaded PackageCachePath = %q, want %q", reloadedCfg.PackageCachePath, tc.wantPkgCachePath)
 			}
 		})
 	}
@@ -131,12 +156,8 @@ func TestConfig(t *testing.T) {
 		env.Stdout = io.Discard
 		env.Stderr = io.Discard
 		flags := TopLevelFlags{Root: missingConfigDir, Jobs: DefaultJobs, Color: "never"}
-		ctx, err := NewContext(cmdline.AddEnvToContext(t.Context(), env), flags)
-		if err != nil {
+		if _, err := NewContext(cmdline.AddEnvToContext(t.Context(), env), flags); err != nil {
 			t.Fatalf("NewContext failed: %s", err)
-		}
-		if !CheckoutFromContext(ctx).PackageCacheEnabled {
-			t.Errorf("PackageCacheEnabled for missing config: got false, want true")
 		}
 	})
 }
@@ -146,23 +167,15 @@ func TestPackageCacheDir(t *testing.T) {
 
 	tests := []struct {
 		name       string
-		enabled    bool
 		parentRoot string
 		wantDir    string
 	}{
 		{
-			name:    "disabled",
-			enabled: false,
+			name:    "no parent root",
 			wantDir: filepath.Join(tmpDir, RootMetaDir, "packages"),
 		},
 		{
-			name:    "enabled no parent root",
-			enabled: true,
-			wantDir: filepath.Join(tmpDir, RootMetaDir, "packages"),
-		},
-		{
-			name:       "enabled with parent root",
-			enabled:    true,
+			name:       "with parent root",
 			parentRoot: "/fake/parent/root",
 			wantDir:    filepath.Join("/fake/parent/root", RootMetaDir, "packages"),
 		},
@@ -171,9 +184,8 @@ func TestPackageCacheDir(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			checkout := &Checkout{
-				Root:                tmpDir,
-				PackageCacheEnabled: tc.enabled,
-				WorktreeParentRoot:  tc.parentRoot,
+				Root:               tmpDir,
+				WorktreeParentRoot: tc.parentRoot,
 			}
 			got := checkout.PackageCacheDir()
 			if got != tc.wantDir {

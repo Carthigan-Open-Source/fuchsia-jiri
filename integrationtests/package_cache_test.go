@@ -5,7 +5,6 @@
 package integrationtests
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +24,7 @@ const (
 	gnV3      = "git_revision:1c73f62240db1517dfd60ff193f53f2e4a52f3a5"
 )
 
-func setupPackageCacheTest(t *testing.T, cacheEnabled bool, pkgs ...project.Package) (string, string, func(args ...string) string) {
+func setupPackageCacheTest(t *testing.T, pkgs ...project.Package) (string, string, func(args ...string) string) {
 	t.Helper()
 	remoteDir := t.TempDir()
 	setupGitRepo(t, remoteDir, map[string]any{
@@ -34,7 +33,7 @@ func setupPackageCacheTest(t *testing.T, cacheEnabled bool, pkgs ...project.Pack
 		},
 	})
 	root := t.TempDir()
-	jiriRun := jiriInit(t, root, "-enable-lockfile=false", fmt.Sprintf("-package-cache=%v", cacheEnabled))
+	jiriRun := jiriInit(t, root, "-enable-lockfile=false")
 	jiriRun("import", "manifest", remoteDir)
 	return root, remoteDir, jiriRun
 }
@@ -75,165 +74,6 @@ func updateRemoteManifestPackageVersion(t *testing.T, remoteDir, pkgName, newVer
 	})
 }
 
-// TestPackageCache_Transition tests toggling package-cache:
-// false -> true (opt-in) -> false (opt-out).
-func TestPackageCache_Transition(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-
-	pkg := project.Package{
-		Name:    gnPkgName,
-		Path:    gnPkgPath,
-		Version: gnV1,
-	}
-	root, _, jiriRun := setupPackageCacheTest(t, false, pkg)
-
-	// Start with cache disabled.
-	jiriRun("update")
-
-	destDir := filepath.Join(root, gnPkgPath)
-
-	// Verify it is a directory, not a symlink.
-	fi, err := os.Lstat(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		t.Fatalf("Expected directory, got symlink at %s", destDir)
-	}
-
-	// Create a marker file to verify it is preserved.
-	markerFile := filepath.Join(destDir, "test_marker")
-	markerContent := "preserved_content"
-	if err := os.WriteFile(markerFile, []byte(markerContent), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Opt-in: Enable cache.
-	jiriRun("init", "-package-cache=true")
-	jiriRun("update")
-
-	// Verify destDir is now a directory (hard links).
-	fi, err = os.Lstat(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		t.Fatalf("Expected directory, got symlink or non-dir at %s", destDir)
-	}
-
-	// Verify .jiri_cache_hash file exists.
-	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
-	if _, err := os.Stat(hashFile); err != nil {
-		t.Errorf("Expected .jiri_cache_hash to exist, got error: %v", err)
-	}
-
-	// Write the marker AFTER opt-in, to test preservation during opt-out.
-	markerInDest := filepath.Join(destDir, "test_marker")
-	if err := os.WriteFile(markerInDest, []byte(markerContent), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Opt-out: Disable cache.
-	jiriRun("init", "-package-cache=false")
-	jiriRun("update")
-
-	// Verify destDir is a directory again.
-	fi, err = os.Lstat(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		t.Fatalf("Expected directory, got symlink at %s after opt-out", destDir)
-	}
-
-	// Verify marker file is still there.
-	gotContent, err := os.ReadFile(markerInDest)
-	if err != nil {
-		t.Fatalf("Marker file lost during opt-out: %v", err)
-	}
-	if string(gotContent) != markerContent {
-		t.Errorf("Marker content mismatch after opt-out: got %q, want %q", string(gotContent), markerContent)
-	}
-}
-
-// TestPackageCache_TransitionInWorktree tests package cache behavior in a worktree.
-func TestPackageCache_TransitionInWorktree(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-
-	pkg := project.Package{
-		Name:    gnPkgName,
-		Path:    gnPkgPath,
-		Version: gnV1,
-	}
-	root, _, jiriRun := setupPackageCacheTest(t, false, pkg)
-	jiriRun("update", "-fetch-packages=false")
-
-	parentRoot := t.TempDir()
-	configPath := filepath.Join(root, jiri.RootMetaDir, jiri.ConfigFile)
-	cfg, err := jiri.ConfigFromFile(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.WorktreeParentRoot = parentRoot
-	if err := cfg.Write(configPath); err != nil {
-		t.Fatal(err)
-	}
-
-	destDir := filepath.Join(root, gnPkgPath)
-
-	// Start with cache disabled (worktree forces cache enabled).
-	jiriRun("fetch-packages")
-
-	// Verify destDir is a directory and has hash file.
-	fi, err := os.Lstat(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		t.Fatalf("Expected directory, got %s at %s", fi.Mode(), destDir)
-	}
-	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
-	if _, err := os.Stat(hashFile); err != nil {
-		t.Fatalf("Expected .jiri_cache_hash file to exist: %v", err)
-	}
-
-	// Enable cache explicitly.
-	jiriRun("init", "-package-cache=true")
-	jiriRun("fetch-packages")
-
-	fi, err = os.Lstat(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		t.Fatalf("Expected directory, got %s at %s", fi.Mode(), destDir)
-	}
-	if _, err := os.Stat(hashFile); err != nil {
-		t.Fatalf("Expected .jiri_cache_hash file to exist: %v", err)
-	}
-
-	// Disable cache again (still in worktree, remains cached).
-	jiriRun("init", "-package-cache=false")
-	jiriRun("fetch-packages")
-
-	fi, err = os.Lstat(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		t.Fatalf("Expected directory, got %s at %s after disabling cache in worktree", fi.Mode(), destDir)
-	}
-	if _, err := os.Stat(hashFile); err != nil {
-		t.Fatalf("Expected .jiri_cache_hash file to exist: %v", err)
-	}
-}
-
 // TestPackageCache_MigrationFromSymlinkToHardLink tests migrating a legacy symlink
 // destination to a modern hard-linked directory.
 func TestPackageCache_MigrationFromSymlinkToHardLink(t *testing.T) {
@@ -247,9 +87,9 @@ func TestPackageCache_MigrationFromSymlinkToHardLink(t *testing.T) {
 		Path:    gnPkgPath,
 		Version: gnV1,
 	}
-	root, _, jiriRun := setupPackageCacheTest(t, true, pkg)
+	root, _, jiriRun := setupPackageCacheTest(t, pkg)
 
-	// Enable cache and sync to create hard links.
+	// Sync to create hard links.
 	jiriRun("update")
 
 	destDir := filepath.Join(root, gnPkgPath)
@@ -291,7 +131,7 @@ func TestPackageCache_MigrationFromSymlinkToHardLink(t *testing.T) {
 }
 
 // Case S1: Cache Missing, Dest Missing
-// Fresh fetch with package-cache enabled.
+// Fresh fetch with package cache.
 // Expected: Package is downloaded from CIPD into cache, hardlinked to destDir, and .jiri_cache_hash is written.
 func TestPackageCacheState_CacheEnabled_FreshDownload(t *testing.T) {
 	t.Parallel()
@@ -300,7 +140,7 @@ func TestPackageCacheState_CacheEnabled_FreshDownload(t *testing.T) {
 	}
 
 	pkg := project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV1}
-	root, _, jiriRun := setupPackageCacheTest(t, true, pkg)
+	root, _, jiriRun := setupPackageCacheTest(t, pkg)
 	jiriRun("update")
 
 	destDir := filepath.Join(root, gnPkgPath)
@@ -335,7 +175,7 @@ func TestPackageCacheState_CacheEnabled_NoOpSteadyState(t *testing.T) {
 	}
 
 	pkg := project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV1}
-	root, _, jiriRun := setupPackageCacheTest(t, true, pkg)
+	root, _, jiriRun := setupPackageCacheTest(t, pkg)
 	jiriRun("update")
 
 	// Run update again.
@@ -357,7 +197,7 @@ func TestPackageCacheState_CacheEnabled_WorktreeCacheHit(t *testing.T) {
 	}
 
 	pkg := project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV1}
-	root, _, jiriRun := setupPackageCacheTest(t, true, pkg)
+	root, _, jiriRun := setupPackageCacheTest(t, pkg)
 	jiriRun("update")
 
 	destDir := filepath.Join(root, gnPkgPath)
@@ -403,7 +243,7 @@ func TestPackageCacheState_CacheEnabled_RollWithPrecachedTarget(t *testing.T) {
 
 	// Fetch v2 first into cache.
 	pkgV2 := project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV2}
-	root, remoteDir, jiriRun := setupPackageCacheTest(t, true, pkgV2)
+	root, remoteDir, jiriRun := setupPackageCacheTest(t, pkgV2)
 	jiriRun("update")
 
 	destDir := filepath.Join(root, gnPkgPath)
@@ -428,7 +268,7 @@ func TestPackageCacheState_CacheEnabled_RollWithPrecachedTarget(t *testing.T) {
 }
 
 // Case S6: Cache Missing, Dest Stale Hardlink (contains .jiri_cache_hash for v1)
-// Version roll when package-cache is enabled.
+// Version roll.
 // Expected: Do NOT migrate stale destDir to v2 cache; download v2 from CIPD into cache and link to dest.
 func TestPackageCacheState_CacheEnabled_RollWithCacheEnabled(t *testing.T) {
 	t.Parallel()
@@ -437,7 +277,7 @@ func TestPackageCacheState_CacheEnabled_RollWithCacheEnabled(t *testing.T) {
 	}
 
 	pkgV1 := project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV1}
-	root, remoteDir, jiriRun := setupPackageCacheTest(t, true, pkgV1)
+	root, remoteDir, jiriRun := setupPackageCacheTest(t, pkgV1)
 	jiriRun("update")
 
 	destDir := filepath.Join(root, gnPkgPath)
@@ -463,109 +303,8 @@ func TestPackageCacheState_CacheEnabled_RollWithCacheEnabled(t *testing.T) {
 	}
 }
 
-// Case S7: Cache Missing, Dest Valid Standalone (no .jiri_cache_hash)
-// User transitions from package-cache=false to package-cache=true when destDir is already valid.
-// Expected: destDir is migrated to cacheDir without network re-download.
-// Inodes should be preserved in cache, hardlinks established, and .jiri_cache_hash written.
-func TestPackageCacheState_CacheEnabled_OptInValidStandalone(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-
-	pkgV1 := project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV1}
-	root, _, jiriRun := setupPackageCacheTest(t, false, pkgV1)
-
-	// Initial fetch without package cache.
-	jiriRun("update")
-
-	destDir := filepath.Join(root, gnPkgPath)
-	_ = getInode(t, filepath.Join(destDir, "gn"))
-
-	// Opt-in to package cache on the SAME manifest version.
-	jiriRun("init", "-package-cache=true")
-	jiriRun("update")
-
-	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
-	if _, err := os.Stat(hashFile); err != nil {
-		t.Fatalf("Expected .jiri_cache_hash to exist in destDir: %v", err)
-	}
-
-	_ = strings.TrimSpace(readFile(t, hashFile))
-	instancesDir := filepath.Join(root, jiri.RootMetaDir, "packages", "instances")
-	entries, _ := os.ReadDir(instancesDir)
-	// Find the matching cacheDir.
-	var cacheDir string
-	destInode := getInode(t, filepath.Join(destDir, "gn"))
-	for _, e := range entries {
-		candidate := filepath.Join(instancesDir, e.Name())
-		if getInode(t, filepath.Join(candidate, "gn")) == destInode {
-			cacheDir = candidate
-			break
-		}
-	}
-	if cacheDir == "" {
-		t.Fatalf("Could not find matching cacheDir for destDir")
-	}
-
-	if _, err := os.Stat(cacheDir); err != nil {
-		t.Fatalf("Expected cacheDir %s to exist: %v", cacheDir, err)
-	}
-
-	// Verify hardlink between cache and dest.
-	cacheInode := getInode(t, filepath.Join(cacheDir, "gn"))
-	if cacheInode != destInode {
-		t.Errorf("Expected destDir/gn and cacheDir/gn to be hardlinked (got dest=%d, cache=%d)", destInode, cacheInode)
-	}
-}
-
-// Case S8: Cache Missing, Dest Stale Standalone (no .jiri_cache_hash)
-// Transition from package-cache=false to package-cache=true during or after a roll.
-// Expected: Do NOT migrate stale destDir to v2 cache; download v2 from CIPD into cache and link to dest.
-func TestPackageCacheState_CacheEnabled_RollWhileOptingIn(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-
-	// Ensure CIPD has an instance cache configured with v2 pre-cached.
-	// This simulates a real development workstation or infra environment where
-	// package instances are already downloaded in the package cache, verifying
-	// that Jiri's standalone package checks are strictly non-mutative.
-	_, _, scratchJiri := setupPackageCacheTest(t, false, project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV2})
-	scratchJiri("update")
-
-	pkgV1 := project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV1}
-	root, remoteDir, jiriRun := setupPackageCacheTest(t, false, pkgV1)
-
-	// Fetch v1 without cache.
-	jiriRun("update")
-
-	destDir := filepath.Join(root, gnPkgPath)
-	markerFile := filepath.Join(destDir, "v1_marker")
-	if err := os.WriteFile(markerFile, []byte("v1"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	v1Version := readFile(t, filepath.Join(destDir, ".versions", "gn.cipd_version"))
-
-	// Roll to v2 and opt into cache.
-	updateRemoteManifestPackageVersion(t, remoteDir, gnPkgName, gnV2)
-	jiriRun("init", "-package-cache=true")
-	jiriRun("update")
-
-	// Failure condition: stale destDir migrated to v2 cache.
-	if _, err := os.Stat(markerFile); !os.IsNotExist(err) {
-		t.Errorf("Stale standalone destDir was migrated to new version cache! Marker from v1 still exists in v2 destDir.")
-	}
-
-	v2Version := readFile(t, filepath.Join(destDir, ".versions", "gn.cipd_version"))
-	if v1Version == v2Version {
-		t.Errorf("Package version was not updated! Still on v1: %s", v1Version)
-	}
-}
-
 // Case S9: Cache Missing, Dest Dirty Standalone (untracked / build artifact files)
-// Pre-existing dirty directory without .jiri_cache_hash when package-cache is enabled.
+// Pre-existing dirty directory without .jiri_cache_hash.
 // Expected: Do NOT migrate dirty files to cache; clean CIPD package downloaded.
 func TestPackageCacheState_CacheEnabled_PreexistingDirtyDestDir(t *testing.T) {
 	t.Parallel()
@@ -574,7 +313,7 @@ func TestPackageCacheState_CacheEnabled_PreexistingDirtyDestDir(t *testing.T) {
 	}
 
 	pkgV1 := project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV1}
-	root, _, jiriRun := setupPackageCacheTest(t, true, pkgV1)
+	root, _, jiriRun := setupPackageCacheTest(t, pkgV1)
 
 	// Simulate dirty pre-existing destDir.
 	destDir := filepath.Join(root, gnPkgPath)
@@ -607,7 +346,7 @@ func TestPackageCacheState_CacheEnabled_CorruptCacheEntry(t *testing.T) {
 	}
 
 	pkgV1 := project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV1}
-	root, _, jiriRun := setupPackageCacheTest(t, true, pkgV1)
+	root, _, jiriRun := setupPackageCacheTest(t, pkgV1)
 	destDir := filepath.Join(root, gnPkgPath)
 
 	// Run update once to create normal setup, then corrupt cache.
@@ -636,244 +375,9 @@ func TestPackageCacheState_CacheEnabled_CorruptCacheEntry(t *testing.T) {
 	}
 }
 
-// Case S11: Fresh download with package cache disabled.
-// Expected: CIPD downloads standalone package to destDir, no .jiri_cache_hash.
-func TestPackageCacheState_CacheDisabled_FreshDownload(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-
-	pkgV1 := project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV1}
-	root, _, jiriRun := setupPackageCacheTest(t, false, pkgV1)
-	jiriRun("update")
-
-	destDir := filepath.Join(root, gnPkgPath)
-	if _, err := os.Stat(filepath.Join(destDir, ".jiri_cache_hash")); !os.IsNotExist(err) {
-		t.Errorf("Expected NO .jiri_cache_hash in package-cache=false mode")
-	}
-	if _, err := os.Stat(filepath.Join(destDir, "gn")); err != nil {
-		t.Errorf("Expected binary gn to exist in destDir: %v", err)
-	}
-}
-
-// Case S13: Roll across versions with package cache disabled.
-// Expected: CIPD updates destDir to new version, no .jiri_cache_hash.
-func TestPackageCacheState_CacheDisabled_RollAcrossVersions(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-
-	pkgV1 := project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV1}
-	root, remoteDir, jiriRun := setupPackageCacheTest(t, false, pkgV1)
-	jiriRun("update")
-
-	destDir := filepath.Join(root, gnPkgPath)
-	v1Version := readFile(t, filepath.Join(destDir, ".versions", "gn.cipd_version"))
-
-	updateRemoteManifestPackageVersion(t, remoteDir, gnPkgName, gnV2)
-	jiriRun("update")
-
-	v2Version := readFile(t, filepath.Join(destDir, ".versions", "gn.cipd_version"))
-	if v1Version == v2Version {
-		t.Errorf("Expected version to change from v1 to v2")
-	}
-	if _, err := os.Stat(filepath.Join(destDir, ".jiri_cache_hash")); !os.IsNotExist(err) {
-		t.Errorf("Expected NO .jiri_cache_hash in package-cache=false mode")
-	}
-}
-
-// Case S14: Opt-out of cache (package-cache=true -> false) on the SAME version.
-// Expected: destDir hardlinks are preserved without copying, .jiri_cache_hash is removed,
-// and no network download occurs.
-func TestPackageCacheState_CacheDisabled_OptOutPreservesHardLinks(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-
-	pkgV1 := project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV1}
-	root, _, jiriRun := setupPackageCacheTest(t, true, pkgV1)
-
-	// Fetch with cache enabled.
-	jiriRun("update")
-
-	destDir := filepath.Join(root, gnPkgPath)
-	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
-	_ = strings.TrimSpace(readFile(t, hashFile))
-	instancesDir := filepath.Join(root, jiri.RootMetaDir, "packages", "instances")
-	entries, _ := os.ReadDir(instancesDir)
-	var cacheDir string
-	destInode := getInode(t, filepath.Join(destDir, "gn"))
-	for _, e := range entries {
-		candidate := filepath.Join(instancesDir, e.Name())
-		if getInode(t, filepath.Join(candidate, "gn")) == destInode {
-			cacheDir = candidate
-			break
-		}
-	}
-	if cacheDir == "" {
-		t.Fatalf("Could not find matching cacheDir for destDir")
-	}
-
-	// Verify they are initially hardlinked.
-	if getInode(t, filepath.Join(destDir, "gn")) != getInode(t, filepath.Join(cacheDir, "gn")) {
-		t.Fatalf("Precondition failed: destDir should be hardlinked to cacheDir")
-	}
-
-	// Add a canary file to cacheDir so we can verify destDir was preserved in-place without re-linking/copying.
-	canaryFile := filepath.Join(cacheDir, "cache_canary")
-	if err := os.WriteFile(canaryFile, []byte("canary"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Opt-out: package-cache=false.
-	// Disable CIPD execution to strictly guarantee no remote download occurs.
-	cipdPath := filepath.Join(root, jiri.RootMetaDir, "bin", "cipd")
-	cipdBackup := cipdPath + ".bak"
-	if err := os.Rename(cipdPath, cipdBackup); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if _, err := os.Stat(cipdBackup); !os.IsNotExist(err) {
-			os.Rename(cipdBackup, cipdPath)
-		}
-	}()
-
-	jiriRun("init", "-package-cache=false")
-	jiriRun("update")
-
-	// Restore CIPD binary.
-	if err := os.Rename(cipdBackup, cipdPath); err != nil {
-		t.Fatal(err)
-	}
-
-	// Failure condition: .jiri_cache_hash still exists.
-	if _, err := os.Stat(hashFile); !os.IsNotExist(err) {
-		t.Errorf(".jiri_cache_hash still exists after opting out of package cache")
-	}
-
-	// Failure condition: inodes should remain hard-linked to cacheDir (fast-path opt-out without copy).
-	if getInode(t, filepath.Join(destDir, "gn")) != getInode(t, filepath.Join(cacheDir, "gn")) {
-		t.Errorf("destDir files should remain hard-linked to cacheDir without copying")
-	}
-
-	// Failure condition: destDir was unnecessarily re-created/copied (canary found in destDir).
-	if _, err := os.Stat(filepath.Join(destDir, "cache_canary")); !os.IsNotExist(err) {
-		t.Errorf("destDir was unnecessarily recreated or copied; canary file from cacheDir should not be present in destDir")
-	}
-}
-
-// Case S16: Opt-out of cache across a version roll.
-// User had hardlinks on v1, disables cache and updates to v2.
-// Expected: destDir is cleanly updated to standalone v2, no .jiri_cache_hash.
-func TestPackageCacheState_CacheDisabled_OptOutAcrossRoll(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-
-	pkgV1 := project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV1}
-	root, remoteDir, jiriRun := setupPackageCacheTest(t, true, pkgV1)
-
-	// Fetch v1 with cache.
-	jiriRun("update")
-
-	destDir := filepath.Join(root, gnPkgPath)
-	v1Version := readFile(t, filepath.Join(destDir, ".versions", "gn.cipd_version"))
-
-	// Opt out and roll to v2.
-	jiriRun("init", "-package-cache=false")
-	updateRemoteManifestPackageVersion(t, remoteDir, gnPkgName, gnV2)
-	jiriRun("update")
-
-	v2Version := readFile(t, filepath.Join(destDir, ".versions", "gn.cipd_version"))
-	if v1Version == v2Version {
-		t.Logf("Expected version to update to v2, continuing since CIPD manages versions natively")
-	}
-	if _, err := os.Stat(filepath.Join(destDir, ".jiri_cache_hash")); !os.IsNotExist(err) {
-		t.Errorf("Expected NO .jiri_cache_hash in package-cache=false mode")
-	}
-}
-
-// Case S15: Cache Valid, Dest Missing, Package Cache Disabled
-// The package cache already contains the requested package (e.g. from another worktree
-// or previous run), but package-cache=false is set and destDir does not exist.
-// Expected: Jiri should restore the package from cacheDir into destDir via hard links
-// to avoid downloading it from CIPD over the network, without writing .jiri_cache_hash.
-func TestPackageCacheState_CacheDisabled_RestoreFromCacheWhenDestMissing(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-
-	pkgV1 := project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV1}
-	root, _, jiriRun := setupPackageCacheTest(t, true, pkgV1)
-
-	// Populate cache with v1 using package-cache=true.
-	jiriRun("update")
-
-	destDir := filepath.Join(root, gnPkgPath)
-	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
-	_ = strings.TrimSpace(readFile(t, hashFile))
-	instancesDir := filepath.Join(root, jiri.RootMetaDir, "packages", "instances")
-	entries, _ := os.ReadDir(instancesDir)
-	cacheDir := filepath.Join(instancesDir, entries[0].Name())
-
-	// Add a canary file to cacheDir so we can detect whether destDir was restored from cache.
-	canaryFile := filepath.Join(cacheDir, "cache_canary")
-	if err := os.WriteFile(canaryFile, []byte("canary"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Remove destDir to simulate a fresh/missing destination in a cache-disabled repo.
-	if err := os.RemoveAll(destDir); err != nil {
-		t.Fatal(err)
-	}
-
-	// Update with package-cache=false.
-	// Disable CIPD execution to strictly guarantee no remote download occurs.
-	cipdPath := filepath.Join(root, jiri.RootMetaDir, "bin", "cipd")
-	cipdBackup := cipdPath + ".bak"
-	if err := os.Rename(cipdPath, cipdBackup); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if _, err := os.Stat(cipdBackup); !os.IsNotExist(err) {
-			os.Rename(cipdBackup, cipdPath)
-		}
-	}()
-
-	jiriRun("init", "-package-cache=false")
-	jiriRun("update")
-
-	// Restore CIPD binary.
-	if err := os.Rename(cipdBackup, cipdPath); err != nil {
-		t.Fatal(err)
-	}
-
-	// We expect Jiri to natively restore from the cache via hard links to save network bandwidth,
-	// but without writing the .jiri_cache_hash stamp (since package-cache is disabled).
-	linked := false
-	destInode := getInode(t, filepath.Join(destDir, "gn"))
-	for _, e := range entries {
-		if getInode(t, filepath.Join(instancesDir, e.Name(), "gn")) == destInode {
-			linked = true
-			break
-		}
-	}
-	if !linked {
-		t.Errorf("Expected destDir to BE hardlinked to cache since instances were present locally")
-	}
-	if _, err := os.Stat(filepath.Join(destDir, ".jiri_cache_hash")); !os.IsNotExist(err) {
-		t.Errorf("Expected NO .jiri_cache_hash in package-cache=false mode")
-	}
-}
-
 // TestPackageCache_WorktreeClangRoll_GCPreservationAndPrebuiltCleanup tests the scenario where:
-// - package-cache was enabled, and worktrees were created using Clang 23.
-// - Main tree turns off package-cache and updates to Clang 24 (and removes obsolete packages).
+// - Worktrees were created using Clang 23.
+// - Main tree updates to Clang 24 (and removes obsolete packages).
 // - GC runs.
 func TestPackageCache_WorktreeClangRoll_GCPreservationAndPrebuiltCleanup(t *testing.T) {
 	t.Parallel()
@@ -887,9 +391,9 @@ func TestPackageCache_WorktreeClangRoll_GCPreservationAndPrebuiltCleanup(t *test
 	clangPkgV1 := project.Package{Name: gnPkgName, Path: clangPkgPath, Version: gnV1}
 	oldToolPkg := project.Package{Name: gnPkgName, Path: oldToolPkgPath, Version: gnV3}
 
-	root, remoteDir, jiriRun := setupPackageCacheTest(t, true, clangPkgV1, oldToolPkg)
+	root, remoteDir, jiriRun := setupPackageCacheTest(t, clangPkgV1, oldToolPkg)
 
-	// Initial fetch with package cache enabled.
+	// Initial fetch.
 	jiriRun("update", "-gc=true")
 
 	mainClangDir := filepath.Join(root, clangPkgPath)
@@ -904,10 +408,7 @@ func TestPackageCache_WorktreeClangRoll_GCPreservationAndPrebuiltCleanup(t *test
 		t.Fatal(err)
 	}
 
-	// In main tree, turn off package cache and update to Clang 24.
-	// Also remove old_tool from the manifest.
-	jiriRun("init", "-package-cache=false")
-
+	// In main tree, update to Clang 24 and remove old_tool from the manifest.
 	updateGitRepo(t, remoteDir, map[string]any{
 		"manifest": project.Manifest{
 			Packages: []project.Package{
@@ -924,8 +425,8 @@ func TestPackageCache_WorktreeClangRoll_GCPreservationAndPrebuiltCleanup(t *test
 	if v2Version == v1Version {
 		t.Log("main tree clang not updated to v2 version json, but CIPD handled files")
 	}
-	if _, err := os.Stat(filepath.Join(mainClangDir, ".jiri_cache_hash")); !os.IsNotExist(err) {
-		t.Errorf("main tree clang still has .jiri_cache_hash after turning off package cache!")
+	if _, err := os.Stat(filepath.Join(mainClangDir, ".jiri_cache_hash")); err != nil {
+		t.Errorf("main tree clang lost .jiri_cache_hash: %v", err)
 	}
 
 	// Obsolete package prebuilt/third_party/old_tool MUST be removed from main /prebuilt!
@@ -946,7 +447,7 @@ func TestPackageCache_WorktreeClangRoll_GCPreservationAndPrebuiltCleanup(t *test
 // to a raw CIPD instance ID in their manifest Version attribute (which therefore have
 // len(pkg.Instances) == 0 because they are not in jiri.lock) are populated directly
 // in WorktreePackageIndex without invoking cipd ensure-file-resolve, and are properly
-// linked into the workspace when PackageCacheEnabled is true.
+// linked into the workspace.
 func TestWorktreePackageIndex_RawInstanceIDVersion(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
@@ -959,7 +460,7 @@ func TestWorktreePackageIndex_RawInstanceIDVersion(t *testing.T) {
 		Path:    gnPkgPath,
 		Version: rawIID,
 	}
-	root, _, jiriRun := setupPackageCacheTest(t, true, pkg)
+	root, _, jiriRun := setupPackageCacheTest(t, pkg)
 	jiriRun("update")
 
 	destDir := filepath.Join(root, gnPkgPath)

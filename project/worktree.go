@@ -73,14 +73,6 @@ func WorktreeAdd(ctx context.Context, wtRoot string) error {
 		return err
 	}
 
-	if !checkout.PackageCacheEnabled {
-		log.Warningf(ctx, "package-cache is not enabled. Enabling it makes 'jiri worktree add' faster by sharing packages with the main tree.\n"+
-			"To enable it, run:\n"+
-			"  jiri init -package-cache=true\n"+
-			"After enabling, run the following to migrate:\n"+
-			"  jiri fetch-packages -local-manifest")
-	}
-
 	rootProj, projectsThatNeedWorktrees, _, _, _, err := getProjectsThatNeedWorktrees(ctx)
 	if err != nil {
 		return err

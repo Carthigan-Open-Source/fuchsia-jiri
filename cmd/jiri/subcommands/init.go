@@ -84,7 +84,7 @@ func (c *initCmd) SetFlags(f *flag.FlagSet) {
 	f.StringVar(&c.cipdParanoid, "cipd-paranoid-mode", "", "Whether to use paranoid mode in cipd.")
 	// Default (0) causes CIPD to use as many threads as there are CPUs.
 	f.IntVar(&c.cipdMaxThreads, "cipd-max-threads", 0, "Number of threads to use for unpacking CIPD packages. If zero, uses all CPUs.")
-	f.StringVar(&c.packageCache, "package-cache", "", "Enable package cache. Takes true/false. Defaults to true if unset.")
+	f.StringVar(&c.packageCache, "package-cache", "", "[DEPRECATED] Package cache is always enabled.")
 	f.StringVar(&c.packageCachePath, "package-cache-path", "", "Jiri package cache directory.")
 	f.Var(&c.excludeDirs, "exclude-dirs", "Directories to skip when searching for local projects (Default: out).")
 }
@@ -250,11 +250,9 @@ func (c *initCmd) run(_ context.Context, args []string) error {
 	}
 
 	if c.packageCache != "" {
-		val, err := strconv.ParseBool(c.packageCache)
-		if err != nil {
+		if _, err := strconv.ParseBool(c.packageCache); err != nil {
 			return fmt.Errorf("'package-cache' should be true or false")
 		}
-		config.PackageCacheEnabled = &val
 	}
 
 	if c.packageCachePath != "" {

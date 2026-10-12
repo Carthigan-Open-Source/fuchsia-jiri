@@ -6,16 +6,12 @@ package project
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
-	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/osutil"
 )
 
@@ -40,20 +36,6 @@ type WorkspaceDestination struct {
 // AbsDir returns the absolute path to this destination directory within the given workspace root.
 func (d WorkspaceDestination) AbsDir(wsRoot string) string {
 	return filepath.Join(wsRoot, d.RelPath)
-}
-
-// TargetHash computes the verification hash stored in legacy stamps or multi-instance stamps.
-func (d WorkspaceDestination) TargetHash() string {
-	if len(d.Instances) == 1 {
-		return d.Instances[0].InstanceID
-	}
-	ids := make([]string, len(d.Instances))
-	for i, inst := range d.Instances {
-		ids[i] = inst.InstanceID
-	}
-	slices.Sort(ids)
-	hash := sha256.Sum256([]byte(strings.Join(ids, ",")))
-	return hex.EncodeToString(hash[:])
 }
 
 // Stamp returns the CacheStamp object for this destination inside the specified workspace.
@@ -90,15 +72,8 @@ func (d WorkspaceDestination) IsUpToDate(wsRoot string, cache *PackageCache) boo
 // each package instance. Overwriting files in manifest order preserves CIPD package overlay
 // semantics. Finally, an atomic JSON verification stamp (.jiri_cache_hash) is recorded.
 func (d WorkspaceDestination) Link(ctx context.Context, wsRoot string, cache *PackageCache) error {
-	checkout := jiri.CheckoutFromContext(ctx)
 	destDir := d.AbsDir(wsRoot)
 	stamp := d.Stamp(wsRoot)
-
-	// Leave standalone installations untouched if cache is disabled for this checkout
-	if !checkout.PackageCacheEnabled && !checkout.IsWorktree() {
-		stamp.Remove()
-		return nil
-	}
 
 	if len(d.Instances) == 0 {
 		return nil

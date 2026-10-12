@@ -97,57 +97,42 @@ func (s CacheStamp) ReadData() (*CacheStampData, string, error) {
 	return nil, raw, nil
 }
 
-// MatchesInstances checks if the stamp file on disk lists the exact instances
-// expected for dest, regardless of the stamp format version.
+// MatchesDestination checks if the stamp file on disk matches the expected WorkspaceDestination
+// and satisfies CurrentCacheStampFormatVersion.
 //
 // Destinations or stamps with zero instances never match. A stamp or destination with
 // zero instances indicates a corrupted stamp or an unpopulated destination, so it is
 // never treated as up-to-date or safely matching.
-func (s CacheStamp) MatchesInstances(dest WorkspaceDestination) bool {
+func (s CacheStamp) MatchesDestination(dest WorkspaceDestination) bool {
 	if len(dest.Instances) == 0 {
 		return false
 	}
-	data, raw, err := s.ReadData()
-	if err != nil {
-		return false
-	}
-	if data != nil {
-		if len(data.Instances) != len(dest.Instances) {
-			return false
-		}
-		if data.TargetPath != "" && filepath.Clean(data.TargetPath) != filepath.Clean(dest.RelPath) {
-			return false
-		}
-		// Multi-package destinations may collect instances in varying order depending on
-		// manifest parsing or inclusion order. Use multiset counting instead of strict
-		// positional index matching to prevent false-negative mismatches when the exact
-		// same instances are present in different order, while correctly rejecting duplicate
-		// instance ID mismatches.
-		instCounts := make(map[string]int, len(data.Instances))
-		for _, inst := range data.Instances {
-			instCounts[inst.InstanceID]++
-		}
-		for _, inst := range dest.Instances {
-			if instCounts[inst.InstanceID] <= 0 {
-				return false
-			}
-			instCounts[inst.InstanceID]--
-		}
-		return true
-	}
-
-	// Legacy fallback: match raw string against target hash or single instance ID
-	return raw == dest.TargetHash() || (len(dest.Instances) == 1 && raw == dest.Instances[0].InstanceID)
-}
-
-// MatchesDestination checks if the stamp file on disk matches the expected WorkspaceDestination
-// and satisfies CurrentCacheStampFormatVersion.
-func (s CacheStamp) MatchesDestination(dest WorkspaceDestination) bool {
 	data, _, err := s.ReadData()
 	if err != nil || data == nil || data.FormatVersion < CurrentCacheStampFormatVersion {
 		return false
 	}
-	return s.MatchesInstances(dest)
+	if len(data.Instances) != len(dest.Instances) {
+		return false
+	}
+	if data.TargetPath != "" && filepath.Clean(data.TargetPath) != filepath.Clean(dest.RelPath) {
+		return false
+	}
+	// Multi-package destinations may collect instances in varying order depending on
+	// manifest parsing or inclusion order. Use multiset counting instead of strict
+	// positional index matching to prevent false-negative mismatches when the exact
+	// same instances are present in different order, while correctly rejecting duplicate
+	// instance ID mismatches.
+	instCounts := make(map[string]int, len(data.Instances))
+	for _, inst := range data.Instances {
+		instCounts[inst.InstanceID]++
+	}
+	for _, inst := range dest.Instances {
+		if instCounts[inst.InstanceID] <= 0 {
+			return false
+		}
+		instCounts[inst.InstanceID]--
+	}
+	return true
 }
 
 // Write writes the destination metadata atomically to disk using the structured JSON format.

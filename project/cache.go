@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"go.fuchsia.dev/jiri"
-	"go.fuchsia.dev/jiri/cipd"
 	"go.fuchsia.dev/jiri/log"
 )
 
@@ -23,8 +22,7 @@ import (
 //
 // Pipeline stages:
 //   - Migrations & Adoption: Adopts legacy package groups (.jiri_root/packages/<hex64>)
-//     and standalone CIPD installations (<root>/.cipd) into the package cache with zero downloads,
-//     or migrates from package cache to standalone mode when package-cache is disabled.
+//     and standalone CIPD installations (<root>/.cipd) into the package cache with zero downloads.
 //   - CIPD Cache Synchronization & Pruning: Gathers required instances across the main tree
 //     and all active worktrees into a single master ensure file, and invokes 'cipd ensure' to validate,
 //     repair, download missing, and natively prune unreferenced instances.
@@ -40,16 +38,6 @@ func RunUnifiedPackageCachePipeline(ctx context.Context, activePkgs Packages, fe
 		return err
 	}
 	defer unlock()
-
-	// If package cache is disabled in a standalone checkout, manage packages directly
-	// while reusing any existing local files or cached instances without re-downloading.
-	if !checkout.PackageCacheEnabled && !checkout.IsWorktree() {
-		fetchPkgs, err := MigratePackageCacheToStandalone(ctx, activePkgs, cache)
-		if err != nil {
-			return err
-		}
-		return fetchPackagesWithoutPackageCache(ctx, fetchPkgs, activePkgs, fetchTimeout)
-	}
 
 	// Migrations & Adoption (cache_migration.go)
 	if err := MigrateLegacyGroupCache(ctx, cache); err != nil {
@@ -80,33 +68,6 @@ func RunUnifiedPackageCachePipeline(ctx context.Context, activePkgs Packages, fe
 	}
 
 	return nil
-}
-
-// fetchPackagesWithoutPackageCache fetches the given packages directly into the
-// checkout root without using the shared package cache. It generates an ensure
-// file (and version file if lockfile is enabled) and runs CIPD ensure directly
-// against checkout.Root.
-func fetchPackagesWithoutPackageCache(ctx context.Context, pkgs Packages, allPkgs Packages, fetchTimeout uint) error {
-	checkout := jiri.CheckoutFromContext(ctx)
-	if len(pkgs) == 0 {
-		return nil
-	}
-
-	ensureFilePath, err := generateEnsureFile(ctx, pkgs, !checkout.LockfileEnabled || checkout.UsingSnapshot, "")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(ensureFilePath)
-
-	if checkout.LockfileEnabled && !checkout.UsingSnapshot {
-		versionFilePath, err := generateVersionFile(ctx, ensureFilePath, pkgs)
-		if err != nil {
-			return err
-		}
-		defer os.Remove(versionFilePath)
-	}
-
-	return cipd.Ensure(ctx, ensureFilePath, checkout.Root, fetchTimeout)
 }
 
 // garbageCollectObsoletePrebuilt walks the prebuilt directory and removes obsolete cached prebuilts or dangling symlinks.

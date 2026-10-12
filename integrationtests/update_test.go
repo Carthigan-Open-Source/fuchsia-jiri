@@ -2428,13 +2428,13 @@ func TestOptionalProjectsAndPackages(t *testing.T) {
 
 	pkg0 := project.Package{
 		Name:       "gn/gn/${platform}",
-		Path:       "path-optional-pkg0",
+		Path:       "prebuilt/path-optional-pkg0",
 		Version:    "git_revision:bdb0fd02324b120cacde634a9235405061c8ea06",
 		Attributes: "debug,testing",
 	}
 	pkg1 := project.Package{
 		Name:       "fuchsia/tools/jiri/${platform}",
-		Path:       "path-optional-pkg1",
+		Path:       "prebuilt/path-optional-pkg1",
 		Version:    "git_revision:05715c8fbbdb952ab38e50533a1b653445e74b40",
 		Attributes: "",
 	}
@@ -2465,7 +2465,7 @@ func TestOptionalProjectsAndPackages(t *testing.T) {
 	})
 
 	root := t.TempDir()
-	jiri := jiriInit(t, root, "-enable-lockfile=false", "-package-cache=false")
+	jiri := jiriInit(t, root, "-enable-lockfile=false")
 	jiri("import", "manifest", manifestRemote)
 
 	// Default mode: optional projects and packages should not be fetched.
