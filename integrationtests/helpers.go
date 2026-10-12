@@ -19,12 +19,73 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/google/subcommands"
+	"go.fuchsia.dev/jiri"
 	jirisubcommands "go.fuchsia.dev/jiri/cmd/jiri/subcommands"
 	"go.fuchsia.dev/jiri/cmdline"
 	"go.fuchsia.dev/jiri/envvar"
 	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/jiritest/xtest"
 	"go.fuchsia.dev/jiri/project"
 )
+
+func runJiri(t *testing.T, root, cwd string, args ...string) (string, string, error) {
+	t.Helper()
+
+	finalArgs := slices.Clone(args)
+
+	if len(args) > 0 {
+		var subcommand string
+		subcommandIdx := -1
+		hasAttempts := false
+		for i, arg := range args {
+			if arg == "-attempts" || strings.HasPrefix(arg, "-attempts=") {
+				hasAttempts = true
+			}
+			// Skip over global flags.
+			if subcommand == "" && !strings.HasPrefix(arg, "-") {
+				subcommand = arg
+				subcommandIdx = i
+			}
+		}
+		if !hasAttempts {
+			switch subcommand {
+			case "update", "run-hooks", "fetch-packages":
+				// Don't do retries with backoff. They make tests slower and
+				// aren't necessary since tests should be hermetic and
+				// deterministic.
+				finalArgs = slices.Insert(finalArgs, subcommandIdx+1, "-attempts", "1")
+			}
+		}
+	}
+
+	if cwd == "" {
+		cwd = root
+	}
+	var stdout, stderr bytes.Buffer
+	vars := envvar.SliceToMap(os.Environ())
+	vars[jiri.PreservePathEnv] = "true"
+	env := &cmdline.Env{
+		Stdout:     &stdout,
+		Stderr:     &stderr,
+		Vars:       vars,
+		WorkingDir: cwd,
+	}
+	if root != "" {
+		finalArgs = append([]string{"--root", root}, finalArgs...)
+	}
+	commander, err := jirisubcommands.NewCommander(finalArgs)
+	if err != nil {
+		return "", "", err
+	}
+	retcode := cmdline.Main(env, commander)
+	if retcode != subcommands.ExitSuccess {
+		return stdout.String(), stderr.String(), fmt.Errorf("%q failed:\n%s",
+			strings.Join(append([]string{"jiri"}, finalArgs...), " "),
+			stderr.String(),
+		)
+	}
+	return stdout.String(), stderr.String(), nil
+}
 
 // jiriInit returns a function that can be called to run jiri commands.
 //
@@ -35,56 +96,47 @@ import (
 func jiriInit(t *testing.T, root string, initArgs ...string) func(args ...string) string {
 	t.Helper()
 
-	jiri := func(args ...string) string {
+	run := func(args ...string) string {
 		t.Helper()
-
-		var finalArgs []string
-		finalArgs = append(finalArgs, args...)
-
-		if len(args) > 0 {
-			var subcommand string
-			for _, arg := range args {
-				// Skip over global flags.
-				if !strings.HasPrefix(arg, "-") {
-					subcommand = arg
-					break
-				}
-			}
-			switch subcommand {
-			case "update", "run-hooks", "fetch-packages":
-				// Don't do retries with backoff. They make tests slower and
-				// aren't necessary since tests should be hermetic and
-				// deterministic.
-				finalArgs = append(finalArgs, "-attempts", "1")
-			}
-		}
-
-		var stdout, stderr bytes.Buffer
-		env := &cmdline.Env{
-			Stdout: &stdout,
-			Stderr: &stderr,
-			Vars:   envvar.SliceToMap(os.Environ()),
-		}
-		finalArgs = append([]string{"--root", root}, finalArgs...)
-		commander, err := jirisubcommands.NewCommander(finalArgs)
+		stdout, _, err := runJiri(t, root, root, args...)
 		if err != nil {
 			t.Fatal(err)
 		}
-		retcode := cmdline.Main(env, commander)
-		if retcode != subcommands.ExitSuccess {
-			t.Fatalf("%q failed:\n%s",
-				strings.Join(append([]string{"jiri"}, finalArgs...), " "),
-				string(stderr.Bytes()),
-			)
-		}
-		return string(stdout.Bytes())
+		return stdout
 	}
 
 	initArgs = append([]string{"init", "-analytics-opt=false"}, initArgs...)
 	initArgs = append(initArgs, root)
-	jiri(initArgs...)
+	run(initArgs...)
+	xtest.EnsureCIPDBinary(t, filepath.Join(root, jiri.RootMetaDir, "bin", "cipd"))
 
-	return jiri
+	return run
+}
+
+func jiriRunInDir(t *testing.T, root, cwd string, args ...string) string {
+	t.Helper()
+	stdout, _, err := runJiri(t, root, cwd, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stdout
+}
+
+func jiriMustFail(t *testing.T, root string, args ...string) string {
+	t.Helper()
+	return jiriMustFailInDir(t, root, root, args...)
+}
+
+func jiriMustFailInDir(t *testing.T, root, cwd string, args ...string) string {
+	t.Helper()
+	stdout, stderr, err := runJiri(t, root, cwd, args...)
+	if err == nil {
+		t.Fatalf("expected %q to fail, but it succeeded with stdout:\n%s", strings.Join(args, " "), stdout)
+	}
+	if stderr != "" {
+		return stderr
+	}
+	return stdout
 }
 
 func runSubprocess(t *testing.T, dir string, args ...string) string {

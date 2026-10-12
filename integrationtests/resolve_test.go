@@ -2,37 +2,52 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package subcommands
+package integrationtests
 
 import (
 	"os"
 	"path/filepath"
 	"testing"
 
-	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/project"
 )
 
 func TestResolveProjects(t *testing.T) {
 	t.Parallel()
 
-	_, fakeroot := setupUniverse(t)
+	subprojRemote := t.TempDir()
+	setupGitRepo(t, subprojRemote, map[string]any{
+		"README": "initial readme",
+	})
+	subprojRev := currentRevision(t, subprojRemote)
 
-	if err := fakeroot.UpdateUniverse(false); err != nil {
-		t.Fatalf("%v", err)
-	}
-	localProjects, err := project.LocalProjects(fakeroot.Context(), project.FastScan)
-	projects, _, _, err := project.LoadManifestFile(fakeroot.Context(), fakeroot.Checkout.JiriManifestFile(), localProjects, nil)
-	lockPath := filepath.Join(fakeroot.Checkout.Root, "jiri.lock")
-	cmd := resolveCmd{
-		lockFilePath:      lockPath,
-		enablePackageLock: true,
-		enableProjectLock: true,
-	}
-	args := []string{}
-	if err := cmd.run(fakeroot.Context(), args); err != nil {
-		t.Fatalf("resolve failed due to error %v", err)
-	}
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:     "project-0",
+					Path:     "path-0",
+					Remote:   subprojRemote,
+					Revision: subprojRev,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update")
+
+	lockPath := filepath.Join(root, "jiri.lock")
+	jiri("resolve", "-output", lockPath, "-enable-package-lock=true", "-enable-project-lock=true")
+
 	data, err := os.ReadFile(lockPath)
 	if err != nil {
 		t.Fatalf("%+v", err)
@@ -43,17 +58,22 @@ func TestResolveProjects(t *testing.T) {
 		t.Fatalf("parse generated lockfile failed due to error: %v", err)
 	}
 
-	if len(projects) != len(projLocks) {
-		t.Errorf("expecting %v project locks, got %v", len(projects), len(projLocks))
+	expectedRevs := map[project.ProjectLockKey]string{
+		(project.ProjectLock{Name: "manifest", Remote: manifestRemote}).Key(): "HEAD",
+		(project.ProjectLock{Name: "project-0", Remote: subprojRemote}).Key(): subprojRev,
 	}
 
-	for k, v := range projects {
-		if projLock, ok := projLocks[project.ProjectLockKey(k)]; ok {
-			if v.Revision != projLock.Revision {
-				t.Errorf("expecting revision %q for project %q, got %q", v.Revision, v.Name, projLock.Revision)
+	if len(expectedRevs) != len(projLocks) {
+		t.Errorf("expecting %v project locks, got %v", len(expectedRevs), len(projLocks))
+	}
+
+	for k, wantRev := range expectedRevs {
+		if projLock, ok := projLocks[k]; ok {
+			if wantRev != projLock.Revision {
+				t.Errorf("expecting revision %q for project %v, got %q", wantRev, k, projLock.Revision)
 			}
 		} else {
-			t.Errorf("project %q not found in lockfile", v.Name)
+			t.Errorf("project %v not found in lockfile", k)
 		}
 	}
 }
@@ -61,10 +81,10 @@ func TestResolveProjects(t *testing.T) {
 func TestResolvePackages(t *testing.T) {
 	t.Parallel()
 
-	fakeroot := jiritest.NewFakeJiriRoot(t)
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
 
-	// Replace the .jiri_manifest with package declarations
-	pkgData := []byte(`
+	pkgData := `
 <manifest>
 	<packages>
 		<package name="gn/gn/${platform}"
@@ -75,9 +95,7 @@ func TestResolvePackages(t *testing.T) {
              path="buildtools/{{.OS}}-x64"/>
 	</packages>
 </manifest>
-`)
-	// Currently jiri is hard coded to only verify cipd packages for linux-amd64 and mac-amd64.
-	// If new supported platform added, this test should be updated.
+`
 	expectedLocks := []project.PackageLock{
 		{
 			PackageName: "gn/gn/linux-amd64",
@@ -104,20 +122,10 @@ func TestResolvePackages(t *testing.T) {
 			LocalPath:   "buildtools/{{.OS}}-x64",
 		},
 	}
-	if err := os.WriteFile(fakeroot.Checkout.JiriManifestFile(), pkgData, 0644); err != nil {
-		t.Fatalf("failed to write package information into .jiri_manifest due to error: %v", err)
-	}
-	lockPath := filepath.Join(fakeroot.Checkout.Root, "jiri.lock")
-	cmd := resolveCmd{
-		lockFilePath:         lockPath,
-		enablePackageLock:    true,
-		enableProjectLock:    true,
-		enablePackageVersion: true,
-	}
-	args := []string{}
-	if err := cmd.run(fakeroot.Context(), args); err != nil {
-		t.Fatalf("resolve failed due to error: %v", err)
-	}
+	writeFile(t, filepath.Join(root, ".jiri_manifest"), pkgData)
+	lockPath := filepath.Join(root, "jiri.lock")
+	jiri("resolve", "-output", lockPath, "-enable-package-lock=true", "-enable-project-lock=true")
+
 	data, err := os.ReadFile(lockPath)
 	if err != nil {
 		t.Fatalf("read generated lockfile failed due to error: %v", err)
@@ -143,10 +151,10 @@ func TestResolvePackages(t *testing.T) {
 func TestResolvePackagesPartial(t *testing.T) {
 	t.Parallel()
 
-	fakeroot := jiritest.NewFakeJiriRoot(t)
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
 
-	// Replace the .jiri_manifest with package declarations
-	pkgData := []byte(`
+	pkgData := `
 <manifest>
 	<packages>
 		<package name="gn/gn/${platform}"
@@ -157,8 +165,8 @@ func TestResolvePackagesPartial(t *testing.T) {
              path="buildtools/{{.OS}}-x64"/>
 	</packages>
 </manifest>
-`)
-	lockData := []byte(`
+`
+	lockData := `
 [
 	{
 		"package": "gn/gn/linux-amd64",
@@ -181,9 +189,7 @@ func TestResolvePackagesPartial(t *testing.T) {
 		"instance_id": "DEbIUasQv4NGfzxj9b6gYzMrZKr9kQ6mF6ZX41a_9_8C"
 	}
 ]
-`)
-	// Currently jiri is hard coded to only verify cipd packages for linux-amd64 and mac-amd64.
-	// If new supported platform added, this test should be updated.
+`
 	expectedLocks := []project.PackageLock{
 		{
 			PackageName: "gn/gn/linux-amd64",
@@ -206,24 +212,12 @@ func TestResolvePackagesPartial(t *testing.T) {
 			InstanceID:  "yAdok-mh5vfwq1vCAHprmejM9iE7R1t9Wn6RxrWmAAEC",
 		},
 	}
-	if err := os.WriteFile(fakeroot.Checkout.JiriManifestFile(), pkgData, 0644); err != nil {
-		t.Fatalf("failed to write package information into .jiri_manifest due to error: %v", err)
-	}
-	lockPath := filepath.Join(fakeroot.Checkout.Root, "jiri.lock")
-	if err := os.WriteFile(lockPath, lockData, 0644); err != nil {
-		t.Fatalf("failed to write lockfile information into jiri.lock due to error: %v", err)
-	}
-	cmd := resolveCmd{
-		lockFilePath:         lockPath,
-		enablePackageLock:    true,
-		enableProjectLock:    true,
-		enablePackageVersion: true,
-		fullResolve:          false,
-	}
-	args := []string{}
-	if err := cmd.run(fakeroot.Context(), args); err != nil {
-		t.Fatalf("resolve failed due to error: %v", err)
-	}
+	writeFile(t, filepath.Join(root, ".jiri_manifest"), pkgData)
+	lockPath := filepath.Join(root, "jiri.lock")
+	writeFile(t, lockPath, lockData)
+
+	jiri("resolve", "-output", lockPath, "-enable-package-lock=true", "-enable-project-lock=true", "-full-resolve=false")
+
 	data, err := os.ReadFile(lockPath)
 	if err != nil {
 		t.Fatalf("read generated lockfile failed due to error: %v", err)

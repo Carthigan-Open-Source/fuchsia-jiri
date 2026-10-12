@@ -5,17 +5,12 @@
 package integrationtests
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
-	jirisubcommands "go.fuchsia.dev/jiri/cmd/jiri/subcommands"
-	"go.fuchsia.dev/jiri/cmdline"
-	"go.fuchsia.dev/jiri/envvar"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -163,6 +158,9 @@ func TestWorktreeAddArbitraryPath(t *testing.T) {
 	t.Parallel()
 	root, jiri := setupWorktreeTest(t)
 
+	jiriMustFail(t, root, "worktree", "add")
+	jiriMustFail(t, root, "worktree", "add", "")
+
 	wtDir := t.TempDir()
 	jiri("worktree", "add", wtDir)
 
@@ -170,23 +168,13 @@ func TestWorktreeAddArbitraryPath(t *testing.T) {
 }
 
 func TestWorktreeAddRelativePath(t *testing.T) {
-	// Do not use t.Parallel() because we might create file in process CWD.
+	t.Parallel()
 	root, jiri := setupWorktreeTest(t)
 
 	wtDir := "relative_wt_test_dir_add"
-	// Ensure cleanup
-	defer os.RemoveAll(wtDir)
-	// Remove in case it existed before
-	os.RemoveAll(wtDir)
-
 	jiri("worktree", "add", wtDir)
 
-	// Resolve wtDir to absolute for verification
-	absWtDir, err := filepath.Abs(wtDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	absWtDir := filepath.Join(root, wtDir)
 	verifyWorktree(t, root, absWtDir)
 }
 
@@ -283,6 +271,22 @@ func TestWorktreeSyncMirrorsSyncPoint(t *testing.T) {
 	} else if wtRev != rev1 {
 		t.Errorf("Worktree revision is %s. Expected it to be the sync point (rev1: %s)", wtRev, rev1)
 	}
+
+	// Delete the latest snapshot to force fallback to local revisions.
+	parentLatestSnapshot := filepath.Join(root, ".jiri_root", "update_history", "latest")
+	if err := os.Remove(parentLatestSnapshot); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sync worktree again; it should now fallback to the parent's local revision.
+	jiri("worktree", "sync", wtDir)
+	wtRev = strings.TrimSpace(runSubprocess(t, subprojWtDir, "git", "rev-parse", "HEAD"))
+	if wtRev != rev2 {
+		t.Errorf("Expected worktree revision %s after snapshot fallback, got %s", rev2, wtRev)
+	}
+
+	// Running sync again when already at the target revision is a no-op.
+	jiri("worktree", "sync", wtDir)
 }
 
 func TestWorktreeSyncPathChange(t *testing.T) {
@@ -525,33 +529,8 @@ func TestWorktreeRemoveParentProjectNotFound(t *testing.T) {
 	}
 }
 
-func runJiriInDir(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	t.Chdir(dir)
-
-	var stdout, stderr bytes.Buffer
-	env := &cmdline.Env{
-		Stdout: &stdout,
-		Stderr: &stderr,
-		Vars:   envvar.SliceToMap(os.Environ()),
-	}
-	commander, err := jirisubcommands.NewCommander(args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	retcode := cmdline.Main(env, commander)
-	if retcode != subcommands.ExitSuccess {
-		t.Fatalf("%q in %s failed:\n%s",
-			strings.Join(append([]string{"jiri"}, args...), " "),
-			dir,
-			stderr.String(),
-		)
-	}
-	return stdout.String()
-}
-
 func TestWorktreeFromInsideWorktree(t *testing.T) {
-	// Do not use t.Parallel() because runJiriInDir mutates process CWD via t.Chdir.
+	t.Parallel()
 	root, jiri := setupWorktreeTest(t)
 
 	wtBaseDir := t.TempDir()
@@ -567,23 +546,23 @@ func TestWorktreeFromInsideWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runJiriInDir(t, wtADir, "worktree", "add", relWtB)
+	jiriRunInDir(t, "", wtADir, "worktree", "add", relWtB)
 	verifyWorktree(t, root, wtBDir)
 
 	// Verify worktree list from inside wt-b lists both wt-a and wt-b.
-	listOut := runJiriInDir(t, wtBDir, "worktree", "list")
+	listOut := jiriRunInDir(t, "", wtBDir, "worktree", "list")
 	listLines := strings.Split(strings.TrimSpace(listOut), "\n")
 	if len(listLines) != 2 || listLines[0] != wtADir || listLines[1] != wtBDir {
 		t.Errorf("Expected worktree list [%s, %s], got %v", wtADir, wtBDir, listLines)
 	}
 
 	// Provision wt-c from inside wt-b, delete it manually, and prune from inside wt-b.
-	runJiriInDir(t, wtBDir, "worktree", "add", wtCDir)
+	jiriRunInDir(t, "", wtBDir, "worktree", "add", wtCDir)
 	if err := os.RemoveAll(wtCDir); err != nil {
 		t.Fatal(err)
 	}
-	runJiriInDir(t, wtBDir, "worktree", "prune")
-	listOut = runJiriInDir(t, wtBDir, "worktree", "list")
+	jiriRunInDir(t, "", wtBDir, "worktree", "prune")
+	listOut = jiriRunInDir(t, "", wtBDir, "worktree", "list")
 	listLines = strings.Split(strings.TrimSpace(listOut), "\n")
 	if len(listLines) != 2 || listLines[0] != wtADir || listLines[1] != wtBDir {
 		t.Errorf("Expected worktree list [%s, %s] after prune, got %v", wtADir, wtBDir, listLines)
@@ -594,13 +573,310 @@ func TestWorktreeFromInsideWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runJiriInDir(t, wtBDir, "worktree", "remove", relWtA)
+	jiriRunInDir(t, "", wtBDir, "worktree", "remove", relWtA)
 	if fileExists(t, wtADir) {
 		t.Errorf("Expected worktree directory %s to be deleted", wtADir)
 	}
-	listOut = runJiriInDir(t, wtBDir, "worktree", "list")
+	listOut = jiriRunInDir(t, "", wtBDir, "worktree", "list")
 	listLines = strings.Split(strings.TrimSpace(listOut), "\n")
 	if len(listLines) != 1 || listLines[0] != wtBDir {
 		t.Errorf("Expected worktree list [%s] after removing wt-a, got %v", wtBDir, listLines)
+	}
+}
+
+func TestWorktreeRootProject(t *testing.T) {
+	t.Parallel()
+
+	remoteDir := t.TempDir()
+	setupGitRepo(t, remoteDir, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "fuchsia",
+					Path:   ".",
+					Remote: remoteDir,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "-name=fuchsia", "manifest", remoteDir)
+	jiri("update")
+
+	wtRoot := filepath.Join(t.TempDir(), "wt-root")
+	jiri("worktree", "add", wtRoot)
+
+	wtProjGit := filepath.Join(wtRoot, ".git")
+	if _, err := os.Lstat(wtProjGit); os.IsNotExist(err) {
+		t.Fatalf("Worktree root .git path %s does not exist", wtProjGit)
+	}
+
+	baseRev := currentRevision(t, root)
+
+	tmpFile := filepath.Join(root, "new_root_file")
+	writeFile(t, tmpFile, "root change")
+	runSubprocess(t, root, "git", "add", tmpFile)
+	runSubprocess(t, root, "git", "commit", "-m", "root commit")
+	parentRev := currentRevision(t, root)
+
+	jiri("worktree", "sync", wtRoot)
+	if wtRev := currentRevision(t, wtRoot); wtRev != baseRev {
+		t.Errorf("Expected worktree root revision to remain at snapshot revision %s, got %s", baseRev, wtRev)
+	}
+
+	checkWtTmpFile := filepath.Join(wtRoot, "new_root_file")
+	if fileExists(t, checkWtTmpFile) {
+		t.Errorf("Expected file %s to not exist in worktree yet", checkWtTmpFile)
+	}
+
+	parentLatestSnapshot := filepath.Join(root, ".jiri_root", "update_history", "latest")
+	if err := os.Remove(parentLatestSnapshot); err != nil {
+		t.Fatal(err)
+	}
+
+	jiri("worktree", "sync", wtRoot)
+	if wtRev := currentRevision(t, wtRoot); wtRev != parentRev {
+		t.Errorf("Expected worktree root revision %s, got %s", parentRev, wtRev)
+	}
+
+	wtTmpFile := filepath.Join(wtRoot, "new_root_file")
+	writeFile(t, wtTmpFile, "worktree change")
+
+	jiri("clean", wtRoot)
+	if content := readFile(t, wtTmpFile); content != "root change" {
+		t.Errorf("Expected cleaned content 'root change', got %q", content)
+	}
+
+	jiri("worktree", "remove", "-f", wtRoot)
+	if fileExists(t, wtRoot) {
+		t.Errorf("Expected worktree root directory to be deleted, but it still exists")
+	}
+}
+
+func TestWorktreeProjectDeletion(t *testing.T) {
+	t.Parallel()
+
+	subprojRemoteDir := t.TempDir()
+	setupGitRepo(t, subprojRemoteDir, map[string]any{
+		"foo.txt": "subproj content",
+	})
+
+	manifestRemoteDir := t.TempDir()
+	manifest := project.Manifest{
+		Projects: []project.Project{
+			{
+				Name:   "manifest",
+				Path:   "manifest_dir",
+				Remote: manifestRemoteDir,
+			},
+			{
+				Name:   "subproj",
+				Path:   "subproj_dir",
+				Remote: subprojRemoteDir,
+			},
+		},
+	}
+	setupGitRepo(t, manifestRemoteDir, map[string]any{
+		"manifest": manifest,
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemoteDir)
+	jiri("update")
+
+	wtRoot := filepath.Join(t.TempDir(), "wt-root")
+	jiri("worktree", "add", wtRoot)
+
+	wtP0Path := filepath.Join(wtRoot, "manifest_dir")
+	wtP1Path := filepath.Join(wtRoot, "subproj_dir")
+	if !fileExists(t, wtP0Path) {
+		t.Fatalf("Expected worktree manifest_dir at %s, but it does not exist", wtP0Path)
+	}
+	if !fileExists(t, wtP1Path) {
+		t.Fatalf("Expected worktree subproj_dir at %s, but it does not exist", wtP1Path)
+	}
+
+	manifest.Projects = manifest.Projects[:1]
+	updateGitRepo(t, manifestRemoteDir, map[string]any{
+		"manifest": manifest,
+	})
+
+	jiri("update", "-gc")
+
+	p1Path := filepath.Join(root, "subproj_dir")
+	if !fileExists(t, p1Path) {
+		t.Errorf("Expected subproj_dir directory %s to still exist in main tree (due to active worktree), but it was deleted", p1Path)
+	}
+
+	jiri("worktree", "sync", wtRoot)
+	if !fileExists(t, wtP1Path) {
+		t.Errorf("Expected subproj_dir directory %s to still exist in worktree, but it was deleted", wtP1Path)
+	}
+}
+
+func TestWorktreeRemoveSafety(t *testing.T) {
+	t.Parallel()
+	root, jiri := setupWorktreeTest(t)
+
+	wtRoot := filepath.Join(t.TempDir(), "wt-root")
+	jiri("worktree", "add", wtRoot)
+
+	wtProjPath := filepath.Join(wtRoot, "subproj_dir")
+	writeFile(t, filepath.Join(wtProjPath, "modified_file"), "local changes")
+
+	jiriMustFail(t, root, "worktree", "remove", wtRoot)
+
+	jiri("worktree", "remove", "-f", wtRoot)
+	if fileExists(t, wtRoot) {
+		t.Errorf("Expected worktree directory %s to be deleted after force remove", wtRoot)
+	}
+}
+
+func TestWorktreeRemoveNonExistent(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	jiriInit(t, root)
+
+	wtRoot := filepath.Join(root, "nonexistent-wt")
+	errOut := jiriMustFail(t, root, "worktree", "remove", wtRoot)
+	if !strings.Contains(errOut, "not found") {
+		t.Errorf("Expected error to contain 'not found', got: %s", errOut)
+	}
+}
+
+func TestWorktreeRemoveForceBroken(t *testing.T) {
+	t.Parallel()
+	root, jiri := setupWorktreeTest(t)
+
+	wtRoot := t.TempDir()
+	jiri("worktree", "add", wtRoot)
+
+	worktreeDir := filepath.Join(root, "subproj_dir", ".git", "worktrees")
+	entries, err := os.ReadDir(worktreeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) == 0 {
+		t.Fatalf("No worktrees found in %s", worktreeDir)
+	}
+	gitdirFile := filepath.Join(worktreeDir, entries[0].Name(), "gitdir")
+	if err := os.Remove(gitdirFile); err != nil {
+		t.Fatal(err)
+	}
+
+	jiri("worktree", "remove", "-f", wtRoot)
+
+	if fileExists(t, wtRoot) {
+		t.Errorf("Worktree directory %s still exists after force removal", wtRoot)
+	}
+}
+
+func TestWorktreeListStatus(t *testing.T) {
+	t.Parallel()
+
+	subprojRemoteDir := t.TempDir()
+	setupGitRepo(t, subprojRemoteDir, map[string]any{
+		"foo.txt": "subproj content",
+	})
+
+	manifestRemoteDir := t.TempDir()
+	setupGitRepo(t, manifestRemoteDir, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest_dir",
+					Remote: manifestRemoteDir,
+				},
+				{
+					Name:   "subproj",
+					Path:   "subproj_dir",
+					Remote: subprojRemoteDir,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemoteDir)
+	jiri("update")
+
+	wtDir := filepath.Join(t.TempDir(), "wt")
+	jiri("worktree", "add", wtDir)
+
+	output := strings.TrimSpace(jiri("worktree", "list", "-status"))
+	expected := wtDir + "\t[Synced]"
+	if output != expected {
+		t.Errorf("Expected output %q, got %q", expected, output)
+	}
+
+	updateGitRepo(t, subprojRemoteDir, map[string]any{
+		"foo.txt": "updated subproj content",
+	})
+	jiri("update")
+
+	output = strings.TrimSpace(jiri("worktree", "list", "-status"))
+	expected = wtDir + "\t[Needs Sync]"
+	if output != expected {
+		t.Errorf("Expected output %q, got %q", expected, output)
+	}
+
+	jiri("worktree", "sync", wtDir)
+
+	output = strings.TrimSpace(jiri("worktree", "list", "-status"))
+	expected = wtDir + "\t[Synced]"
+	if output != expected {
+		t.Errorf("Expected output %q, got %q", expected, output)
+	}
+}
+
+func TestWorktreeAddWarning(t *testing.T) {
+	t.Parallel()
+
+	remoteDir := t.TempDir()
+	setupGitRepo(t, remoteDir, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest_dir",
+					Remote: remoteDir,
+				},
+			},
+		},
+	})
+
+	expectedWarning := "package-cache is not enabled. Enabling it makes 'jiri worktree add' faster"
+
+	rootDisabled := t.TempDir()
+	jiriDisabled := jiriInit(t, rootDisabled, "-package-cache=false")
+	jiriDisabled("import", "manifest", remoteDir)
+	jiriDisabled("update")
+
+	wtDir1 := filepath.Join(t.TempDir(), "wt1")
+	stdout1, stderr1, err := runJiri(t, rootDisabled, rootDisabled, "worktree", "add", wtDir1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout1+stderr1, expectedWarning) {
+		t.Errorf("Expected output to contain warning %q, got:\n%s%s", expectedWarning, stdout1, stderr1)
+	}
+
+	rootEnabled := t.TempDir()
+	jiriEnabled := jiriInit(t, rootEnabled, "-package-cache=true")
+	jiriEnabled("import", "manifest", remoteDir)
+	jiriEnabled("update")
+
+	wtDir2 := filepath.Join(t.TempDir(), "wt2")
+	stdout2, stderr2, err := runJiri(t, rootEnabled, rootEnabled, "worktree", "add", wtDir2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stdout2+stderr2, expectedWarning) {
+		t.Errorf("Expected output NOT to contain warning %q, got:\n%s%s", expectedWarning, stdout2, stderr2)
 	}
 }

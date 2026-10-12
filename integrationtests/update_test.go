@@ -5,12 +5,15 @@
 package integrationtests
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
+	"go.fuchsia.dev/jiri/jiritest/xtest"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -490,4 +493,2231 @@ func TestMovingProjectIntoSubdir(t *testing.T) {
 	checkDirContents(t, root, []string{
 		"path_to_a/src/src/foo.txt",
 	})
+}
+
+func TestUpdateGC(t *testing.T) {
+	t.Parallel()
+
+	remoteDir := t.TempDir()
+	setupGitRepo(t, remoteDir, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest_dir",
+					Remote: remoteDir,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", remoteDir)
+
+	obsoleteDir := filepath.Join(root, "prebuilt", "obsolete_tool")
+	writeFile(t, filepath.Join(obsoleteDir, ".jiri_cache_hash"), "hash")
+
+	if !fileExists(t, obsoleteDir) {
+		t.Fatalf("Obsolete prebuilt dir does not exist before update")
+	}
+
+	jiri("update", "-gc=true", "-fetch-packages=false", "-run-hooks=false", "-rebase-tracked=true")
+
+	if fileExists(t, obsoleteDir) {
+		t.Errorf("Expected obsolete prebuilt dir to be deleted, but it still exists")
+	}
+}
+
+func TestUpdateInWorktree(t *testing.T) {
+	t.Parallel()
+
+	remoteDir := t.TempDir()
+	setupGitRepo(t, remoteDir, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest_dir",
+					Remote: remoteDir,
+				},
+			},
+		},
+		"foo.txt": "v1",
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", remoteDir)
+	jiri("update")
+
+	wtDir := filepath.Join(t.TempDir(), "wt")
+	jiri("worktree", "add", wtDir)
+
+	updateGitRepo(t, remoteDir, map[string]any{
+		"foo.txt": "v2",
+	})
+
+	jiriRunInDir(t, wtDir, wtDir, "update", "-fetch-packages=false", "-run-hooks=false", "-rebase-tracked=true")
+
+	if got := readFile(t, filepath.Join(root, "manifest_dir", "foo.txt")); got != "v2" {
+		t.Errorf("Expected parent checkout foo.txt to be updated to v2, got %q", got)
+	}
+}
+
+func checkJiriRevFiles(t *testing.T, p project.Project) {
+	t.Helper()
+	g := gitutil.New(xtest.NewContext(t), gitutil.RootDirOpt(p.Path))
+
+	gitDir, err := g.AbsoluteGitDir(t.Context())
+	if err != nil {
+		t.Fatalf("AbsoluteGitDir failed: %s", err)
+	}
+
+	projectRevision := p.Revision
+	if projectRevision == "" {
+		if p.RemoteBranch == "" {
+			projectRevision = "origin/main"
+		} else {
+			projectRevision = "origin/" + p.RemoteBranch
+		}
+	}
+	revisionCommit, err := g.CurrentRevisionForRef(t.Context(), projectRevision)
+	if err != nil {
+		t.Fatalf("CurrentRevisionForRef failed: %s", err)
+	}
+
+	for _, file := range []string{"JIRI_HEAD", filepath.Join("refs", "remotes", "jiri", "head")} {
+		data, err := os.ReadFile(filepath.Join(gitDir, file))
+		if err != nil {
+			t.Fatalf("ReadFile(.git/%s) failed: %s", file, err)
+		}
+		headFileContents := strings.TrimSpace(string(data))
+		headFileCommit, err := g.CurrentRevisionForRef(t.Context(), headFileContents)
+		if err != nil {
+			t.Fatalf("CurrentRevisionForRef failed: %s", err)
+		}
+		if revisionCommit != headFileCommit {
+			t.Fatalf("JIRI_HEAD contains %s (%s) expected %s (%s)", headFileContents, headFileCommit, projectRevision, revisionCommit)
+		}
+	}
+}
+
+func TestUpdateUniverseSimple(t *testing.T) {
+	t.Parallel()
+
+	remote0 := t.TempDir()
+	setupGitRepo(t, remote0, map[string]any{
+		"README":     "initial readme",
+		".gitignore": "path-nested/\n",
+	})
+	remoteNested := t.TempDir()
+	setupGitRepo(t, remoteNested, map[string]any{
+		"README": "initial readme",
+	})
+	remoteShallow := t.TempDir()
+	setupGitRepo(t, remoteShallow, map[string]any{
+		"README": "initial readme",
+	})
+
+	root := t.TempDir()
+	localProjects := []project.Project{
+		{
+			Name:   "project-0",
+			Path:   filepath.Join(root, "path-0"),
+			Remote: remote0,
+		},
+		{
+			Name:   "project-nested",
+			Path:   filepath.Join(root, "path-0", "path-nested"),
+			Remote: remoteNested,
+		},
+		{
+			Name:         "project-shallow",
+			Path:         filepath.Join(root, "path-shallow"),
+			Remote:       remoteShallow,
+			HistoryDepth: 1,
+		},
+	}
+
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: append([]project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+			}, localProjects...),
+		},
+	})
+
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	for _, p := range localProjects {
+		if !fileExists(t, p.Path) {
+			t.Fatalf("expected project to exist at path %q but none found", p.Path)
+		}
+		if branches, _, err := gitutil.New(xtest.NewContext(t), gitutil.RootDirOpt(p.Path)).GetBranches(t.Context()); err != nil {
+			t.Fatal(err)
+		} else if len(branches) != 0 {
+			t.Fatalf("expected project %s(%s) to contain no branches but it contains %s", p.Name, p.Path, branches)
+		}
+		if got := readFile(t, filepath.Join(p.Path, "README")); got != "initial readme" {
+			t.Fatalf("unexpected README in %s: got %q", p.Name, got)
+		}
+		checkJiriRevFiles(t, p)
+	}
+}
+
+func TestUpdateUniverseWhenLocalTracksLocal(t *testing.T) {
+	t.Parallel()
+
+	subprojRemote := t.TempDir()
+	setupGitRepo(t, subprojRemote, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: subprojRemote,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	projPath := filepath.Join(root, "path-1")
+	ctx := xtest.NewContext(t)
+	gitLocal := gitutil.New(ctx, gitutil.RootDirOpt(projPath))
+	if err := gitLocal.CreateBranchWithUpstream(t.Context(), "A", "origin/main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitLocal.CreateBranch(t.Context(), "B"); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitLocal.SetUpstream(t.Context(), "B", "A"); err != nil {
+		t.Fatal(err)
+	}
+
+	updateGitRepo(t, subprojRemote, map[string]any{
+		"file1": "file1",
+	})
+	remoteRev := currentRevision(t, subprojRemote)
+
+	jiri("update", "-rebase-all")
+
+	for _, branch := range []string{"A", "B"} {
+		rev, err := gitLocal.CurrentRevisionForRef(t.Context(), branch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rev != remoteRev {
+			t.Fatalf("Branch %q should have rev %q, instead it has %q", branch, remoteRev, rev)
+		}
+	}
+}
+
+func TestUpdateUniverseWhenLocalTracksEachOther(t *testing.T) {
+	t.Parallel()
+
+	subprojRemote := t.TempDir()
+	setupGitRepo(t, subprojRemote, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: subprojRemote,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	projPath := filepath.Join(root, "path-1")
+	ctx := xtest.NewContext(t)
+	gitLocal := gitutil.New(ctx, gitutil.RootDirOpt(projPath))
+	if err := gitLocal.CreateBranch(t.Context(), "A"); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitLocal.CreateBranch(t.Context(), "B"); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitLocal.SetUpstream(t.Context(), "B", "A"); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitLocal.SetUpstream(t.Context(), "A", "B"); err != nil {
+		t.Fatal(err)
+	}
+
+	oldRemoteRev := currentRevision(t, subprojRemote)
+	updateGitRepo(t, subprojRemote, map[string]any{
+		"file1": "file1",
+	})
+
+	jiriMustFail(t, root, "update", "-rebase-all")
+
+	for _, branch := range []string{"A", "B"} {
+		rev, err := gitLocal.CurrentRevisionForRef(t.Context(), branch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rev != oldRemoteRev {
+			t.Fatalf("Branch %q should have rev %q, instead it has %q", branch, oldRemoteRev, rev)
+		}
+	}
+}
+
+func TestUpdateUniverseWithCache(t *testing.T) {
+	t.Parallel()
+	t.Skip("`jiri init -cache` is broken")
+}
+
+func TestProjectUpdateWhenNoUpdate(t *testing.T) {
+	t.Parallel()
+
+	subprojRemote := t.TempDir()
+	setupGitRepo(t, subprojRemote, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: subprojRemote,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	projPath := filepath.Join(root, "path-1")
+	jiriRunInDir(t, root, projPath, "project-config", "-no-update=true")
+
+	updateGitRepo(t, subprojRemote, map[string]any{
+		"README": "main commit",
+	})
+	remoteRev := currentRevision(t, subprojRemote)
+
+	jiri("update", "-gc=false")
+
+	localRev := currentRevision(t, projPath)
+	if remoteRev == localRev {
+		t.Fatal("local project should not be updated")
+	}
+}
+
+func TestRecursiveImport(t *testing.T) {
+	t.Parallel()
+
+	subprojRemote := t.TempDir()
+	setupGitRepo(t, subprojRemote, map[string]any{
+		"README": "initial readme",
+	})
+	lastPRev := currentRevision(t, subprojRemote)
+
+	remoteManifestDir := t.TempDir()
+	setupGitRepo(t, remoteManifestDir, map[string]any{
+		"README": "initial readme",
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:     "project-last",
+					Path:     "path-last",
+					Remote:   subprojRemote,
+					Revision: lastPRev,
+				},
+				{
+					Name:   "remotemanifest",
+					Path:   "remotemanifest",
+					Remote: remoteManifestDir,
+				},
+			},
+		},
+	})
+	rev := currentRevision(t, remoteManifestDir)
+
+	// Unpin project-last in next commit on remotemanifest
+	updateGitRepo(t, remoteManifestDir, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "project-last",
+					Path:   "path-last",
+					Remote: subprojRemote,
+				},
+				{
+					Name:   "remotemanifest",
+					Path:   "remotemanifest",
+					Remote: remoteManifestDir,
+				},
+			},
+		},
+	})
+	updateGitRepo(t, subprojRemote, map[string]any{
+		"file1": "file1",
+	})
+
+	manifestRemote := t.TempDir()
+	manifest := project.Manifest{
+		Imports: []project.Import{
+			{
+				Name:     "remotemanifest",
+				Remote:   remoteManifestDir,
+				Manifest: "manifest",
+				Revision: rev,
+			},
+		},
+		Projects: []project.Project{
+			{
+				Name:   "manifest",
+				Path:   "manifest",
+				Remote: manifestRemote,
+			},
+		},
+	}
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": manifest,
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	remoteManifestPath := filepath.Join(root, "remotemanifest")
+	if currentRev := currentRevision(t, remoteManifestPath); currentRev != rev {
+		t.Fatalf("For project remotemanifest expected rev to be %q got %q", rev, currentRev)
+	}
+	lastProjPath := filepath.Join(root, "path-last")
+	if currentRev := currentRevision(t, lastProjPath); currentRev != lastPRev {
+		t.Fatalf("For project project-last expected rev to be %q got %q", lastPRev, currentRev)
+	}
+
+	// Unpin import
+	manifest.Imports[0].Revision = ""
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": manifest,
+	})
+	jiri("update", "-gc=false")
+
+	if currentRev := currentRevision(t, remoteManifestPath); currentRev == rev {
+		t.Fatalf("For project remotemanifest expected rev to NOT be %q", rev)
+	}
+	if currentRev := currentRevision(t, lastProjPath); currentRev == lastPRev {
+		t.Fatalf("For project project-last expected rev to NOT be %q", lastPRev)
+	}
+}
+
+func TestLoadManifestFileRecursiveImport(t *testing.T) {
+	t.Parallel()
+
+	subprojRemote := t.TempDir()
+	setupGitRepo(t, subprojRemote, map[string]any{
+		"README": "initial readme",
+	})
+	remoteManifestDir := t.TempDir()
+	setupGitRepo(t, remoteManifestDir, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "project-last",
+					Path:   "path-last",
+					Remote: subprojRemote,
+				},
+				{
+					Name:   "remotemanifest",
+					Path:   "remotemanifest",
+					Remote: remoteManifestDir,
+				},
+			},
+		},
+	})
+	rev := currentRevision(t, remoteManifestDir)
+
+	manifestRemote := t.TempDir()
+	manifest := project.Manifest{
+		Imports: []project.Import{
+			{
+				Name:     "remotemanifest",
+				Remote:   remoteManifestDir,
+				Manifest: "manifest",
+				Revision: rev,
+			},
+		},
+		Projects: []project.Project{
+			{
+				Name:   "manifest",
+				Path:   "manifest",
+				Remote: manifestRemote,
+			},
+		},
+	}
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": manifest,
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	manifest.Imports[0].Revision = "AB"
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": manifest,
+	})
+
+	runSubprocess(t, filepath.Join(root, "manifest"), "git", "fetch", "origin")
+	// Verify jiri project command (which calls LoadManifestFile) succeeds using the local checkout.
+	jiri("project")
+}
+
+func TestProjectUpdateWhenIgnore(t *testing.T) {
+	t.Parallel()
+
+	subprojRemote := t.TempDir()
+	setupGitRepo(t, subprojRemote, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: subprojRemote,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	projPath := filepath.Join(root, "path-1")
+	jiriRunInDir(t, root, projPath, "project-config", "-ignore=true")
+
+	updateGitRepo(t, subprojRemote, map[string]any{
+		"README": "main commit",
+	})
+	remoteRev := currentRevision(t, subprojRemote)
+
+	jiri("update", "-gc=false")
+
+	localRev := currentRevision(t, projPath)
+	if remoteRev == localRev {
+		t.Fatal("local project should not be updated")
+	}
+}
+
+func TestProjectUpdateWhenNoRebase(t *testing.T) {
+	t.Parallel()
+
+	subprojRemote := t.TempDir()
+	setupGitRepo(t, subprojRemote, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: subprojRemote,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	projPath := filepath.Join(root, "path-1")
+	jiriRunInDir(t, root, projPath, "project-config", "-no-rebase=true")
+
+	updateGitRepo(t, subprojRemote, map[string]any{
+		"README": "main commit",
+	})
+	remoteRev := currentRevision(t, subprojRemote)
+
+	jiri("update", "-gc=false")
+
+	localRev := currentRevision(t, projPath)
+	if remoteRev != localRev {
+		t.Fatal("local project should be updated")
+	}
+}
+
+func TestBranchUpdateWhenNoRebase(t *testing.T) {
+	t.Parallel()
+
+	subprojRemote := t.TempDir()
+	setupGitRepo(t, subprojRemote, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: subprojRemote,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	projPath := filepath.Join(root, "path-1")
+	runSubprocess(t, projPath, "git", "checkout", "main")
+	jiriRunInDir(t, root, projPath, "project-config", "-no-rebase=true")
+
+	updateGitRepo(t, subprojRemote, map[string]any{
+		"README": "main commit",
+	})
+	remoteRev := currentRevision(t, subprojRemote)
+
+	jiri("update", "-gc=false", "-rebase-tracked")
+
+	localRev := currentRevision(t, projPath)
+	if remoteRev == localRev {
+		t.Fatal("local branch main should not be updated")
+	}
+}
+
+func TestHookLoadSimple(t *testing.T) {
+	t.Parallel()
+
+	subprojRemote := t.TempDir()
+	setupGitRepo(t, subprojRemote, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-0",
+					Path:   "path-0",
+					Remote: subprojRemote,
+				},
+			},
+			Hooks: []project.Hook{
+				{
+					Name:        "hook1",
+					Action:      "action.sh",
+					ProjectName: "project-0",
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiriMustFail(t, root, "update", "-gc=false")
+}
+
+func TestRunHookFlag(t *testing.T) {
+	t.Parallel()
+
+	subprojRemote := t.TempDir()
+	setupGitRepo(t, subprojRemote, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-0",
+					Path:   "path-0",
+					Remote: subprojRemote,
+				},
+			},
+			Hooks: []project.Hook{
+				{
+					Name:        "hook1",
+					Action:      "action.sh",
+					ProjectName: "project-0",
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false", "-run-hooks=false", "-fetch-packages=false")
+}
+
+func TestHookLoadError(t *testing.T) {
+	t.Parallel()
+
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+			},
+			Hooks: []project.Hook{
+				{
+					Name:        "hook1",
+					Action:      "action",
+					ProjectName: "non-existent",
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	stderr := jiriMustFail(t, root, "update", "-gc=false")
+	if !strings.Contains(stderr, "invalid hook") {
+		t.Fatalf("expected invalid hook error, got: %s", stderr)
+	}
+}
+
+func TestUpdateUniverseWithRevision(t *testing.T) {
+	t.Parallel()
+
+	remote0 := t.TempDir()
+	setupGitRepo(t, remote0, map[string]any{
+		"README": "initial readme",
+	})
+	remote1 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"README": "initial readme",
+	})
+	rev1 := currentRevision(t, remote1)
+
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-0",
+					Path:   "path-0",
+					Remote: remote0,
+				},
+				{
+					Name:     "project-1",
+					Path:     "path-1",
+					Remote:   remote1,
+					Revision: rev1,
+				},
+			},
+		},
+	})
+
+	updateGitRepo(t, remote0, map[string]any{
+		"README": "new revision",
+	})
+	updateGitRepo(t, remote1, map[string]any{
+		"README": "new revision",
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	if got := readFile(t, filepath.Join(root, "path-0", "README")); got != "new revision" {
+		t.Fatalf("expected project-0 README to be 'new revision', got %q", got)
+	}
+	if got := readFile(t, filepath.Join(root, "path-1", "README")); got != "initial readme" {
+		t.Fatalf("expected project-1 README to be 'initial readme', got %q", got)
+	}
+}
+
+func TestSubDirToNestedProj(t *testing.T) {
+	t.Parallel()
+
+	remote1 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"README":               "initial readme",
+		"nested_folder/README": "nested folder",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	if err := os.RemoveAll(filepath.Join(remote1, "nested_folder")); err != nil {
+		t.Fatal(err)
+	}
+	runSubprocess(t, remote1, "git", "add", "-u")
+	runSubprocess(t, remote1, "git", "commit", "-m", "remove nested_folder")
+
+	nestedRemote := t.TempDir()
+	setupGitRepo(t, nestedRemote, map[string]any{
+		"README": "nested folder",
+	})
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+				{
+					Name:   "nested_folder",
+					Path:   "path-1/nested_folder",
+					Remote: nestedRemote,
+				},
+			},
+		},
+	})
+
+	jiri("update", "-gc=false")
+	if got := readFile(t, filepath.Join(root, "path-1", "nested_folder", "README")); got != "nested folder" {
+		t.Fatalf("unexpected content in nested_folder/README: got %q", got)
+	}
+}
+
+func TestMoveNestedProjects(t *testing.T) {
+	t.Parallel()
+
+	remote1 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"README": "initial readme",
+	})
+	nestedRemote := t.TempDir()
+	setupGitRepo(t, nestedRemote, map[string]any{
+		"README": "nested folder",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+				{
+					Name:   "nested_proj",
+					Path:   "path-1/nested_proj",
+					Remote: nestedRemote,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "new-project-path",
+					Remote: remote1,
+				},
+				{
+					Name:   "nested_proj",
+					Path:   "new-project-path/nested_proj",
+					Remote: nestedRemote,
+				},
+			},
+		},
+	})
+
+	jiri("update", "-gc=false")
+	if got := readFile(t, filepath.Join(root, "new-project-path", "README")); got != "initial readme" {
+		t.Fatalf("unexpected README in moved parent: got %q", got)
+	}
+	if got := readFile(t, filepath.Join(root, "new-project-path", "nested_proj", "README")); got != "nested folder" {
+		t.Fatalf("unexpected README in moved nested project: got %q", got)
+	}
+	if fileExists(t, filepath.Join(root, "path-1")) {
+		t.Fatalf("expected old project path 'path-1' not to exist")
+	}
+}
+
+func TestUpdateUniverseMovedProject(t *testing.T) {
+	t.Parallel()
+
+	remote1 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "new-project-path",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	jiri("update", "-gc=false")
+	if fileExists(t, filepath.Join(root, "path-1")) {
+		t.Fatalf("expected old path 'path-1' not to exist")
+	}
+	if got := readFile(t, filepath.Join(root, "new-project-path", "README")); got != "initial readme" {
+		t.Fatalf("unexpected README in new-project-path: got %q", got)
+	}
+
+	// Move the project into a subdirectory of its current path.
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "new-project-path/nested-path",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	jiri("update", "-gc=false")
+	if got := readFile(t, filepath.Join(root, "new-project-path", "nested-path", "README")); got != "initial readme" {
+		t.Fatalf("unexpected README in nested-path: got %q", got)
+	}
+}
+
+func TestUpdateUniverseChangeRemote(t *testing.T) {
+	t.Parallel()
+
+	remoteBase := t.TempDir()
+	remote1 := filepath.Join(remoteBase, "project-1")
+	if err := os.MkdirAll(remote1, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setupGitRepo(t, remote1, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	changedRemoteDir := remote1 + "-remote-changed"
+	if err := os.Rename(remote1, changedRemoteDir); err != nil {
+		t.Fatal(err)
+	}
+	updateGitRepo(t, changedRemoteDir, map[string]any{
+		"README": "new commit",
+	})
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: changedRemoteDir,
+				},
+			},
+		},
+	})
+
+	jiri("update", "-gc=false")
+	if got := readFile(t, filepath.Join(root, "path-1", "README")); got != "new commit" {
+		t.Fatalf("unexpected README: got %q, want 'new commit'", got)
+	}
+}
+
+func TestIgnoredProjectsNotMoved(t *testing.T) {
+	t.Parallel()
+
+	remote1 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	oldProjectPath := filepath.Join(root, "path-1")
+	jiriRunInDir(t, root, oldProjectPath, "project-config", "-ignore=true")
+
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "new-project-path",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	jiri("update", "-gc=false")
+	if !fileExists(t, oldProjectPath) {
+		t.Fatalf("expected ignored project at %q to still exist", oldProjectPath)
+	}
+	if fileExists(t, filepath.Join(root, "new-project-path")) {
+		t.Fatalf("expected new-project-path not to exist for ignored project")
+	}
+}
+
+func TestUpdateUniverseRenamedProject(t *testing.T) {
+	t.Parallel()
+
+	remote1 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1new",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	jiri("update", "-gc=false")
+	out := jiri("project")
+	if !strings.Contains(out, "* project project-1new") {
+		t.Fatalf("Project with updated name(project-1new) not found in output:\n%s", out)
+	}
+}
+
+func testUpdateUniverseDeletedProject(t *testing.T, testDirtyProjectDelete, testProjectWithBranch bool) {
+	t.Helper()
+	root := t.TempDir()
+	var localProjects []project.Project
+	for i := range 6 {
+		name := "project-" + string(rune('0'+i))
+		remoteDir := t.TempDir()
+		files := map[string]any{
+			"README": "initial readme",
+		}
+		if i == 2 {
+			files[".gitignore"] = "path-3/\npath-5/\n"
+		} else if i == 3 {
+			files[".gitignore"] = "path-4/\n"
+		}
+		setupGitRepo(t, remoteDir, files)
+		p := project.Project{
+			Name:   name,
+			Path:   filepath.Join(root, "path-"+string(rune('0'+i))),
+			Remote: remoteDir,
+		}
+		localProjects = append(localProjects, p)
+	}
+	localProjects[2].HistoryDepth = 1
+	localProjects[3].Path = filepath.Join(localProjects[2].Path, "path-3")
+	localProjects[4].Path = filepath.Join(localProjects[3].Path, "path-4")
+	localProjects[5].Path = filepath.Join(localProjects[2].Path, "path-5")
+
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: append([]project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+			}, localProjects...),
+		},
+	})
+
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	if testDirtyProjectDelete {
+		writeFile(t, filepath.Join(localProjects[4].Path, "extra"), "")
+	} else if testProjectWithBranch {
+		runSubprocess(t, localProjects[4].Path, "git", "checkout", "-b", "main")
+	}
+
+	// Remove projects 1..5 from manifest.
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				localProjects[0],
+			},
+		},
+	})
+
+	jiri("update", "-gc=false")
+	for i := 1; i <= 5; i++ {
+		if !fileExists(t, localProjects[i].Path) {
+			t.Fatalf("expected project %q at path %q to exist but it did not", localProjects[i].Name, localProjects[i].Path)
+		}
+	}
+
+	jiri("update", "-gc=true")
+	for i := 1; i <= 5; i++ {
+		exists := fileExists(t, localProjects[i].Path)
+		if (testProjectWithBranch || testDirtyProjectDelete) && i >= 2 && i <= 4 {
+			if !exists {
+				t.Fatalf("expected project %q at path %q to exist but it did not", localProjects[i].Name, localProjects[i].Path)
+			}
+		} else if exists {
+			t.Fatalf("expected project %q at path %q not to exist but it did", localProjects[i].Name, localProjects[i].Path)
+		}
+	}
+}
+
+func TestUpdateUniverseDeletedProject(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		dirty    bool
+		onBranch bool
+	}{
+		{name: "default"},
+		{name: "dirty", dirty: true},
+		{name: "branch", onBranch: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testUpdateUniverseDeletedProject(t, tc.dirty, tc.onBranch)
+		})
+	}
+}
+
+func TestIgnoredProjectsNotDeleted(t *testing.T) {
+	t.Parallel()
+
+	remote1 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	projPath := filepath.Join(root, "path-1")
+	jiriRunInDir(t, root, projPath, "project-config", "-ignore=true")
+
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+			},
+		},
+	})
+
+	jiri("update", "-gc=true")
+	if !fileExists(t, projPath) {
+		t.Fatalf("expected ignored project at path %q to exist but it did not", projPath)
+	}
+}
+
+func TestUpdateUniverseNewProjectSamePath(t *testing.T) {
+	t.Parallel()
+
+	remote1 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "new-project-name",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	jiri("update", "-gc=true")
+}
+
+func TestUpdateUniverseRemoteBranch(t *testing.T) {
+	t.Parallel()
+
+	remote1 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	updateGitRepo(t, remote1, map[string]any{
+		"README": "main commit",
+	})
+	runSubprocess(t, remote1, "git", "checkout", "-b", "non-main")
+	updateGitRepo(t, remote1, map[string]any{
+		"README": "non-main commit",
+	})
+
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:         "project-1",
+					Path:         "path-1",
+					Remote:       remote1,
+					RemoteBranch: "non-main",
+				},
+			},
+		},
+	})
+
+	jiri("update", "-gc=false")
+	if got := readFile(t, filepath.Join(root, "path-1", "README")); got != "non-main commit" {
+		t.Fatalf("unexpected README: got %q, want 'non-main commit'", got)
+	}
+}
+
+func TestUpdateWhenRemoteChangesRebased(t *testing.T) {
+	t.Parallel()
+
+	remote1 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	runSubprocess(t, remote1, "git", "checkout", "-b", "non-main")
+
+	projPath := filepath.Join(root, "path-1")
+	runSubprocess(t, projPath, "git", "fetch", "origin", "--prune")
+	runSubprocess(t, projPath, "git", "checkout", "non-main")
+
+	updateGitRepo(t, remote1, map[string]any{
+		"README": "non-main commit",
+	})
+	updateGitRepo(t, remote1, map[string]any{
+		"file1": "file1",
+	})
+	file1CommitRev := currentRevision(t, remote1)
+	updateGitRepo(t, remote1, map[string]any{
+		"file2": "file2",
+	})
+	file2CommitRev := currentRevision(t, remote1)
+
+	runSubprocess(t, projPath, "git", "fetch", "origin", "--prune")
+	runSubprocess(t, projPath, "git", "cherry-pick", file1CommitRev)
+
+	jiri("update", "-gc=false", "-rebase-tracked")
+
+	localRev := currentRevision(t, projPath)
+	if file2CommitRev != localRev {
+		t.Fatalf("Current commit is %v, it should be %v", localRev, file2CommitRev)
+	}
+}
+
+func TestUpdateWhenConflictMerge(t *testing.T) {
+	t.Parallel()
+
+	remote1 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	runSubprocess(t, remote1, "git", "checkout", "-b", "non-main")
+
+	projPath := filepath.Join(root, "path-1")
+	runSubprocess(t, projPath, "git", "fetch", "origin", "--prune")
+	runSubprocess(t, projPath, "git", "checkout", "non-main")
+
+	updateGitRepo(t, remote1, map[string]any{
+		"README": "non-main commit",
+	})
+	updateGitRepo(t, remote1, map[string]any{
+		"file1": "file1",
+	})
+	file1CommitRev := currentRevision(t, remote1)
+	updateGitRepo(t, remote1, map[string]any{
+		"file2": "file2",
+	})
+
+	runSubprocess(t, projPath, "git", "fetch", "origin", "--prune")
+	runSubprocess(t, projPath, "git", "cherry-pick", file1CommitRev)
+	rev := currentRevision(t, projPath)
+
+	jiriMustFail(t, root, "update", "-gc=false")
+
+	localRev := currentRevision(t, projPath)
+	if rev != localRev {
+		t.Fatalf("Current commit is %v, it should be %v", localRev, rev)
+	}
+	checkJiriRevFiles(t, project.Project{
+		Name:   "project-1",
+		Path:   projPath,
+		Remote: remote1,
+	})
+}
+
+func TestTagNotContainedInBranch(t *testing.T) {
+	t.Parallel()
+
+	remote1 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	runSubprocess(t, remote1, "git", "checkout", "-b", "non-main")
+	updateGitRepo(t, remote1, map[string]any{
+		"README": "non-main commit",
+		"file1":  "file1",
+	})
+	file1CommitRev := currentRevision(t, remote1)
+	runSubprocess(t, remote1, "git", "tag", "testtag")
+	runSubprocess(t, remote1, "git", "checkout", "main")
+	runSubprocess(t, remote1, "git", "branch", "-D", "non-main")
+
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:     "project-1",
+					Path:     "path-1",
+					Remote:   remote1,
+					Revision: "testtag",
+				},
+			},
+		},
+	})
+
+	jiriMustFail(t, root, "update", "-gc=false")
+
+	localRev := currentRevision(t, filepath.Join(root, "path-1"))
+	if file1CommitRev != localRev {
+		t.Fatalf("Current commit is %v, it should be %v", localRev, file1CommitRev)
+	}
+}
+
+func TestCommitOnlyReachableFromTag(t *testing.T) {
+	t.Parallel()
+
+	remote1 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	runSubprocess(t, remote1, "git", "checkout", "-b", "temp-branch")
+	updateGitRepo(t, remote1, map[string]any{
+		"README": "tag-only commit",
+	})
+	commitRev := currentRevision(t, remote1)
+	runSubprocess(t, remote1, "git", "tag", "my-tag")
+	runSubprocess(t, remote1, "git", "checkout", "main")
+	runSubprocess(t, remote1, "git", "branch", "-D", "temp-branch")
+
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:     "project-1",
+					Path:     "path-1",
+					Remote:   remote1,
+					Revision: commitRev,
+				},
+			},
+		},
+	})
+
+	runSubprocess(t, remote1, "git", "config", "uploadpack.allowAnySHA1InWant", "false")
+	runSubprocess(t, remote1, "git", "config", "uploadpack.allowReachableSHA1InWant", "false")
+
+	jiri("update", "-gc=false")
+
+	localRev := currentRevision(t, filepath.Join(root, "path-1"))
+	if commitRev != localRev {
+		t.Fatalf("Expected local revision %q, got %q", commitRev, localRev)
+	}
+}
+
+func testLocalBranchesAreUpdated(t *testing.T, shouldLocalBeOnABranch, rebaseAll bool) {
+	t.Helper()
+	remote1 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"README": "initial readme",
+	})
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-1",
+					Path:   "path-1",
+					Remote: remote1,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	runSubprocess(t, remote1, "git", "checkout", "-b", "non-main")
+	jiri("update", "-gc=false")
+
+	updateGitRepo(t, remote1, map[string]any{
+		"README": "non-main commit",
+	})
+	nonMainRemoteRev := currentRevision(t, remote1)
+
+	runSubprocess(t, remote1, "git", "checkout", "main")
+	updateGitRepo(t, remote1, map[string]any{
+		"README": "main commit",
+	})
+
+	projPath := filepath.Join(root, "path-1")
+	runSubprocess(t, projPath, "git", "checkout", "non-main")
+	if !shouldLocalBeOnABranch {
+		runSubprocess(t, projPath, "git", "checkout", "--detach", "HEAD")
+	}
+
+	args := []string{"update", "-gc=false"}
+	if rebaseAll {
+		args = append(args, "-rebase-all")
+	}
+	jiri(args...)
+
+	gitLocal := gitutil.New(xtest.NewContext(t), gitutil.RootDirOpt(projPath))
+	if shouldLocalBeOnABranch && !gitLocal.IsOnBranch(t.Context()) {
+		t.Fatalf("local repo should be on the branch after update")
+	} else if !shouldLocalBeOnABranch && gitLocal.IsOnBranch(t.Context()) {
+		t.Fatalf("local repo should be on detached head after update")
+	}
+
+	if shouldLocalBeOnABranch {
+		branch, err := gitLocal.CurrentBranchName(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if branch != "non-main" {
+			t.Fatalf("local repo should be on branch(non-main) it is on %q", branch)
+		}
+	}
+
+	localNonMainRev, err := gitLocal.CurrentRevisionForRef(t.Context(), "non-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rebaseAll || shouldLocalBeOnABranch {
+		if localNonMainRev != nonMainRemoteRev {
+			t.Fatalf("branch non-main has different revision (%s) than remote branch (%s)", localNonMainRev, nonMainRemoteRev)
+		}
+	} else {
+		if localNonMainRev == nonMainRemoteRev {
+			t.Fatalf("branch non-main should have different revision than remote branch")
+		}
+	}
+}
+
+func TestLocalBranchesAreUpdated(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		onBranch  bool
+		rebaseAll bool
+	}{
+		{name: "updated when on head", onBranch: false, rebaseAll: true},
+		{name: "updated when on branch", onBranch: true, rebaseAll: true},
+		{name: "not updated when on head", onBranch: false, rebaseAll: false},
+		{name: "not updated when on branch", onBranch: true, rebaseAll: false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testLocalBranchesAreUpdated(t, tc.onBranch, tc.rebaseAll)
+		})
+	}
+}
+
+func TestRemoteImportCycle(t *testing.T) {
+	t.Parallel()
+
+	remote1 := t.TempDir()
+	remote2 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"A": project.Manifest{
+			Imports: []project.Import{
+				{Manifest: "B", Name: "n2", Remote: remote2},
+			},
+		},
+	})
+	setupGitRepo(t, remote2, map[string]any{
+		"B": project.Manifest{
+			Imports: []project.Import{
+				{Manifest: "A", Name: "n3", Remote: remote1},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "-name", "n1", "A", remote1)
+
+	stderr := jiriMustFail(t, root, "update", "-gc=false")
+	if want := "import cycle detected in remote manifest imports"; !strings.Contains(stderr, want) {
+		t.Errorf("got error %v, want substr %v", stderr, want)
+	}
+}
+
+func TestFileAndRemoteImportCycle(t *testing.T) {
+	t.Parallel()
+
+	remote1 := t.TempDir()
+	remote2 := t.TempDir()
+	setupGitRepo(t, remote1, map[string]any{
+		"A": project.Manifest{
+			Imports: []project.Import{
+				{Manifest: "B", Root: "r2", Name: "n2", Remote: remote2},
+			},
+		},
+		"D": project.Manifest{
+			LocalImports: []project.LocalImport{
+				{File: "A"},
+			},
+		},
+	})
+	setupGitRepo(t, remote2, map[string]any{
+		"B": project.Manifest{
+			LocalImports: []project.LocalImport{
+				{File: "C"},
+			},
+		},
+		"C": project.Manifest{
+			Imports: []project.Import{
+				{Manifest: "D", Root: "r3", Name: "n3", Remote: remote1},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "-name", "n1", "-manifest-root", "r1", "A", remote1)
+
+	stderr := jiriMustFail(t, root, "update", "-gc=false")
+	if want := "import cycle detected"; !strings.Contains(stderr, want) {
+		t.Errorf("got error %v, want substr %v", stderr, want)
+	}
+}
+
+func TestOptionalProjectsAndPackages(t *testing.T) {
+	t.Parallel()
+
+	remote0 := t.TempDir()
+	setupGitRepo(t, remote0, map[string]any{"README": "initial readme"})
+	remoteOpt := t.TempDir()
+	setupGitRepo(t, remoteOpt, map[string]any{"README": "initial readme"})
+
+	pkg0 := project.Package{
+		Name:       "gn/gn/${platform}",
+		Path:       "path-optional-pkg0",
+		Version:    "git_revision:bdb0fd02324b120cacde634a9235405061c8ea06",
+		Attributes: "debug,testing",
+	}
+	pkg1 := project.Package{
+		Name:       "fuchsia/tools/jiri/${platform}",
+		Path:       "path-optional-pkg1",
+		Version:    "git_revision:05715c8fbbdb952ab38e50533a1b653445e74b40",
+		Attributes: "",
+	}
+
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-0",
+					Path:   "path-0",
+					Remote: remote0,
+				},
+				{
+					Name:       "project-opt",
+					Path:       "path-opt",
+					Remote:     remoteOpt,
+					Attributes: "optional,debug",
+				},
+			},
+			Packages: []project.Package{pkg0, pkg1},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root, "-enable-lockfile=false", "-package-cache=false")
+	jiri("import", "manifest", manifestRemote)
+
+	// Default mode: optional projects and packages should not be fetched.
+	jiri("update", "-gc=true")
+	if !fileExists(t, filepath.Join(root, "path-0")) {
+		t.Errorf("expected path-0 to exist")
+	}
+	if fileExists(t, filepath.Join(root, "path-opt")) {
+		t.Errorf("expected path-opt not to exist")
+	}
+	if fileExists(t, filepath.Join(root, pkg0.Path)) {
+		t.Errorf("expected %s not to exist", pkg0.Path)
+	}
+	if !fileExists(t, filepath.Join(root, pkg1.Path)) {
+		t.Errorf("expected %s to exist", pkg1.Path)
+	}
+
+	// Setting attributes to "optional, testing"
+	jiri("init", "-fetch-optional=optional, testing", root)
+	jiri("update", "-gc=true")
+	if !fileExists(t, filepath.Join(root, "path-0")) {
+		t.Errorf("expected path-0 to exist")
+	}
+	if !fileExists(t, filepath.Join(root, "path-opt")) {
+		t.Errorf("expected path-opt to exist")
+	}
+	if !fileExists(t, filepath.Join(root, pkg0.Path)) {
+		t.Errorf("expected %s to exist", pkg0.Path)
+	}
+	if !fileExists(t, filepath.Join(root, pkg1.Path)) {
+		t.Errorf("expected %s to exist", pkg1.Path)
+	}
+
+	// Reset optional attributes
+	jiri("init", "-fetch-optional=nonexist", root)
+	jiri("update", "-gc=true")
+	if !fileExists(t, filepath.Join(root, "path-0")) {
+		t.Errorf("expected path-0 to exist")
+	}
+	if fileExists(t, filepath.Join(root, "path-opt")) {
+		t.Errorf("expected path-opt not to exist")
+	}
+	if fileExists(t, filepath.Join(root, pkg0.Path)) {
+		t.Errorf("expected %s not to exist", pkg0.Path)
+	}
+	if !fileExists(t, filepath.Join(root, pkg1.Path)) {
+		t.Errorf("expected %s to exist", pkg1.Path)
+	}
+}
+
+func TestMultiplePackageVersions(t *testing.T) {
+	t.Parallel()
+
+	pkg0 := project.Package{
+		Name:    "fuchsia/tools/jiri/${platform}",
+		Path:    "path-multi-pkg0",
+		Version: "git_revision:9904764ed228c7fb87bfb252762952b502d1e360",
+	}
+	pkg1 := project.Package{
+		Name:    "fuchsia/tools/jiri/${platform}",
+		Path:    "path-multi-pkg1",
+		Version: "git_revision:05715c8fbbdb952ab38e50533a1b653445e74b40",
+	}
+
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+			},
+			Packages: []project.Package{pkg0, pkg1},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root, "-enable-lockfile=false")
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=true")
+
+	if !fileExists(t, filepath.Join(root, pkg0.Path)) {
+		t.Errorf("expecting path %q exists, but it does not", pkg0.Path)
+	}
+	if !fileExists(t, filepath.Join(root, pkg1.Path)) {
+		t.Errorf("expecting path %q exists, but it does not", pkg1.Path)
+	}
+}
+
+func TestPackageConflics(t *testing.T) {
+	t.Parallel()
+
+	pkg0 := project.Package{
+		Name:    "fuchsia/tools/jiri/${platform}",
+		Path:    "path-multi-pkg0",
+		Version: "git_revision:9904764ed228c7fb87bfb252762952b502d1e360",
+	}
+	pkg1 := project.Package{
+		Name:    "fuchsia/tools/jiri/${platform}",
+		Path:    "path-multi-pkg0",
+		Version: "git_revision:05715c8fbbdb952ab38e50533a1b653445e74b40",
+	}
+
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+			},
+			Packages: []project.Package{pkg0, pkg1},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root, "-enable-lockfile=false")
+	jiri("import", "manifest", manifestRemote)
+	stderr := jiriMustFail(t, root, "update", "-gc=true")
+	if !strings.Contains(stderr, "conflicting packages:") {
+		t.Errorf("expecting package conflicting error, but got %v", stderr)
+	}
+}
+
+func TestOverrideImport(t *testing.T) {
+	t.Parallel()
+
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+			},
+		},
+	})
+	firstHash := currentRevision(t, manifestRemote)
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"README": "second commit",
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("override", "-import-manifest=manifest", "-revision="+firstHash, "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	currentHash := currentRevision(t, filepath.Join(root, "manifest"))
+	if currentHash != firstHash {
+		t.Errorf("expected git hash %q, got %q", firstHash, currentHash)
+	}
+}
+
+func TestOverrideProject(t *testing.T) {
+	t.Parallel()
+
+	subprojRemote := t.TempDir()
+	setupGitRepo(t, subprojRemote, map[string]any{
+		"README": "initial",
+	})
+	firstHash := currentRevision(t, subprojRemote)
+	updateGitRepo(t, subprojRemote, map[string]any{
+		"README": "updated",
+	})
+
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:   "project-0",
+					Path:   "path-0",
+					Remote: subprojRemote,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("override", "-revision="+firstHash, "project-0", subprojRemote)
+	jiri("update", "-gc=true")
+
+	currentHash := currentRevision(t, filepath.Join(root, "path-0"))
+	if currentHash != firstHash {
+		t.Errorf("expected git hash %q, got %q", firstHash, currentHash)
+	}
+}
+
+func TestUpdateUniverseWithInvalidLocalManifests(t *testing.T) {
+	t.Parallel()
+
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("import", "-name", "import", "manifest", "remote")
+	jiriMustFail(t, root, "update", "-local-manifest-project=fake")
+}
+
+func TestImportRemoteBranch(t *testing.T) {
+	t.Parallel()
+
+	remoteManifestPath := t.TempDir()
+	setupGitRepo(t, remoteManifestPath, map[string]any{
+		"README": "initial",
+	})
+	runSubprocess(t, remoteManifestPath, "git", "checkout", "-b", "feature-branch")
+	updateGitRepo(t, remoteManifestPath, map[string]any{
+		"default": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "remote-manifest",
+					Path:   "remote-manifest",
+					Remote: remoteManifestPath,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "-name=remote-manifest", "-remote-branch=feature-branch", "default", remoteManifestPath)
+	jiri("update", "-gc=false")
+
+	out := jiri("project")
+	if !strings.Contains(out, "* project remote-manifest") {
+		t.Fatalf("remote-manifest project not found in local projects:\n%s", out)
+	}
 }

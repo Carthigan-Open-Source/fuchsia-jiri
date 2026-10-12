@@ -211,18 +211,34 @@ func newCheckout(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*
 		return nil, fmt.Errorf("No of concurrent jobs should be more than zero")
 	}
 
+	var workingDir string
+	var timer *timing.Timer
+	if env != nil {
+		workingDir = env.WorkingDir
+		timer = env.Timer
+	}
+
 	var root string
 	if requiresRoot {
 		var err error
-		root, err = FindRoot(flags, env.Timer)
+		root, err = findRoot(flags, workingDir, timer)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, err
+	var cwd string
+	var err error
+	if workingDir != "" {
+		cwd, err = cleanPath(workingDir)
+		if err != nil {
+			cwd = filepath.Clean(workingDir)
+		}
+	} else {
+		cwd, err = os.Getwd()
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	c := &Checkout{
@@ -337,6 +353,10 @@ func findCache(config *Config) (string, error) {
 }
 
 func FindRoot(flags TopLevelFlags, timer *timing.Timer) (string, error) {
+	return findRoot(flags, "", timer)
+}
+
+func findRoot(flags TopLevelFlags, workingDir string, timer *timing.Timer) (string, error) {
 	if timer != nil {
 		timer.Push("find .jiri_root")
 		defer timer.Pop()
@@ -346,9 +366,13 @@ func FindRoot(flags TopLevelFlags, timer *timing.Timer) (string, error) {
 		return cleanPath(flags.Root)
 	}
 
-	wd, err := os.Getwd()
-	if err != nil {
-		return "", err
+	wd := workingDir
+	if wd == "" {
+		var err error
+		wd, err = os.Getwd()
+		if err != nil {
+			return "", err
+		}
 	}
 
 	path, err := filepath.Abs(wd)

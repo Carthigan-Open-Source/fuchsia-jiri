@@ -56,6 +56,9 @@ type Env struct {
 	Vars   map[string]string // Environment variables
 	Timer  *timing.Timer
 
+	// WorkingDir overrides the process working directory when resolving paths.
+	WorkingDir string
+
 	// Usage is a function that prints usage information to w.  Typically set by
 	// calls to Main or Parse to print usage of the leaf command.
 	Usage func(ctx context.Context, w io.Writer)
@@ -68,12 +71,13 @@ type Env struct {
 
 func (e *Env) clone() *Env {
 	return &Env{
-		Stdin:  e.Stdin,
-		Stdout: e.Stdout,
-		Stderr: e.Stderr,
-		Vars:   envvar.CopyMap(e.Vars),
-		Usage:  e.Usage,
-		Timer:  e.Timer, // use the same timer for all operations
+		Stdin:      e.Stdin,
+		Stdout:     e.Stdout,
+		Stderr:     e.Stderr,
+		Vars:       envvar.CopyMap(e.Vars),
+		WorkingDir: e.WorkingDir,
+		Usage:      e.Usage,
+		Timer:      e.Timer, // use the same timer for all operations
 	}
 }
 
