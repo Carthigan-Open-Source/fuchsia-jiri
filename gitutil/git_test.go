@@ -13,7 +13,6 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
-	"go.fuchsia.dev/jiri/jiritest/xtest"
 )
 
 func TestMain(m *testing.M) {
@@ -23,12 +22,12 @@ func TestMain(m *testing.M) {
 
 func TestWorktree(t *testing.T) {
 	t.Parallel()
-	ctx := xtest.NewContext(t)
+	ctx := t.Context()
 
 	// Create a temporary directory for the main repository.
 	repoDir := t.TempDir()
 
-	gMain := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
+	gMain := gitutil.New(gitutil.RootDirOpt(repoDir))
 	if err := gMain.Init(ctx, repoDir); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -75,7 +74,7 @@ func TestWorktree(t *testing.T) {
 	}
 
 	// Verify we can run git commands in worktree.
-	gWt := gitutil.New(ctx, gitutil.RootDirOpt(wtDir))
+	gWt := gitutil.New(gitutil.RootDirOpt(wtDir))
 	branch, err := gWt.CurrentBranchName(ctx)
 	if err != nil {
 		t.Fatalf("CurrentBranchName failed: %v", err)
@@ -97,10 +96,10 @@ func TestWorktree(t *testing.T) {
 
 func TestClean(t *testing.T) {
 	t.Parallel()
-	ctx := xtest.NewContext(t)
+	ctx := t.Context()
 	repoDir := t.TempDir()
 
-	g := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
+	g := gitutil.New(gitutil.RootDirOpt(repoDir))
 	if err := g.Init(ctx, repoDir); err != nil {
 		t.Fatal(err)
 	}
@@ -192,10 +191,10 @@ func TestClean(t *testing.T) {
 
 func TestRefreshIndex(t *testing.T) {
 	t.Parallel()
-	ctx := xtest.NewContext(t)
+	ctx := t.Context()
 	repoDir := t.TempDir()
 
-	g := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
+	g := gitutil.New(gitutil.RootDirOpt(repoDir))
 	if err := g.Init(ctx, repoDir); err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +234,7 @@ func TestRefreshIndex(t *testing.T) {
 
 	// Case 3: Run in non-git directory (should fail).
 	nonGitDir := t.TempDir()
-	gNonGit := gitutil.New(ctx, gitutil.RootDirOpt(nonGitDir))
+	gNonGit := gitutil.New(gitutil.RootDirOpt(nonGitDir))
 	if err := gNonGit.RefreshIndex(ctx); err == nil {
 		t.Errorf("RefreshIndex expected to fail in non-git directory")
 	}
@@ -243,10 +242,10 @@ func TestRefreshIndex(t *testing.T) {
 
 func TestCommonGitDir(t *testing.T) {
 	t.Parallel()
-	ctx := xtest.NewContext(t)
+	ctx := t.Context()
 
 	repoDir := t.TempDir()
-	gMain := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
+	gMain := gitutil.New(gitutil.RootDirOpt(repoDir))
 	if err := gMain.Init(ctx, repoDir); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -305,7 +304,7 @@ func TestCommonGitDir(t *testing.T) {
 	}
 
 	// Worktree common dir
-	gWt := gitutil.New(ctx, gitutil.RootDirOpt(wtDir))
+	gWt := gitutil.New(gitutil.RootDirOpt(wtDir))
 	wtCommonDir, err := gWt.CommonGitDir(ctx)
 	if err != nil {
 		t.Fatalf("Worktree CommonGitDir failed: %v", err)
@@ -340,9 +339,9 @@ func TestCommonGitDir(t *testing.T) {
 
 func TestStatus(t *testing.T) {
 	t.Parallel()
-	ctx := xtest.NewContext(t)
+	ctx := t.Context()
 	repoDir := t.TempDir()
-	g := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
+	g := gitutil.New(gitutil.RootDirOpt(repoDir))
 	if err := g.Init(ctx, repoDir); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -459,10 +458,10 @@ func TestStatus(t *testing.T) {
 
 func TestConfig(t *testing.T) {
 	t.Parallel()
-	ctx := xtest.NewContext(t)
+	ctx := t.Context()
 	repoDir := t.TempDir()
 
-	g := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
+	g := gitutil.New(gitutil.RootDirOpt(repoDir))
 	if err := g.Init(ctx, repoDir); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -509,10 +508,10 @@ func TestConfig(t *testing.T) {
 
 func TestAddOrReplacePartialRemote(t *testing.T) {
 	t.Parallel()
-	ctx := xtest.NewContext(t)
+	ctx := t.Context()
 	repoDir := t.TempDir()
 
-	g := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
+	g := gitutil.New(gitutil.RootDirOpt(repoDir))
 	if err := g.Init(ctx, repoDir); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}

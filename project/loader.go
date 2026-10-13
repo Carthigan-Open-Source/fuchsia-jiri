@@ -360,7 +360,7 @@ func (ld *loader) cloneManifestRepo(ctx context.Context, remote *Import, cacheDi
 	if err := clone(ctx, remoteUrl, path, opts...); err != nil {
 		return err
 	}
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(p.Path))
 	if filter := checkout.PartialCloneFilter(p.Remote); filter != "" && cacheDirPath != "" {
 		// Set Cache Remote
 		if err := scm.Config(ctx, "extensions.partialClone", "origin"); err != nil {
@@ -402,7 +402,7 @@ func (ld *loader) loadLockFile(ctx context.Context, repoPath, dir, lockFileName,
 
 	var data []byte
 	if repoPath != "" {
-		s, err := gitutil.New(ctx, gitutil.RootDirOpt(repoPath)).Show(ctx, ref, lockfile)
+		s, err := gitutil.New(gitutil.RootDirOpt(repoPath)).Show(ctx, ref, lockfile)
 		if err != nil {
 			// A canceled git command doesn't mean the lockfile is missing.
 			if ctx.Err() != nil {
@@ -497,7 +497,7 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 			return m, err
 		}
 		// repoPath != ""
-		scm := gitutil.New(ctx, gitutil.RootDirOpt(repoPath))
+		scm := gitutil.New(gitutil.RootDirOpt(repoPath))
 		s, err := scm.Show(ctx, ref, file)
 		if err != nil {
 			if _, revErr := scm.Show(ctx, ref, ""); revErr != nil && ctx.Err() == nil {
@@ -743,7 +743,7 @@ func (ld *loader) loadImport(ctx context.Context, root string, imp Import, cache
 				// local git as we anyways update all the projects later.
 				fetch := true
 				if project.Revision != "" && project.Revision != "HEAD" {
-					if _, err := gitutil.New(ctx, gitutil.RootDirOpt(project.Path)).Show(ctx, project.Revision, ""); err == nil {
+					if _, err := gitutil.New(gitutil.RootDirOpt(project.Path)).Show(ctx, project.Revision, ""); err == nil {
 						fetch = false
 					} else if ctx.Err() != nil {
 						return err
@@ -766,7 +766,7 @@ func (ld *loader) loadImport(ctx context.Context, root string, imp Import, cache
 				}
 			} else {
 				// If not updating then try to get file from JIRI_HEAD
-				if _, err := gitutil.New(ctx, gitutil.RootDirOpt(project.Path)).Show(ctx, "JIRI_HEAD", ""); err == nil {
+				if _, err := gitutil.New(gitutil.RootDirOpt(project.Path)).Show(ctx, "JIRI_HEAD", ""); err == nil {
 					// JIRI_HEAD available, set ref
 					ref = "JIRI_HEAD"
 				} else if ctx.Err() != nil {

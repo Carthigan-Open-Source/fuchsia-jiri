@@ -117,7 +117,7 @@ func UpdateAndExecute(ctx context.Context, force bool) error {
 }
 
 func getCurrentCommit(ctx context.Context, repository string) (string, error) {
-	out, err := gitutil.New(ctx).LsRemote(ctx, repository, "refs/heads/main")
+	out, err := gitutil.New().LsRemote(ctx, repository, "refs/heads/main")
 	if err != nil {
 		return "", err
 	}

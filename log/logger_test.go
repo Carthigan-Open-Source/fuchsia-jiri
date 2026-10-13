@@ -27,11 +27,14 @@ func TestContextRoundTrip(t *testing.T) {
 	}
 }
 
-func TestFromContextPanicsWithoutLogger(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Errorf("FromContext() did not panic")
-		}
-	}()
-	FromContext(t.Context())
+func TestFromContextWithoutLogger(t *testing.T) {
+	ctx := t.Context()
+	if got := FromContext(ctx); got != nil {
+		t.Errorf("FromContext(t.Context()) = %p, want nil", got)
+	}
+	Infof(ctx, "info %s", "msg")
+	Debugf(ctx, "debug %s", "msg")
+	Tracef(ctx, "trace %s", "msg")
+	Warningf(ctx, "warn %s", "msg")
+	Errorf(ctx, "error %s", "msg")
 }

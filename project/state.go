@@ -32,7 +32,7 @@ type ProjectState struct {
 
 func setProjectState(ctx context.Context, state *ProjectState, checkDirty bool, ch chan<- error) {
 	var err error
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(state.Project.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(state.Project.Path))
 	branches, err := scm.GetAllBranchesInfo(ctx)
 	if err != nil {
 		ch <- err

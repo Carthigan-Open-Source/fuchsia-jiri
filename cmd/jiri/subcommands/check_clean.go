@@ -58,7 +58,7 @@ func (c *checkCleanCmd) run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		scm := gitutil.New(ctx, gitutil.RootDirOpt(localProject.Path))
+		scm := gitutil.New(gitutil.RootDirOpt(localProject.Path))
 		changes, err := scm.ShortStatus(ctx)
 		if err != nil {
 			log.Errorf(ctx, "%s :%s\n\n", fmt.Sprintf("getting changes for project %s(%s)", localProject.Name, relativePath), err)

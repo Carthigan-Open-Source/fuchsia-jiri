@@ -47,7 +47,7 @@ func hostCredentials(ctx context.Context, hostUrl *url.URL) (_ *credentials, e e
 	}
 
 	// Look for the host credentials in the git cookie file.
-	if cookieFilePath, err := gitutil.New(ctx).ConfigGetKey(ctx, "http.cookiefile"); err == nil {
+	if cookieFilePath, err := gitutil.New().ConfigGetKey(ctx, "http.cookiefile"); err == nil {
 		cookieFilePath = strings.TrimSpace(cookieFilePath)
 		file, err := os.Open(cookieFilePath)
 		if err != nil {

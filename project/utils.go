@@ -107,7 +107,7 @@ func clone(ctx context.Context, repo, path string, opts ...gitutil.CloneOpt) err
 	t := log.FromContext(ctx).TrackTime("%s", msg)
 	defer t.Done()
 	return retry.Function(ctx, func() error {
-		return gitutil.New(ctx).Clone(ctx, repo, path, opts...)
+		return gitutil.New().Clone(ctx, repo, path, opts...)
 	}, msg, retry.AttemptsOpt(checkout.Attempts))
 }
 
@@ -126,7 +126,7 @@ func fetchRevision(ctx context.Context, path, remote, refspec, revision string, 
 	}
 	t := log.FromContext(ctx).TrackTime("%s", msg)
 	defer t.Done()
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(path))
+	scm := gitutil.New(gitutil.RootDirOpt(path))
 	return retry.Function(ctx, func() error {
 		if err := scm.FetchRefspec(ctx, remote, refspec, opts...); err != nil {
 			return err

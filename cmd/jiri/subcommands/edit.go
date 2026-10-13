@@ -294,7 +294,7 @@ func (c *editCmd) updateManifest(ctx context.Context, manifestPath string, proje
 	}
 	manifestContent := string(content)
 	editedProjects := make(map[string]string)
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(filepath.Dir(manifestPath)))
+	scm := gitutil.New(gitutil.RootDirOpt(filepath.Dir(manifestPath)))
 	for _, p := range m.Projects {
 		newRevision := ""
 		if rev, ok := projects[p.Name]; !ok {

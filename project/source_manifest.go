@@ -123,7 +123,7 @@ func NewSourceManifest(ctx context.Context, projects Projects) (*SourceManifest,
 		gc := &SourceManifest_GitCheckout{
 			RepoUrl: rewriteRemote(ctx, proj.Remote),
 		}
-		scm := gitutil.New(ctx, gitutil.RootDirOpt(filepath.Join(checkout.Root, proj.Path)))
+		scm := gitutil.New(gitutil.RootDirOpt(filepath.Join(checkout.Root, proj.Path)))
 		if rev, err := scm.CurrentRevision(ctx); err != nil {
 			return err
 		} else {

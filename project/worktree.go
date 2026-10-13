@@ -282,7 +282,7 @@ func createWorktree(ctx context.Context, proj Project, parentRoot, wtRoot string
 	}
 	wtProjPath := filepath.Join(wtRoot, relPath)
 
-	parentProjGit := gitutil.New(ctx, gitutil.RootDirOpt(proj.Path))
+	parentProjGit := gitutil.New(gitutil.RootDirOpt(proj.Path))
 	if err := parentProjGit.WorktreePrune(ctx); err != nil {
 		return err
 	}
@@ -479,7 +479,7 @@ func checkoutProjects(ctx context.Context, worktreeProjects, parentProjects Proj
 
 	return runProjectsParallel(ctx, projs, func(wp Project) error {
 		parentProj := parentProjects[wp.Key()]
-		scm := gitutil.New(ctx, gitutil.RootDirOpt(wp.Path))
+		scm := gitutil.New(gitutil.RootDirOpt(wp.Path))
 		currentRev, err := scm.CurrentRevision(ctx)
 		if err != nil {
 			return err
@@ -545,7 +545,7 @@ func WorktreePrune(ctx context.Context) error {
 	var multiErr error
 	for _, proj := range manifestProjects {
 		if parentProj, ok := parentProjects[proj.Key()]; ok {
-			git := gitutil.New(ctx, gitutil.RootDirOpt(parentProj.Path))
+			git := gitutil.New(gitutil.RootDirOpt(parentProj.Path))
 			if err := git.WorktreePrune(ctx); err != nil {
 				multiErr = errors.Join(multiErr, fmt.Errorf("failed to prune worktrees in %s: %v", parentProj.Name, err))
 			}
@@ -694,7 +694,7 @@ func removeProjectWorktree(ctx context.Context, wtProj Project, parentProjects P
 		return nil
 	}
 
-	parentProjGit := gitutil.New(ctx, gitutil.RootDirOpt(parentProj.Path))
+	parentProjGit := gitutil.New(gitutil.RootDirOpt(parentProj.Path))
 
 	if err := parentProjGit.WorktreeRemove(ctx, wtProj.Path, gitutil.ForceOpt(force)); err != nil {
 		// Don't delete the directory out from under git if it only failed
@@ -968,7 +968,7 @@ func cleanupJiriMetadata(ctx context.Context, wtRoot string, pkgPaths []string) 
 }
 
 func getDirtyFiles(ctx context.Context, wtProj Project, allProjects Projects, pkgPaths []string) ([]string, error) {
-	wtGit := gitutil.New(ctx, gitutil.RootDirOpt(wtProj.Path))
+	wtGit := gitutil.New(gitutil.RootDirOpt(wtProj.Path))
 	items, err := wtGit.Status(ctx)
 	if err != nil {
 		return nil, err

@@ -107,7 +107,7 @@ func TestLocalProjects(t *testing.T) {
 
 		// Initialize empty git repository.  The commit is necessary, otherwise
 		// "git rev-parse main" fails.
-		git := gitutil.New(ctx, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(path))
+		git := gitutil.New(gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(path))
 		if err := git.Init(ctx, path); err != nil {
 			t.Fatal(err)
 		}
@@ -183,7 +183,7 @@ func TestLocalProjectWithConfig(t *testing.T) {
 		if err := os.MkdirAll(path, 0755); err != nil {
 			t.Fatal(err)
 		}
-		git := gitutil.New(ctx, gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(path))
+		git := gitutil.New(gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(path))
 		if err := git.Init(ctx, path); err != nil {
 			t.Fatal(err)
 		}

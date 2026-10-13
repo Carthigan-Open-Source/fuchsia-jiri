@@ -251,12 +251,12 @@ func (p *Project) relativizePaths(basepath string) error {
 }
 
 func (p *Project) AbsoluteGitDir(ctx context.Context) (string, error) {
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(p.Path))
 	return scm.AbsoluteGitDir(ctx)
 }
 
 func (p *Project) CommonGitDir(ctx context.Context) (string, error) {
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(p.Path))
 	return scm.CommonGitDir(ctx)
 }
 
@@ -699,7 +699,7 @@ func (p *Project) CacheDirPath(ctx context.Context) (string, error) {
 }
 
 func (p *Project) writeJiriRevisionFiles(ctx context.Context) error {
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(p.Path))
 	head := "refs/remotes/origin/main"
 	if p.Revision != "" && p.Revision != "HEAD" {
 		head = p.Revision
@@ -751,7 +751,7 @@ func (p *Project) setDefaultConfigs(ctx context.Context) error {
 		"submodule.recurse":       "false",
 		"fetch.recurseSubmodules": "false",
 	}
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(p.Path))
 	for k, v := range configs {
 		if err := scm.ConfigSetIfNeeded(ctx, k, v); err != nil {
 			return err
@@ -765,7 +765,7 @@ func (p *Project) setupDefaultPushTarget(ctx context.Context) error {
 		// Skip projects w/o gerrit host
 		return nil
 	}
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(p.Path))
 	defaultPushRefSpec := "HEAD:refs/for/main"
 	if err := scm.ConfigSetIfNeeded(ctx, "remote.origin.push", defaultPushRefSpec); err != nil {
 		return fmt.Errorf("not able to set remote.origin.push for project %s(%s) due to error: %v", p.Name, p.Path, err)
@@ -781,7 +781,7 @@ func (p *Project) setupDefaultPushTarget(ctx context.Context) error {
 }
 
 func (p *Project) setupPushURL(ctx context.Context) error {
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(p.Path))
 	targetURL := rewriteHTTPSToSSO(p.Remote)
 	if err := scm.ConfigSetIfNeeded(ctx, "remote.origin.pushurl", targetURL); err != nil {
 		return fmt.Errorf("not able to set remote.origin.pushurl for project %s(%s) due to error: %v", p.Name, p.Path, err)
@@ -791,7 +791,7 @@ func (p *Project) setupPushURL(ctx context.Context) error {
 }
 
 func (p *Project) IsOnJiriHead(ctx context.Context) (bool, error) {
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(p.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(p.Path))
 	jiriHead := "refs/remotes/origin/main"
 	var err error
 	if p.Revision != "" && p.Revision != "HEAD" {
@@ -1012,7 +1012,7 @@ func LoadSnapshotFile(ctx context.Context, snapshot string) (Projects, Hooks, Pa
 // reading the jiri project metadata located in a directory at the root of the
 // current repository.
 func CurrentProject(ctx context.Context) (*Project, error) {
-	gitDir, err := gitutil.New(ctx).CommonGitDir(ctx)
+	gitDir, err := gitutil.New().CommonGitDir(ctx)
 	if err != nil {
 		return nil, nil
 	}
@@ -1047,7 +1047,7 @@ func setProjectRevisions(ctx context.Context, projects Projects) (Projects, erro
 		g.Go(func() error {
 			defer func() { <-limit }()
 
-			scm := gitutil.New(ctx, gitutil.RootDirOpt(p.Path))
+			scm := gitutil.New(gitutil.RootDirOpt(p.Path))
 			revision, err := scm.CurrentRevision(ctx)
 			if err != nil {
 				return fmt.Errorf("Can't get revision for project %q: %v", p.Name, err)
@@ -1745,7 +1745,7 @@ func CleanupProjects(ctx context.Context, localProjects Projects, cleanupBranche
 // resetLocalProject checks out the detached_head, cleans up untracked files
 // and uncommitted changes, and optionally deletes all the branches except main.
 func resetLocalProject(ctx context.Context, local, remote Project, cleanupBranches bool) error {
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(local.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(local.Path))
 	headRev, err := GetHeadRevision(remote)
 	if err != nil {
 		return err
@@ -1788,7 +1788,7 @@ func IsLocalProject(ctx context.Context, path string) (bool, error) {
 	if _, err := os.Stat(dotGit); err != nil {
 		return false, nil
 	}
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(path))
+	scm := gitutil.New(gitutil.RootDirOpt(path))
 	gitDir, err := scm.CommonGitDir(ctx)
 	if err != nil {
 		return false, nil
@@ -1821,7 +1821,7 @@ func ProjectAtPath(ctx context.Context, path string) (Project, error) {
 	if evaluated, err := filepath.EvalSymlinks(path); err == nil {
 		path = evaluated
 	}
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(path))
+	scm := gitutil.New(gitutil.RootDirOpt(path))
 	gitDir, err := scm.CommonGitDir(ctx)
 	if err != nil {
 		return Project{}, err
@@ -1949,7 +1949,7 @@ func fetchAll(ctx context.Context, project Project) error {
 		return fmt.Errorf("project %q does not have a remote", project.Name)
 	}
 
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(project.Path))
 	remote := rewriteRemote(ctx, project.Remote)
 	r := remote
 	cachePath, err := project.CacheDirPath(ctx)
@@ -1996,7 +1996,7 @@ func checkoutHeadRevision(ctx context.Context, project Project, forceCheckout bo
 	if err != nil {
 		return err
 	}
-	git := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
+	git := gitutil.New(gitutil.RootDirOpt(project.Path))
 	opts := []gitutil.CheckoutOpt{
 		gitutil.DetachOpt(true),
 		gitutil.ForceOpt(forceCheckout),
@@ -2032,7 +2032,7 @@ func checkoutHeadRevision(ctx context.Context, project Project, forceCheckout bo
 }
 
 func tryRebase(ctx context.Context, project Project, branch string) (bool, error) {
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(project.Path))
 	if err := scm.Rebase(ctx, branch); err != nil {
 		// Abort even if the rebase failed because the command was
 		// canceled, rather than leaving the project mid-rebase.
@@ -2057,7 +2057,7 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 		return nil
 	}
 
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(project.Path))
 
 	if diff, err := scm.FilesWithUncommittedChanges(ctx); err != nil {
 		return fmt.Errorf("Cannot get uncommitted changes for project %q: %s", project.Name, err)
@@ -2264,7 +2264,7 @@ func setRemoteHeadRevisions(ctx context.Context, remoteProjects Projects, localP
 			for key := range keys {
 				local := localProjects[key]
 				remote := remoteProjects[key]
-				scm := gitutil.New(ctx, gitutil.RootDirOpt(local.Path))
+				scm := gitutil.New(gitutil.RootDirOpt(local.Path))
 				b := "main"
 				if remote.RemoteBranch != "" {
 					b = remote.RemoteBranch
@@ -2310,7 +2310,7 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 	}
 	errCacheCorruption := errors.New("git cache corrupted")
 	updateCache := func() error {
-		scm := gitutil.New(ctx, gitutil.RootDirOpt(dir))
+		scm := gitutil.New(gitutil.RootDirOpt(dir))
 		// Test if git cache is intact
 		var objectsDir string
 		if checkout.PartialCloneFilter(remote) != "" {
@@ -2410,11 +2410,11 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 		} else {
 			opts = append(opts, gitutil.BareOpt(true))
 		}
-		if err := gitutil.New(ctx).Clone(ctx, remote, dir, opts...); err != nil {
+		if err := gitutil.New().Clone(ctx, remote, dir, opts...); err != nil {
 			return err
 		}
 
-		git := gitutil.New(ctx, gitutil.RootDirOpt(dir))
+		git := gitutil.New(gitutil.RootDirOpt(dir))
 		if checkout.PartialCloneFilter(remote) != "" {
 			if err := git.Checkout(ctx, revision, gitutil.DetachOpt(true), gitutil.ForceOpt(true)); err != nil {
 				return err
@@ -2538,7 +2538,7 @@ func fetchLocalProjects(ctx context.Context, localProjects, remoteProjects Proje
 				defer wg.Done()
 
 				if sha1Re.MatchString(r.Revision) {
-					scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
+					scm := gitutil.New(gitutil.RootDirOpt(project.Path))
 					if scm.IsRevAvailable(ctx, r.Remote, r.Revision) {
 						log.Debugf(ctx, "Revision %s already available for project %s, skipping fetch", r.Revision, project.Name)
 						return
@@ -2850,7 +2850,7 @@ func getProjectStatus(ctx context.Context, ps Projects) ([]ProjectStatus, error)
 				if project.LocalConfig.Ignore || project.LocalConfig.NoUpdate {
 					continue
 				}
-				scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
+				scm := gitutil.New(gitutil.RootDirOpt(project.Path))
 				diff, err := scm.FilesWithUncommittedChanges(ctx)
 				if err != nil {
 					errs <- fmt.Errorf("Cannot get uncommitted changes for project %q: %s", project.Name, err)

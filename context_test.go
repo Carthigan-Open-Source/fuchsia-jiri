@@ -29,13 +29,17 @@ func TestFromContext(t *testing.T) {
 	}
 }
 
-func TestFromContextPanicsWithoutCheckout(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Errorf("CheckoutFromContext() didn't panic for a context with no Checkout")
-		}
-	}()
-	CheckoutFromContext(t.Context())
+func TestFromContextWithoutCheckout(t *testing.T) {
+	if got := CheckoutFromContext(t.Context()); got != nil {
+		t.Errorf("CheckoutFromContext(t.Context()) = %p, want nil", got)
+	}
+}
+
+func TestEnvVarsFallbackToOSEnviron(t *testing.T) {
+	t.Setenv("JIRI_TEST_ENVVARS_FALLBACK", "expected_val")
+	if got := EnvVars(t.Context())["JIRI_TEST_ENVVARS_FALLBACK"]; got != "expected_val" {
+		t.Errorf("EnvVars(t.Context())[JIRI_TEST_ENVVARS_FALLBACK] = %q, want %q", got, "expected_val")
+	}
 }
 
 func TestWithStdoutAndStderr(t *testing.T) {

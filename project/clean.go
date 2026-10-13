@@ -39,7 +39,7 @@ func Clean(ctx context.Context, root string) error {
 			return err
 		}
 
-		git := gitutil.New(ctx, gitutil.RootDirOpt(proj.Path))
+		git := gitutil.New(gitutil.RootDirOpt(proj.Path))
 
 		dirty, err := git.IsDirty(ctx)
 		if err != nil {

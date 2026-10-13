@@ -318,7 +318,7 @@ func (c *patchCmd) run(ctx context.Context, args []string) error {
 
 // patchProject checks out the given change.
 func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref, branch, remote string) (bool, error) {
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(local.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(local.Path))
 	if !c.detachedHead {
 		if branch == "" {
 			cl, ps, err := gerrit.ParseRefString(ref)
@@ -447,13 +447,13 @@ func (c *patchCmd) patchProject(ctx context.Context, local project.Project, ref,
 // rebaseProject rebases one branch of a project on top of a remote branch.
 func (c *patchCmd) rebaseProject(ctx context.Context, project project.Project, branch, remoteBranch string) error {
 	log.Infof(ctx, "Rebasing branch %s in project %s(%s)\n", branch, project.Name, project.Path)
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(project.Path))
 	name, email, err := scm.UserInfoForCommit(ctx, "HEAD")
 	if err != nil {
 		return fmt.Errorf("Rebase: cannot get user info for HEAD: %s", err)
 	}
 	// TODO: provide a way to set username and email
-	scm = gitutil.New(ctx, gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
+	scm = gitutil.New(gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
 	if err := scm.FetchRefspec(ctx, "origin", remoteBranch); err != nil {
 		log.Errorf(ctx, "Not able to fetch branch %q: %s", remoteBranch, err)
 		jiri.IncrementFailures(ctx)
@@ -475,12 +475,12 @@ func (c *patchCmd) rebaseProject(ctx context.Context, project project.Project, b
 // rebaseProjectWRevision rebases one branch of a project on top of a revision.
 func (c *patchCmd) rebaseProjectWRevision(ctx context.Context, project project.Project, branch, revision string) error {
 	log.Infof(ctx, "Rebasing branch %s in project %s(%s)\n", branch, project.Name, project.Path)
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(project.Path))
 	name, email, err := scm.UserInfoForCommit(ctx, "HEAD")
 	if err != nil {
 		return fmt.Errorf("Rebase: cannot get user info for HEAD: %s", err)
 	}
-	scm = gitutil.New(ctx, gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
+	scm = gitutil.New(gitutil.UserNameOpt(name), gitutil.UserEmailOpt(email), gitutil.RootDirOpt(project.Path))
 	if err := scm.Fetch(ctx, "origin", gitutil.PruneOpt(true)); err != nil {
 		log.Errorf(ctx, "Not able to fetch origin: %v", err)
 		jiri.IncrementFailures(ctx)

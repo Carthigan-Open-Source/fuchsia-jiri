@@ -13,7 +13,6 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
-	"go.fuchsia.dev/jiri/jiritest/xtest"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -567,7 +566,7 @@ func TestUpdateInWorktree(t *testing.T) {
 
 func checkJiriRevFiles(t *testing.T, p project.Project) {
 	t.Helper()
-	g := gitutil.New(xtest.NewContext(t), gitutil.RootDirOpt(p.Path))
+	g := gitutil.New(gitutil.RootDirOpt(p.Path))
 
 	gitDir, err := g.AbsoluteGitDir(t.Context())
 	if err != nil {
@@ -661,7 +660,7 @@ func TestUpdateUniverseSimple(t *testing.T) {
 		if !fileExists(t, p.Path) {
 			t.Fatalf("expected project to exist at path %q but none found", p.Path)
 		}
-		if branches, _, err := gitutil.New(xtest.NewContext(t), gitutil.RootDirOpt(p.Path)).GetBranches(t.Context()); err != nil {
+		if branches, _, err := gitutil.New(gitutil.RootDirOpt(p.Path)).GetBranches(t.Context()); err != nil {
 			t.Fatal(err)
 		} else if len(branches) != 0 {
 			t.Fatalf("expected project %s(%s) to contain no branches but it contains %s", p.Name, p.Path, branches)
@@ -704,8 +703,7 @@ func TestUpdateUniverseWhenLocalTracksLocal(t *testing.T) {
 	jiri("update", "-gc=false")
 
 	projPath := filepath.Join(root, "path-1")
-	ctx := xtest.NewContext(t)
-	gitLocal := gitutil.New(ctx, gitutil.RootDirOpt(projPath))
+	gitLocal := gitutil.New(gitutil.RootDirOpt(projPath))
 	if err := gitLocal.CreateBranchWithUpstream(t.Context(), "A", "origin/main"); err != nil {
 		t.Fatal(err)
 	}
@@ -765,8 +763,7 @@ func TestUpdateUniverseWhenLocalTracksEachOther(t *testing.T) {
 	jiri("update", "-gc=false")
 
 	projPath := filepath.Join(root, "path-1")
-	ctx := xtest.NewContext(t)
-	gitLocal := gitutil.New(ctx, gitutil.RootDirOpt(projPath))
+	gitLocal := gitutil.New(gitutil.RootDirOpt(projPath))
 	if err := gitLocal.CreateBranch(t.Context(), "A"); err != nil {
 		t.Fatal(err)
 	}
@@ -2461,7 +2458,7 @@ func testLocalBranchesAreUpdated(t *testing.T, shouldLocalBeOnABranch, rebaseAll
 	}
 	jiri(args...)
 
-	gitLocal := gitutil.New(xtest.NewContext(t), gitutil.RootDirOpt(projPath))
+	gitLocal := gitutil.New(gitutil.RootDirOpt(projPath))
 	if shouldLocalBeOnABranch && !gitLocal.IsOnBranch(t.Context()) {
 		t.Fatalf("local repo should be on the branch after update")
 	} else if !shouldLocalBeOnABranch && gitLocal.IsOnBranch(t.Context()) {

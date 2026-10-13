@@ -23,16 +23,10 @@ func WithCheckout(ctx context.Context, c *Checkout) context.Context {
 	return context.WithValue(ctx, checkoutContextKey{}, c)
 }
 
-// CheckoutFromContext returns the Checkout attached to ctx by WithCheckout.
-//
-// It panics if ctx has no Checkout, since every jiri code path that takes a
-// ctx is expected to run within a jiri command invocation, and silently
-// falling back to a zero-value Checkout would hide bugs.
+// CheckoutFromContext returns the Checkout attached to ctx by WithCheckout,
+// or nil if ctx has no Checkout attached.
 func CheckoutFromContext(ctx context.Context) *Checkout {
-	c, ok := ctx.Value(checkoutContextKey{}).(*Checkout)
-	if !ok || c == nil {
-		panic("jiri.CheckoutFromContext: context has no *jiri.Checkout attached; use jiri.WithCheckout")
-	}
+	c, _ := ctx.Value(checkoutContextKey{}).(*Checkout)
 	return c
 }
 
@@ -139,9 +133,13 @@ func Stderr(ctx context.Context) io.Writer {
 }
 
 // EnvVars returns the environment variables that subprocesses should run
-// with. Callers must not modify the returned map.
+// with. If ctx has no cmdline.Env attached, it falls back to the OS
+// environment. Callers must not modify the returned map.
 func EnvVars(ctx context.Context) map[string]string {
-	return cmdlineEnv(ctx).Vars
+	if env := cmdline.EnvFromContext(ctx); env != nil {
+		return env.Vars
+	}
+	return envvar.SliceToMap(os.Environ())
 }
 
 // WithStdout returns a copy of ctx whose standard output stream is w.

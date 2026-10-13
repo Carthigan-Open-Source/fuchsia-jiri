@@ -300,39 +300,44 @@ func WithLogger(ctx context.Context, l *Logger) context.Context {
 	return context.WithValue(ctx, loggerContextKey{}, l)
 }
 
-// FromContext returns the Logger attached to ctx by WithLogger.
-//
-// It panics if ctx has no Logger, since jiri always attaches one when it
-// starts a command, and silently dropping log messages would hide bugs.
+// FromContext returns the Logger attached to ctx by WithLogger, or nil if ctx
+// has no Logger attached.
 func FromContext(ctx context.Context) *Logger {
-	l, ok := ctx.Value(loggerContextKey{}).(*Logger)
-	if !ok || l == nil {
-		panic("log.FromContext: context has no *log.Logger attached; use log.WithLogger")
-	}
+	l, _ := ctx.Value(loggerContextKey{}).(*Logger)
 	return l
 }
 
-// Infof logs at InfoLevel using the Logger attached to ctx.
+// Infof logs at InfoLevel using the Logger attached to ctx, if any.
 func Infof(ctx context.Context, format string, a ...any) {
-	FromContext(ctx).Infof(format, a...)
+	if l := FromContext(ctx); l != nil {
+		l.Infof(format, a...)
+	}
 }
 
-// Debugf logs at DebugLevel using the Logger attached to ctx.
+// Debugf logs at DebugLevel using the Logger attached to ctx, if any.
 func Debugf(ctx context.Context, format string, a ...any) {
-	FromContext(ctx).Debugf(format, a...)
+	if l := FromContext(ctx); l != nil {
+		l.Debugf(format, a...)
+	}
 }
 
-// Tracef logs at TraceLevel using the Logger attached to ctx.
+// Tracef logs at TraceLevel using the Logger attached to ctx, if any.
 func Tracef(ctx context.Context, format string, a ...any) {
-	FromContext(ctx).Tracef(format, a...)
+	if l := FromContext(ctx); l != nil {
+		l.Tracef(format, a...)
+	}
 }
 
-// Warningf logs at WarningLevel using the Logger attached to ctx.
+// Warningf logs at WarningLevel using the Logger attached to ctx, if any.
 func Warningf(ctx context.Context, format string, a ...any) {
-	FromContext(ctx).Warningf(format, a...)
+	if l := FromContext(ctx); l != nil {
+		l.Warningf(format, a...)
+	}
 }
 
-// Errorf logs at ErrorLevel using the Logger attached to ctx.
+// Errorf logs at ErrorLevel using the Logger attached to ctx, if any.
 func Errorf(ctx context.Context, format string, a ...any) {
-	FromContext(ctx).Errorf(format, a...)
+	if l := FromContext(ctx); l != nil {
+		l.Errorf(format, a...)
+	}
 }

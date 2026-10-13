@@ -59,13 +59,10 @@ func (ge GitError) Error() string {
 }
 
 type Git struct {
-	offloadPackfiles bool
-	logger           *log.Logger
-	environ          map[string]string
-	opts             map[string]string
-	rootDir          string
-	userName         string
-	userEmail        string
+	opts      map[string]string
+	rootDir   string
+	userName  string
+	userEmail string
 }
 
 type gitOpt interface {
@@ -103,9 +100,8 @@ const (
 )
 
 // New is the Git factory.
-func New(ctx context.Context, opts ...gitOpt) *Git {
-	checkout := jiri.CheckoutFromContext(ctx)
-	rootDir := checkout.Cwd
+func New(opts ...gitOpt) *Git {
+	rootDir := ""
 	userName := ""
 	userEmail := ""
 	env := map[string]string{}
@@ -138,14 +134,21 @@ func New(ctx context.Context, opts ...gitOpt) *Git {
 	}
 
 	return &Git{
-		offloadPackfiles: checkout.OffloadPackfiles,
-		logger:           log.FromContext(ctx),
-		environ:          jiri.EnvVars(ctx),
-		opts:             env,
-		rootDir:          rootDir,
-		userName:         userName,
-		userEmail:        userEmail,
+		opts:      env,
+		rootDir:   rootDir,
+		userName:  userName,
+		userEmail: userEmail,
 	}
+}
+
+func (g *Git) dir(ctx context.Context) string {
+	if g.rootDir != "" {
+		return g.rootDir
+	}
+	if checkout := jiri.CheckoutFromContext(ctx); checkout != nil {
+		return checkout.Cwd
+	}
+	return ""
 }
 
 // RootDir returns the root directory of the git repository.
@@ -232,7 +235,7 @@ func (g *Git) RefreshIndex(ctx context.Context) error {
 		if exitError, ok := err.(*exec.ExitError); ok && exitError.ExitCode() == 1 {
 			return nil
 		}
-		return Error(stdout.String(), stderr.String(), err, g.rootDir, "update-index", "--refresh")
+		return Error(stdout.String(), stderr.String(), err, g.dir(ctx), "update-index", "--refresh")
 	}
 	return nil
 }
@@ -311,7 +314,7 @@ func (g *Git) IsRevAvailable(ctx context.Context, remote, rev string) bool {
 		return false
 	}
 	// Ensure the revision is present.
-	if checkout.PartialCloneFilter(remote) != "" {
+	if checkout != nil && checkout.PartialCloneFilter(remote) != "" {
 		currentRevision, err := g.CurrentRevision(ctx)
 		if err != nil {
 			log.Errorf(ctx, "could not get current revision\n")
@@ -509,7 +512,7 @@ func (g *Git) OneLineLog(ctx context.Context, rev string) (string, error) {
 		return "", err
 	}
 	if got, want := len(out), 1; got != want {
-		g.logger.Warningf("wanted one line log, got %d line log: %q", got, out)
+		log.Warningf(ctx, "wanted one line log, got %d line log: %q", got, out)
 	}
 	return out[0], nil
 }
@@ -678,7 +681,7 @@ func (g *Git) CurrentGitHooksPath(ctx context.Context) (string, error) {
 	if filepath.IsAbs(hooksPath) {
 		return hooksPath, nil
 	}
-	return filepath.Join(g.rootDir, hooksPath), nil
+	return filepath.Join(g.dir(ctx), hooksPath), nil
 }
 
 // CurrentRevision returns the current revision.
@@ -851,7 +854,7 @@ func (g *Git) Status(ctx context.Context, args ...string) ([]StatusItem, error) 
 	cmdArgs = append(cmdArgs, args...)
 	var stdout, stderr bytes.Buffer
 	if err := g.runGit(ctx, &stdout, &stderr, cmdArgs...); err != nil {
-		return nil, Error(stdout.String(), stderr.String(), err, g.rootDir, cmdArgs...)
+		return nil, Error(stdout.String(), stderr.String(), err, g.dir(ctx), cmdArgs...)
 	}
 
 	var items []StatusItem
@@ -907,7 +910,7 @@ func (g *Git) FilesWithUncommittedChanges(ctx context.Context) ([]string, error)
 func (g *Git) IsDirty(ctx context.Context) (bool, error) {
 	var stdout, stderr bytes.Buffer
 	if err := g.runGit(ctx, &stdout, &stderr, "--no-optional-locks", "status", "--porcelain"); err != nil {
-		return false, Error(stdout.String(), stderr.String(), err, g.rootDir, "--no-optional-locks", "status", "--porcelain")
+		return false, Error(stdout.String(), stderr.String(), err, g.dir(ctx), "--no-optional-locks", "status", "--porcelain")
 	}
 	return stdout.Len() > 0, nil
 }
@@ -945,7 +948,7 @@ func (g *Git) BranchExists(ctx context.Context, branch string) (bool, error) {
 	args := []string{"rev-parse", "--verify", "--quiet", branch}
 	err := g.runGit(ctx, &stdout, &stderr, args...)
 	if err != nil && stderr.String() != "" {
-		return false, Error(stdout.String(), stderr.String(), err, g.rootDir, args...)
+		return false, Error(stdout.String(), stderr.String(), err, g.dir(ctx), args...)
 	}
 	return stdout.String() != "", nil
 }
@@ -1213,7 +1216,7 @@ func (g *Git) CherryPickAbort(ctx context.Context) error {
 		return err
 	}
 	path := "CHERRY_PICK_HEAD"
-	if g.rootDir != "" {
+	if g.dir(ctx) != "" {
 		path = filepath.Join(gitDir, path)
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -1260,7 +1263,7 @@ func (g *Git) ConfigGetKey(ctx context.Context, key string) (string, error) {
 		return "", err
 	}
 	if got, want := len(out), 1; got != want {
-		g.logger.Warningf("wanted one config value, got %d values: %q", got, out)
+		log.Warningf(ctx, "wanted one config value, got %d values: %q", got, out)
 	}
 	return out[0], nil
 }
@@ -1485,7 +1488,7 @@ func (g *Git) Version(ctx context.Context) (int, int, error) {
 func (g *Git) run(ctx context.Context, args ...string) error {
 	var stdout, stderr bytes.Buffer
 	if err := g.runGit(ctx, &stdout, &stderr, args...); err != nil {
-		return Error(stdout.String(), stderr.String(), err, g.rootDir, args...)
+		return Error(stdout.String(), stderr.String(), err, g.dir(ctx), args...)
 	}
 	return nil
 }
@@ -1501,7 +1504,7 @@ func trimOutput(o string) []string {
 func (g *Git) runOutput(ctx context.Context, args ...string) ([]string, error) {
 	var stdout, stderr bytes.Buffer
 	if err := g.runGit(ctx, &stdout, &stderr, args...); err != nil {
-		return nil, Error(stdout.String(), stderr.String(), err, g.rootDir, args...)
+		return nil, Error(stdout.String(), stderr.String(), err, g.dir(ctx), args...)
 	}
 	return trimOutput(stdout.String()), nil
 }
@@ -1526,18 +1529,19 @@ func (g *Git) runGit(ctx context.Context, stdout, stderr io.Writer, args ...stri
 	// fetch recursion enabled globally.
 	config["submodule.recurse"] = "false"
 	config["fetch.recurseSubmodules"] = "false"
-	if g.offloadPackfiles {
+	if checkout := jiri.CheckoutFromContext(ctx); checkout != nil && checkout.OffloadPackfiles {
 		config["fetch.uriprotocols"] = "https"
 	}
 
 	var outbuf bytes.Buffer
 	var errbuf bytes.Buffer
+	dir := g.dir(ctx)
 	command := osutil.CommandContext(ctx, gitBin(), args...)
-	command.Dir = g.rootDir
+	command.Dir = dir
 	command.Stdin = os.Stdin
 	command.Stdout = io.MultiWriter(stdout, &outbuf)
 	command.Stderr = io.MultiWriter(stderr, &errbuf)
-	env := envvar.MergeMaps(g.opts, g.environ)
+	env := envvar.MergeMaps(g.opts, jiri.EnvVars(ctx))
 	// Make sure not to apply config overrides for the "git config" command so
 	// we read/write the actual configuration files instead of seeing the
 	// overridden values.
@@ -1560,8 +1564,7 @@ func (g *Git) runGit(ctx context.Context, stdout, stderr io.Writer, args ...stri
 	// running the commands directly.
 	env["GIT_ADVICE"] = "0"
 	command.Env = envvar.MapToSlice(env)
-	dir := g.rootDir
-	g.logger.Tracef("Run: git %s (%s)", strings.Join(args, " "), dir)
+	log.Tracef(ctx, "Run: git %s (%s)", strings.Join(args, " "), dir)
 	err := command.Run()
 	exitCode := 0
 	if err != nil {
@@ -1569,7 +1572,7 @@ func (g *Git) runGit(ctx context.Context, stdout, stderr io.Writer, args ...stri
 			exitCode = exitError.ExitCode()
 		}
 	}
-	g.logger.Tracef("Finished: git %s (%s), \nstdout: %s\nstderr: %s\nexit code: %v\n", strings.Join(args, " "), dir, outbuf.String(), errbuf.String(), exitCode)
+	log.Tracef(ctx, "Finished: git %s (%s), \nstdout: %s\nstderr: %s\nexit code: %v\n", strings.Join(args, " "), dir, outbuf.String(), errbuf.String(), exitCode)
 	return err
 }
 

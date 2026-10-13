@@ -1266,7 +1266,7 @@ func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
 				if cmdCtx.Err() != nil {
 					err = cmdCtx.Err()
 				}
-				scm := gitutil.New(ctx, gitutil.RootDirOpt(filepath.Dir(filepath.Dir(cmdLine))))
+				scm := gitutil.New(gitutil.RootDirOpt(filepath.Dir(filepath.Dir(cmdLine))))
 				revision, err2 := scm.CurrentRevisionOfBranch(ctx, "HEAD")
 				if err2 == nil {
 					log.Debugf(ctx, "  Invoked hook(%v) for project %q on revision %q", hook.Name, hook.ProjectName, revision)
@@ -1398,7 +1398,7 @@ func applyGitHooks(ctx context.Context, ops []operation) error {
 			continue
 		}
 		// Dynamically find githook directory.
-		scm := gitutil.New(ctx, gitutil.RootDirOpt(op.Project().Path))
+		scm := gitutil.New(gitutil.RootDirOpt(op.Project().Path))
 		gitHooksDstDir, err := scm.CurrentGitHooksPath(ctx)
 		if err != nil {
 			return err

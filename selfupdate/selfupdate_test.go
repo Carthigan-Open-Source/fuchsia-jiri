@@ -16,7 +16,6 @@ import (
 
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
-	"go.fuchsia.dev/jiri/jiritest/xtest"
 )
 
 func TestMain(m *testing.M) {
@@ -26,10 +25,10 @@ func TestMain(m *testing.M) {
 
 func TestGetCurrentCommit(t *testing.T) {
 	t.Parallel()
-	ctx := xtest.NewContext(t)
+	ctx := t.Context()
 	repoDir := t.TempDir()
 
-	g := gitutil.New(ctx, gitutil.RootDirOpt(repoDir))
+	g := gitutil.New(gitutil.RootDirOpt(repoDir))
 	if err := g.Init(ctx, repoDir); err != nil {
 		t.Fatal(err)
 	}

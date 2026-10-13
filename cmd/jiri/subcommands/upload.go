@@ -129,7 +129,7 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 		}
 		currentBranch = c.branch
 	} else {
-		scm := gitutil.New(ctx, gitutil.RootDirOpt(p.Path))
+		scm := gitutil.New(gitutil.RootDirOpt(p.Path))
 		if !scm.IsOnBranch(ctx) {
 			if c.multipart {
 				return fmt.Errorf("Current project is not on any branch. Multipart uploads require project to be on a branch.")
@@ -158,7 +158,7 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 	}
 	if c.multipart {
 		for _, project := range localProjects {
-			scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
+			scm := gitutil.New(gitutil.RootDirOpt(project.Path))
 			if scm.IsOnBranch(ctx) {
 				branch, err := scm.CurrentBranchName(ctx)
 				if err != nil {
@@ -187,14 +187,14 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 		return err
 	}
 	for _, project := range projectsToProcess {
-		scm := gitutil.New(ctx, gitutil.RootDirOpt(project.Path))
+		scm := gitutil.New(gitutil.RootDirOpt(project.Path))
 		relativePath, err := filepath.Rel(cwd, project.Path)
 		if err != nil {
 			// Just use the full path if an error occurred.
 			relativePath = project.Path
 		}
 		if c.rebase {
-			if changes, err := gitutil.New(ctx, gitutil.RootDirOpt(project.Path)).HasUncommittedChanges(ctx); err != nil {
+			if changes, err := gitutil.New(gitutil.RootDirOpt(project.Path)).HasUncommittedChanges(ctx); err != nil {
 				return err
 			} else if changes {
 				return fmt.Errorf("Project %s(%s) has uncommitted changes, please commit them or stash them. Cannot rebase before pushing.", project.Name, relativePath)
@@ -238,7 +238,7 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 	// Rebase all projects before pushing
 	if c.rebase {
 		for _, gerritPushOption := range gerritPushOptions {
-			scm := gitutil.New(ctx, gitutil.RootDirOpt(gerritPushOption.Project.Path))
+			scm := gitutil.New(gitutil.RootDirOpt(gerritPushOption.Project.Path))
 			if err := scm.Fetch(ctx, "origin"); err != nil {
 				return err
 			}

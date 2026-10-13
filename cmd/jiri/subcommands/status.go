@@ -129,7 +129,7 @@ func (c *statusCmd) run(ctx context.Context, args []string) error {
 			continue
 		}
 		revisionMessage := ""
-		git := gitutil.New(ctx, gitutil.RootDirOpt(state.Project.Path))
+		git := gitutil.New(gitutil.RootDirOpt(state.Project.Path))
 		currentLog, err := git.OneLineLog(ctx, state.CurrentBranch.Revision)
 		if err != nil {
 			log.Errorf(ctx, "%s :%s\n\n", errorMsg, err)
@@ -187,7 +187,7 @@ func (c *statusCmd) getStatus(ctx context.Context, local project.Project, remote
 	var extraCommits []string
 	headRev := ""
 	changes := ""
-	scm := gitutil.New(ctx, gitutil.RootDirOpt(local.Path))
+	scm := gitutil.New(gitutil.RootDirOpt(local.Path))
 	var err error
 	if c.changes {
 		changes, err = scm.ShortStatus(ctx)
