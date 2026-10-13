@@ -1097,20 +1097,23 @@ func relocateMovedWorktreeProjects(ctx context.Context, parentCheckout *jiri.Che
 			return fmt.Errorf("checking worktree project path %s: %w", prevProj.Path, err)
 		}
 
+		// Edge case: the manifest may move a project into a subdirectory of its
+		// old path (e.g. third_party/foo -> third_party/foo/foo) or up into its
+		// parent, so the destination may exist and contain (or be inside) the
+		// project. Validate and move like `jiri update` does in the parent: via a
+		// swap directory, since a directory can't be renamed into itself.
 		newWtProjPath := filepath.Join(checkout.Root, relParentPath)
 		if err := checkMoveDestination(prevProj.Path, newWtProjPath); err != nil {
 			return fmt.Errorf("cannot move worktree project %s from %s to %s: %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
 		}
-
-		// Repair bidirectional gitlinks between worktree and parent.
-		if err := repairWorktreeGitLink(prevProj.Path, newWtProjPath, parentProj.Path); err != nil {
-			return fmt.Errorf("repairing gitlink for project %s (%s -> %s): %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
-		}
-
-		// Rename directory in the worktree to the new path using renameDir (via swap
-		// directory) so moves into a subdirectory or parent of the old path succeed.
 		if err := renameDir(ctx, prevProj.Path, newWtProjPath); err != nil {
 			return fmt.Errorf("renaming worktree project %s directory from %s to %s: %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
+		}
+
+		// Repair bidirectional gitlinks between worktree and parent. Do this only
+		// after the move succeeds, so a failed move leaves consistent links.
+		if err := repairWorktreeGitLink(newWtProjPath, parentProj.Path); err != nil {
+			return fmt.Errorf("repairing gitlink for project %s (%s -> %s): %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
 		}
 
 		log.Debugf(ctx, "Moved worktree project %s from %s to %s and repaired gitlink", prevProj.Name, prevProj.Path, newWtProjPath)
@@ -1134,8 +1137,8 @@ func relocateMovedWorktreeProjects(ctx context.Context, parentCheckout *jiri.Che
 //	<wt_proj_path>/.git
 //
 // Both files must be updated so Git commands in both the worktree and parent can
-// locate each other.
-func repairWorktreeGitLink(wtProjPath, wtProjNewPath, parentProjPath string) error {
+// locate each other. Call this after moving the worktree project to wtProjPath.
+func repairWorktreeGitLink(wtProjPath, parentProjPath string) error {
 	dotGitPath := filepath.Join(wtProjPath, ".git")
 	contentBytes, err := os.ReadFile(dotGitPath)
 	if err != nil {
@@ -1173,7 +1176,7 @@ func repairWorktreeGitLink(wtProjPath, wtProjNewPath, parentProjPath string) err
 
 	// Update the parent's gitdir file to point to the worktree's new .git location.
 	parentGitDirFile := filepath.Join(newGitDir, "gitdir")
-	newWtGitDir := filepath.Join(wtProjNewPath, ".git")
+	newWtGitDir := filepath.Join(wtProjPath, ".git")
 	if err := os.WriteFile(parentGitDirFile, []byte(newWtGitDir+"\n"), 0o644); err != nil {
 		return fmt.Errorf("writing parent gitdir file %s: %w", parentGitDirFile, err)
 	}

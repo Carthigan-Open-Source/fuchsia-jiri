@@ -405,11 +405,27 @@ func TestWorktreeSyncSubdirPathChange(t *testing.T) {
 		t.Fatal("Expected subproj at subdirectory path in parent")
 	}
 
+	// A stray directory at the destination, inside the project, must not block
+	// the move.
+	if err := os.Mkdir(filepath.Join(wtDir, "third_party", "markupsafe", "markupsafe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	jiri("worktree", "sync", wtDir)
 	if !fileExists(t, filepath.Join(wtDir, "third_party", "markupsafe", "markupsafe", "foo.txt")) {
 		t.Fatal("Expected subproj at subdirectory path in worktree")
 	}
 	runSubprocess(t, filepath.Join(wtDir, "third_party", "markupsafe", "markupsafe"), "git", "rev-parse", "HEAD")
+	// The gitlinks are repaired in both directions, so the parent lists the
+	// worktree at its new path.
+	newWtPath := filepath.Join(wtDir, "third_party", "markupsafe", "markupsafe")
+	if out := runSubprocess(t, filepath.Join(root, "third_party", "markupsafe", "markupsafe"), "git", "worktree", "list", "--porcelain"); !strings.Contains(out, "worktree "+newWtPath+"\n") {
+		t.Errorf("Expected parent to list worktree %s, got:\n%s", newWtPath, out)
+	}
+	// The stray directory moved along inside the project; remove it so the
+	// move back up leaves nothing at the old subdirectory path.
+	if err := os.Remove(filepath.Join(newWtPath, "markupsafe")); err != nil {
+		t.Fatal(err)
+	}
 
 	// Move project back up to its parent directory.
 	manifest.Projects[1].Path = "third_party/markupsafe"
