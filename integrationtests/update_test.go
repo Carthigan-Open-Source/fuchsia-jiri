@@ -1014,6 +1014,172 @@ func TestLoadManifestFileRecursiveImport(t *testing.T) {
 	jiri("project")
 }
 
+func TestUpdateMissingImportRevision(t *testing.T) {
+	t.Parallel()
+
+	remoteManifestDir := t.TempDir()
+	setupGitRepo(t, remoteManifestDir, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "remotemanifest",
+					Path:   "remotemanifest",
+					Remote: remoteManifestDir,
+				},
+			},
+		},
+	})
+	rev := currentRevision(t, remoteManifestDir)
+
+	manifestRemote := t.TempDir()
+	manifest := project.Manifest{
+		Imports: []project.Import{
+			{
+				Name:     "remotemanifest",
+				Remote:   remoteManifestDir,
+				Manifest: "manifest",
+				Revision: rev,
+			},
+		},
+		Projects: []project.Project{
+			{
+				Name:   "manifest",
+				Path:   "manifest",
+				Remote: manifestRemote,
+			},
+		},
+	}
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": manifest,
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	missingRev := "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+	manifest.Imports[0].Revision = missingRev
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": manifest,
+	})
+
+	stderr := jiriMustFail(t, root, "update", "-gc=false")
+	want := "revision " + missingRev + " not found"
+	if !strings.Contains(stderr, want) {
+		t.Fatalf("expected error containing %q, got: %s", want, stderr)
+	}
+}
+
+func TestUpdateMissingProjectRevision(t *testing.T) {
+	t.Parallel()
+
+	subprojRemote := t.TempDir()
+	setupGitRepo(t, subprojRemote, map[string]any{
+		"README": "initial readme",
+	})
+	rev := currentRevision(t, subprojRemote)
+
+	manifestRemote := t.TempDir()
+	manifest := project.Manifest{
+		Projects: []project.Project{
+			{
+				Name:   "manifest",
+				Path:   "manifest",
+				Remote: manifestRemote,
+			},
+			{
+				Name:     "subproj",
+				Path:     "subproj",
+				Remote:   subprojRemote,
+				Revision: rev,
+			},
+		},
+	}
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": manifest,
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	missingRev := "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+	manifest.Projects[1].Revision = missingRev
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": manifest,
+	})
+
+	stderr := jiriMustFail(t, root, "update", "-gc=false")
+	want := "revision " + missingRev + " not found"
+	if !strings.Contains(stderr, want) {
+		t.Fatalf("expected error containing %q, got: %s", want, stderr)
+	}
+}
+
+func TestLoadManifestFileMissingRevision(t *testing.T) {
+	t.Parallel()
+
+	remoteManifestDir := t.TempDir()
+	setupGitRepo(t, remoteManifestDir, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "remotemanifest",
+					Path:   "remotemanifest",
+					Remote: remoteManifestDir,
+				},
+			},
+		},
+	})
+	rev := currentRevision(t, remoteManifestDir)
+
+	manifestRemote := t.TempDir()
+	manifest := project.Manifest{
+		Imports: []project.Import{
+			{
+				Name:     "remotemanifest",
+				Remote:   remoteManifestDir,
+				Manifest: "manifest",
+				Revision: rev,
+			},
+		},
+		Projects: []project.Project{
+			{
+				Name:   "manifest",
+				Path:   "manifest",
+				Remote: manifestRemote,
+			},
+		},
+	}
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": manifest,
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	missingRev := "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+	manifest.Imports[0].Revision = missingRev
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": manifest,
+	})
+	runSubprocess(t, filepath.Join(root, "manifest"), "git", "fetch", "origin")
+	for _, repo := range []string{"manifest", "remotemanifest"} {
+		if err := os.Remove(filepath.Join(root, repo, ".git", "JIRI_HEAD")); err != nil {
+			t.Fatalf("Remove(JIRI_HEAD) failed: %s", err)
+		}
+	}
+
+	stderr := jiriMustFail(t, root, "project", "-list-remote-projects")
+	want := "revision " + missingRev + " could not be found"
+	if !strings.Contains(stderr, want) {
+		t.Fatalf("expected error containing %q, got: %s", want, stderr)
+	}
+}
 func TestProjectUpdateWhenIgnore(t *testing.T) {
 	t.Parallel()
 
@@ -2165,7 +2331,7 @@ func TestTagNotContainedInBranch(t *testing.T) {
 		},
 	})
 
-	jiriMustFail(t, root, "update", "-gc=false")
+	jiri("update", "-gc=false")
 
 	localRev := currentRevision(t, filepath.Join(root, "path-1"))
 	if file1CommitRev != localRev {

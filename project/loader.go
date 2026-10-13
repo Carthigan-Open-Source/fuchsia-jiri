@@ -497,8 +497,12 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 			return m, err
 		}
 		// repoPath != ""
-		s, err := gitutil.New(ctx, gitutil.RootDirOpt(repoPath)).Show(ctx, ref, file)
+		scm := gitutil.New(ctx, gitutil.RootDirOpt(repoPath))
+		s, err := scm.Show(ctx, ref, file)
 		if err != nil {
+			if _, revErr := scm.Show(ctx, ref, ""); revErr != nil && ctx.Err() == nil {
+				return nil, fmt.Errorf("Unable to get manifest file %s from %s: revision %s could not be found (%w)", file, repoPath, ref, err)
+			}
 			return nil, fmt.Errorf("Unable to get manifest file for %s %s:%s:error(%s)", repoPath, ref, file, err)
 		}
 		m, err := ManifestFromBytes([]byte(s))

@@ -307,7 +307,7 @@ func (g *Git) GetAllBranchesInfo(ctx context.Context) ([]Branch, error) {
 func (g *Git) IsRevAvailable(ctx context.Context, remote, rev string) bool {
 	checkout := jiri.CheckoutFromContext(ctx)
 	// If it wants HEAD, always fetch.
-	if rev == "HEAD" {
+	if rev == "" || rev == "HEAD" {
 		return false
 	}
 	// Ensure the revision is present.

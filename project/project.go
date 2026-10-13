@@ -1973,7 +1973,7 @@ func fetchAll(ctx context.Context, project Project) error {
 	if project.HistoryDepth > 0 {
 		opts = append(opts, gitutil.DepthOpt(project.HistoryDepth), gitutil.UpdateShallowOpt(true))
 	}
-	return fetch(ctx, project.Path, "origin", opts...)
+	return fetchRevision(ctx, project.Path, "origin", "", project.Revision, opts...)
 }
 
 func GetHeadRevision(project Project) (string, error) {
@@ -2006,34 +2006,28 @@ func checkoutHeadRevision(ctx context.Context, project Project, forceCheckout bo
 	if initCheckoutErr == nil {
 		return nil
 	}
+	if ctx.Err() != nil {
+		return initCheckoutErr
+	}
 	log.Debugf(ctx, "Initial checkout of %s to head revision %s failed, falling back to fetch: %v", project.Name, revision, initCheckoutErr)
 
-	// Primary fallback: If the checkout failed and it's a pinned revision,
-	// assume that we don't have the revision fetched locally and try to fetch
-	// it.
+	// If the checkout failed and it's a pinned revision, assume that we don't
+	// have the revision fetched locally and try to fetch it.
 	if project.Revision == "" || project.Revision == "HEAD" {
 		return fmt.Errorf("failed to checkout revision %s for project %s: %w", revision, project.Name, initCheckoutErr)
 	}
-	if fetchRefspecErr := git.FetchRefspec(ctx, "origin", project.Revision); fetchRefspecErr != nil {
-		log.Debugf(ctx, "Fetch specific revision failed for project %s, trying to fetch tags as fallback: %v", project.Name, fetchRefspecErr)
-
-		// Secondary fallback: Fetch all tags. Gitiles sometimes doesn't return
-		// revisions that are only reachable from tags rather than branches, so
-		// by fetching tags we hope to force Gitiles to return the desired
-		// revision.
-		if fetchTagsErr := git.Fetch(ctx, "origin", gitutil.TagsOpt(true)); fetchTagsErr != nil {
-			return fmt.Errorf("error while fetching tags after failed to checkout revision %s for project %s (%s): %w\n(fetch refspec error: %v, checkout error: %v)",
-				revision, project.Name, project.Path, fetchTagsErr, fetchRefspecErr, initCheckoutErr)
-		}
+	checkout := jiri.CheckoutFromContext(ctx)
+	if err := retry.Function(ctx, func() error {
+		return ensureRevisionFetched(ctx, git, "origin", "", project.Revision)
+	}, fmt.Sprintf("Fetching %s for %s", revision, project.Path), retry.AttemptsOpt(checkout.Attempts)); err != nil {
+		return fmt.Errorf("failed to fetch revision %s for project %s (%s): %w\ncheckout error: %v",
+			revision, project.Name, project.Path, err, initCheckoutErr)
 	}
 
-	// Retry checkout after either successful FetchRefspec or successful tag
-	// fetch.
 	if checkoutAfterFetchErr := git.Checkout(ctx, revision, opts...); checkoutAfterFetchErr != nil {
 		return fmt.Errorf("error while checking out after fetching for revision %s for project %s (%s): %w\ncheckout error: %v",
 			revision, project.Name, project.Path, checkoutAfterFetchErr, initCheckoutErr)
 	}
-
 	return nil
 }
 
@@ -2375,43 +2369,27 @@ func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision stri
 		}
 		// We need to explicitly specify the ref for fetch to update in case
 		// the cache was created with a previous version and uses "refs/*"
-		if err := retry.Function(ctx, func() error {
-			// Use --update-head-ok here to force fetch to update the current branch.
-			// This is used in the case of a partial clone having a working tree
-			// checked out in the cache.
-			fetchOpts := []gitutil.FetchOpt{
-				gitutil.DepthOpt(depth),
-				gitutil.PruneOpt(true),
-				gitutil.UpdateShallowOpt(true),
-				gitutil.UpdateHeadOkOpt(true),
-				// Always fetch with force in mirror cache updates to
-				// automatically overwrite and resolve branch or tag clobbering
-				// rejections (e.g., if a tag was force-updated on the remote)
-				// without crashing the sync.
-				gitutil.ForceOpt(true),
-			}
-			if err := scm.FetchRefspec(ctx, "origin", refspec, fetchOpts...); err != nil {
+		// Use --update-head-ok here to force fetch to update the current branch.
+		// This is used in the case of a partial clone having a working tree
+		// checked out in the cache.
+		fetchOpts := []gitutil.FetchOpt{
+			gitutil.DepthOpt(depth),
+			gitutil.PruneOpt(true),
+			gitutil.UpdateShallowOpt(true),
+			gitutil.UpdateHeadOkOpt(true),
+			// Always fetch with force in mirror cache updates to
+			// automatically overwrite and resolve branch or tag clobbering
+			// rejections (e.g., if a tag was force-updated on the remote)
+			// without crashing the sync.
+			gitutil.ForceOpt(true),
+		}
+		if err := fetchRevision(ctx, dir, "origin", refspec, revision, fetchOpts...); err != nil {
+			return err
+		}
+		if checkout.PartialCloneFilter(remote) != "" {
+			if err := scm.Checkout(ctx, revision, gitutil.DetachOpt(true), gitutil.ForceOpt(true)); err != nil {
 				return err
 			}
-			// If the desired revision is not available after a branch fetch,
-			// fall back to fetching tags with force. Skip this fallback if the
-			// revision is "HEAD", as HEAD is a branch reference and is
-			// guaranteed to be up-to-date after branch fetch.
-			if depth == 0 && revision != "HEAD" && !scm.IsRevAvailable(ctx, remote, revision) {
-				log.Debugf(ctx, "Revision %s not available after branch fetch for project %s, trying tag fetch fallback", revision, remote)
-				if err := scm.FetchRefspec(ctx, "origin", refspec, append(fetchOpts, gitutil.TagsOpt(true))...); err != nil {
-					return err
-				}
-			}
-			if checkout.PartialCloneFilter(remote) != "" {
-				if err := scm.Checkout(ctx, revision, gitutil.DetachOpt(true), gitutil.ForceOpt(true)); err != nil {
-					return err
-				}
-			}
-			return nil
-		}, fmt.Sprintf("Fetching for %s:%s", dir, refspec),
-			retry.AttemptsOpt(checkout.Attempts)); err != nil {
-			return err
 		}
 		return nil
 	}
@@ -2554,6 +2532,7 @@ func fetchLocalProjects(ctx context.Context, localProjects, remoteProjects Proje
 			}
 			wg.Add(1)
 			project.HistoryDepth = r.HistoryDepth
+			project.Revision = r.Revision
 			go func(project Project, r Project) {
 				defer func() { <-fetchLimit }()
 				defer wg.Done()
