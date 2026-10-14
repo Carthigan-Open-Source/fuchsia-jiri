@@ -88,15 +88,6 @@ type Project struct {
 	// The project will not be fetched by default when attributes are present.
 	Attributes string `xml:"attributes,attr,omitempty"`
 
-	// GitAttributes is a list comma-separated attributes for a project,
-	// which will be helpful to group projects with similar purposes together.
-	// It will be used for .gitattributes file generation.
-	GitAttributes string `xml:"git_attributes,attr,omitempty"`
-
-	// Flag defines the content that should be written to a file when
-	// this project is successfully fetched.
-	Flag string `xml:"flag,attr,omitempty"`
-
 	XMLName struct{} `xml:"project"`
 
 	// This is used to store computed key. This is useful when remote and
@@ -308,61 +299,6 @@ func (p *Project) update(other *Project) {
 	if other.GitHooks != "" {
 		p.GitHooks = other.GitHooks
 	}
-	if other.Flag != "" {
-		p.Flag = other.Flag
-	}
-}
-
-// WriteProjectFlags write flag files into project directory using in "flag"
-// attribute from projects.
-func WriteProjectFlags(ctx context.Context, projects Projects) error {
-	checkout := jiri.CheckoutFromContext(ctx)
-	// The flag attribute has a format of $FILE_NAME|$FLAG_SUCCESSFUL|$FLAG_FAILED
-	// When a package is successfully downloaded, jiri will write $FLAG_SUCCESSFUL
-	// to $FILE_NAME. If the package is not downloaded due to access reasons,
-	// jiri will write $FLAG_FAILED to $FILE_NAME.
-	// '|' is a forbidden symbol in Windows path, which is unlikely
-	// to be used by path.
-
-	// Unlike WritePackageFlags that writes the failure flags when the package was
-	// not fetched due to permission issues, this function will not write failure
-	// flags, as unfetchable projects are considered as errors.
-	flagMap := make(map[string]string)
-	fill := func(file, flag string) error {
-		if v, ok := flagMap[file]; ok {
-			if v != flag {
-				return fmt.Errorf("encountered conflicting flags for file %q: %q conflicts with %q", file, v, flag)
-			}
-		} else {
-			flagMap[file] = flag
-		}
-		return nil
-	}
-
-	for _, v := range projects {
-		if v.Flag == "" {
-			continue
-		}
-		fields := strings.Split(v.Flag, "|")
-		if len(fields) != 3 {
-			return fmt.Errorf("unknown project flag format found in project %+v", v)
-		}
-		if err := fill(fields[0], fields[1]); err != nil {
-			return err
-		}
-	}
-
-	var writeErrorBuf bytes.Buffer
-	for k, v := range flagMap {
-		flagPath := filepath.Join(checkout.Root, k)
-		if err := SafeWriteFile(ctx, flagPath, []byte(v)); err != nil {
-			writeErrorBuf.WriteString(fmt.Sprintf("write project flag %q to file %q failed: %v\n", v, k, err))
-		}
-	}
-	if writeErrorBuf.Len() > 0 {
-		return errors.New(writeErrorBuf.String())
-	}
-	return nil
 }
 
 type attributes map[string]bool
@@ -383,14 +319,6 @@ func newAttributes(attrs string) attributes {
 
 func (m attributes) IsEmpty() bool {
 	return len(m) == 0
-}
-
-func (m attributes) Add(other attributes) {
-	for k := range other {
-		if _, ok := m[k]; !ok {
-			m[k] = true
-		}
-	}
 }
 
 func (m attributes) Match(other attributes) bool {
@@ -2712,13 +2640,6 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 	}
 	if err := eg.Wait(); err != nil {
 		return err
-	}
-	jiri.TimerPop(ctx)
-
-	jiri.TimerPush(ctx, "jiri project flag files")
-
-	if err := WriteProjectFlags(ctx, remoteProjects); err != nil {
-		log.Errorf(ctx, "failures in write jiri project flag files: %v", err)
 	}
 	jiri.TimerPop(ctx)
 

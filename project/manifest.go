@@ -827,7 +827,6 @@ func LoadManifestFile(ctx context.Context, file string, localProjects Projects, 
 	if !jiri.OverridesWarned(ctx) {
 		ld.warnOverrides(ctx)
 	}
-	ld.GenerateGitAttributesForProjects(ctx)
 	return ld.Projects, ld.Hooks, ld.Packages, nil
 }
 
@@ -850,7 +849,6 @@ func LoadUpdatedManifest(ctx context.Context, localProjects Projects, localManif
 	if !jiri.OverridesWarned(ctx) {
 		ld.warnOverrides(ctx)
 	}
-	ld.GenerateGitAttributesForProjects(ctx)
 	return ld.Projects, ld.Hooks, ld.Packages, nil
 }
 

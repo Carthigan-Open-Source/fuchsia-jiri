@@ -659,62 +659,6 @@ func TestWritePackageFlags(t *testing.T) {
 	}
 }
 
-func TestWriteProjectFlags(t *testing.T) {
-	t.Parallel()
-
-	ctx := xtest.NewContext(t)
-	checkout := jiri.CheckoutFromContext(ctx)
-
-	testProjsList := []project.Project{
-		{Name: "test0", Revision: "version", Flag: "flagfile0|internal = true|internal = false"},
-		{Name: "test1", Revision: "version", Flag: ""},
-	}
-	expected := map[string]string{
-		"flagfile0": "internal = true",
-	}
-
-	testProjs := make(project.Projects)
-	for _, v := range testProjsList {
-		testProjs[v.Key()] = v
-	}
-
-	if err := project.WriteProjectFlags(ctx, testProjs); err != nil {
-		t.Errorf("WritePackageFlags failed due to error: %v", err)
-	}
-
-	for k, v := range expected {
-		data, err := os.ReadFile(filepath.Join(checkout.Root, k))
-		if err != nil {
-			t.Errorf("read flag file %q failed due error: %v", k, err)
-		}
-		if string(data) != v {
-			t.Errorf("expecting flag %q from file %q, got %q", v, k, string(data))
-		}
-	}
-
-	// Second write with identical projects should preserve file mtimes.
-	mtimes := make(map[string]time.Time)
-	for k := range expected {
-		fi, err := os.Stat(filepath.Join(checkout.Root, k))
-		if err != nil {
-			t.Fatalf("failed to stat %s: %v", k, err)
-		}
-		mtimes[k] = fi.ModTime()
-	}
-	if err := project.WriteProjectFlags(ctx, testProjs); err != nil {
-		t.Errorf("WriteProjectFlags second call failed: %v", err)
-	}
-	for k, origMtime := range mtimes {
-		fi, err := os.Stat(filepath.Join(checkout.Root, k))
-		if err != nil {
-			t.Fatalf("failed to stat %s after second call: %v", k, err)
-		}
-		if !fi.ModTime().Equal(origMtime) {
-			t.Errorf("file %s mtime changed on identical write: %v vs %v", k, origMtime, fi.ModTime())
-		}
-	}
-}
-
 func TestHostnameAllowed(t *testing.T) {
 	t.Parallel()
 
