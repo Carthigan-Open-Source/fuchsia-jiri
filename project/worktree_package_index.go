@@ -96,7 +96,11 @@ func LoadWorktreePackageIndex(ctx context.Context, activePkgs Packages) (*Worktr
 			pkgsToUse = activePkgs
 		} else {
 			_ = FilterOptionalProjectsPackages(jiri.WithCheckout(ctx, wsCheckout), wsCheckout.FetchingAttrs, manifestProjects, pkgs)
-			pkgsToUse = pkgs
+			pkgsToUse, _, err = pkgs.FilterACL(ctx)
+			if err != nil {
+				log.Warningf(ctx, "Failed to filter package ACLs for worktree %s: %v", rt, err)
+				continue
+			}
 		}
 
 		wsDests, err := collectWorkspaceDestinations(jiri.WithCheckout(ctx, wsCheckout), pkgsToUse)

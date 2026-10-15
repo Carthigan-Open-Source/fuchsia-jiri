@@ -269,6 +269,83 @@ func TestWorktreePackageIndex_MultiPlatformResolution(t *testing.T) {
 	}
 }
 
+// TestWorktreePackageIndex_FiltersInaccessibleInternalPackages verifies that
+// LoadWorktreePackageIndex filters out inaccessible internal="true" packages from
+// sibling worktrees while keeping accessible packages, preventing cipd ensure
+// failures for callers without internal CIPD access.
+func TestWorktreePackageIndex_FiltersInaccessibleInternalPackages(t *testing.T) {
+	t.Parallel()
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+
+	mainIID := "GvbSt6gklhdVYRp9r7bot-rllr0smxfv9rAElX3K798C"
+	wtPublicIID := "HwcTu7hlmieWZSq0s8cpu-smms1tnygw0sBFmY4L809D"
+	wtInaccessibleIID := "IxdUv8imnjfXATr1t9dqv-tnnt2uozhx1tCGnZ5M910E"
+
+	mainPkg := project.Package{
+		Name:    gnPkgName,
+		Path:    gnPkgPath,
+		Version: mainIID,
+	}
+	mainManifest := &project.Manifest{
+		Packages: []project.Package{mainPkg},
+	}
+	if err := mainManifest.ToFile(ctx, checkout.JiriManifestFile()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Register a second worktree whose manifest contains both a public package and an
+	// inaccessible internal="true" package.
+	wtRoot := filepath.Join(checkout.Root, ".jiri_root", "worktrees", "wt1")
+	if err := os.MkdirAll(filepath.Join(wtRoot, jiri.RootMetaDir), 0755); err != nil {
+		t.Fatal(err)
+	}
+	wtPublicPkg := project.Package{
+		Name:    gnPkgName,
+		Path:    "prebuilt/third_party/gn_wt",
+		Version: wtPublicIID,
+	}
+	wtInaccessiblePkg := project.Package{
+		Name:     "notexist/notexist",
+		Path:     "prebuilt/internal/secret",
+		Version:  wtInaccessibleIID,
+		Internal: true,
+	}
+	wtManifest := &project.Manifest{
+		Packages: []project.Package{wtPublicPkg, wtInaccessiblePkg},
+	}
+	if err := wtManifest.ToFile(ctx, filepath.Join(wtRoot, jiri.JiriManifestFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	activePkgs := project.Packages{
+		mainPkg.Key(): mainPkg,
+	}
+	index, err := project.LoadWorktreePackageIndex(ctx, activePkgs)
+	if err != nil {
+		t.Fatalf("LoadWorktreePackageIndex failed: %v", err)
+	}
+
+	for _, inst := range index.Instances {
+		if inst.InstanceID == wtInaccessibleIID || inst.Name == "notexist/notexist" {
+			t.Errorf("inaccessible internal package %+v should not be in index.Instances", inst)
+		}
+	}
+	for _, inst := range index.EnsureFile().Instances() {
+		if inst.InstanceID == wtInaccessibleIID || inst.Name == "notexist/notexist" {
+			t.Errorf("inaccessible internal package %+v should not be in EnsureFile()", inst)
+		}
+	}
+
+	wtDests := index.DestinationsFor(wtRoot)
+	if len(wtDests) != 1 {
+		t.Fatalf("expected 1 accessible destination for worktree, got %d: %+v", len(wtDests), wtDests)
+	}
+	if wtDests[0].RelPath != wtPublicPkg.Path {
+		t.Errorf("expected worktree destination %q, got %q", wtPublicPkg.Path, wtDests[0].RelPath)
+	}
+}
+
 // TestCacheStamp_EmptyInstancesDoesNotMatch verifies that a cache stamp with zero
 // instances never matches a destination (even if the destination also has zero instances).
 func TestCacheStamp_EmptyInstancesDoesNotMatch(t *testing.T) {
