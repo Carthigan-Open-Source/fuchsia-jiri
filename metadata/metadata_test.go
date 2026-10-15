@@ -20,7 +20,10 @@ var allTests = []struct {
 	{
 		MD:  FromMap(nil),
 		XML: `<metadata></metadata>`,
-		B64: []string{`eJyyyU0tSUxJLEm0s9GHMwEBAAD//1RmB6Y=`},
+		B64: []string{
+			`eJyyyU0tSUxJLEm0s9GHMwEBAAD//1RmB6Y=`,
+			`eJwAFQDq/zxtZXRhZGF0YT48L21ldGFkYXRhPgMAVGYHpg==`,
+		},
 	},
 	{
 		MD: FromMap(map[string]string{
@@ -33,7 +36,10 @@ var allTests = []struct {
   <md id="B">b value</md>
   <md id="C">c value</md>
 </metadata>`,
-		B64: []string{`eJyyyU0tSUxJLEm0s8lNUchMsVVyVLJLVChLzClNtdHPTYELOynZJWERdlayS0YW1oebBwgAAP//H2Qc4g==`},
+		B64: []string{
+			`eJyyyU0tSUxJLEm0s8lNUchMsVVyVLJLVChLzClNtdHPTYELOynZJWERdlayS0YW1oebBwgAAP//H2Qc4g==`,
+			`eJwAWgCl/zxtZXRhZGF0YT48bWQgaWQ9IkEiPmEgdmFsdWU8L21kPjxtZCBpZD0iQiI+YiB2YWx1ZTwvbWQ+PG1kIGlkPSJDIj5jIHZhbHVlPC9tZD48L21ldGFkYXRhPgMAH2Qc4g==`,
+		},
 	},
 	{
 		MD: FromMap(map[string]string{
@@ -54,7 +60,10 @@ b value
   ]]></md>
   <md id="C">c value</md>
 </metadata>`,
-		B64: []string{`eJyyyU0tSUxJLEm0s8lNUchMsVVyVLJLVChLzClNtdHPTYELOynZ2ShGO7s4hjhGcyVBFHApKChkJBYr5KWW52TmpRZzKaQn5uQXgcRjY+1QtDsr2SUjm6oPtxcQAAD//0qVKG0=`},
+		B64: []string{
+			`eJyyyU0tSUxJLEm0s8lNUchMsVVyVLJLVChLzClNtdHPTYELOynZ2ShGO7s4hjhGcyVBFHApKChkJBYr5KWW52TmpRZzKaQn5uQXgcRjY+1QtDsr2SUjm6oPtxcQAAD//0qVKG0=`,
+			`eJxUjEEKwjAQRfc5xTcX6AXiQKxHcFe6+DqDFjIVzKjXdyGI3T7ee8UtqAxKccWi+1yzEC+2p5XB9YcPWcpuGo/1VKd0/goJwI0dq73bslpPuLLdH5aAeZZNPma5/F8Ht6AyKJ8BAEqVKG0=`,
+		},
 	},
 	{
 		MD: FromMap(map[string]string{
@@ -86,6 +95,7 @@ b value
 		B64: []string{
 			`eJyskrFu2zAQhvc8hcrdIilKimxIBNJ2LdDBk4MMJ/KksCV1hkiphp++COI6cYYCBTp+/x1x+MC/DZjAQgLdBps527HPi/P2u4c00ByYhmDrcpl+TvRr2ng3LafNhVoe7O2rvQvIdCFktRHVRsi9kDuldqo63Ox+g8kNGBPT7afHL18f9g+Pd224hJmHHn3HmL7LsvY40w80Kb7AG2Z4Mn6x2LEBfESWTRCwYzN6hIj5SPlaKJYdIT1fUz4Sj7Pha+6Iv45nSmTId2x0iWUzBkrYseeUjnHH+QoTWLeEfCQaPUZaZoO5ocA/3plxddHR1DFZN80WjRDYl0I0TbkV1T1UuBWyBFFUUCg5NKpmuuUXl381O+UW10Tk498ET/zd1n/wfH/1Tdei6K2CahDDtleiUoUpZW97IetamgEbU5R2uP+oe4Wo71r+5+NfJk9P+qYph8OB6fP5/Brya1d/BwAA//8zuuV+`,
 			`eJyskjFv2zAQhff8CpW7RVKUFNmQBaTtWqCDJwcZTuTJYUvqDJFSDf/6MojhxBkKFAjA5d0d7+HDvdZjBAMRutabzJot+zpbZ346iANNnnXgTV3O4++R/owrZ8f5tLqolntz+2tnPbKuELJaifTkTsiNUhtV7W9mf8BoBwyRde2Xx2/fH3YPj3etvxQzBz26LWPdXZa1x4l+oY7hRbzJDE/azQa3bAAXkGUj+CQmdAgB8wPlS6FYdoT4fK3yA/Ewab7klvhre6JImpLXwUaWTegppi3PMR7DhvMFRjB29mkdHRwGmieNuSbPP/pMuNhgadwyWTfNGrUQ2JdCNE25FtU9VLgWsgRRVFAoOTSqTuT8wvK/ZKfc4BKJXPgX4Im/m/oEzveub7gGRW8UVIMY1r0SlSp0KXvTC1nXUg/Y6KI0w/1H3KtIZ03BuBz+pfP01N0kZb/fs+58Pr8W+TWrfwMAAP//M7rlfg==`,
+			`eJyskrFu2zAQhnc/hcrdIilKimxIBNJ2LdDBk4MMJ/KksCV1hkiphp++COImcYYCBTp+/x3x4wOvDZjAQgLdBps527HPi/P2u4c00ByYhmDrcpl+TvRr2no3LeftlVoe7O2rgwvIdCFktRXVVsiDkHul9qo63ux+g8kNGBPT7aeHL1/vD/cPmzZcw8xDj75jTG+yrD3N9ANNis/whhmejV8sdmwAH5FlEwTs2IweIWI+Ur4WimUnSE+vKR+Jx9nwNXfEX8YzJTLkOza6xLIZAyXs2FNKp7jnfIUJrFtCPhKNHiMts8HcUOAfe2ZcXXQ0dUzWTbNDIwT2pRBNU+5EdQcV7oQsQRQVFEoOjaqZbvnV5V/NzrnFNRH5+DfBM3+39R8837e+6VoUvVVQDWLY9UpUqjCl7G0vZF1LM2BjitIOdx91XyHqTcv/fPzz5PFR31zK8Xhk+nK5vIQ8YAILCfTvAQAzuuV+`,
 		},
 	},
 }
