@@ -747,12 +747,8 @@ func WorktreeList(ctx context.Context) ([]string, error) {
 	list, err := readRegistry(regPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			// Fallback: if registry doesn't exist, we might have legacy worktrees in default dir.
-			root := checkout.Root
-			if checkout.WorktreeParentRoot != "" {
-				root = checkout.WorktreeParentRoot
-			}
-			wtRootParent := filepath.Join(root, ".jiri_root", "worktrees")
+			// Fallback: if registry doesn't exist, we might have legacy worktrees in the worktrees dir.
+			wtRootParent := checkout.WorktreesDir()
 			dirEntries, errDir := os.ReadDir(wtRootParent)
 			if errDir != nil {
 				if os.IsNotExist(errDir) {

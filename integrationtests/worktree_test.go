@@ -843,3 +843,26 @@ func TestWorktreeListStatus(t *testing.T) {
 		t.Errorf("Expected output %q, got %q", expected, output)
 	}
 }
+
+// TestWorktreeListLegacyFallbackUsesWorktreesDir checks that, without a
+// worktrees registry, `jiri worktree list` lists the directories in the
+// configured worktrees directory.
+func TestWorktreeListLegacyFallbackUsesWorktreesDir(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+	root := filepath.Join(parent, "fuchsia")
+	jiri := jiriInit(t, root, "-worktrees-dir=../fuchsia-worktrees")
+	wtDir := filepath.Join(parent, "fuchsia-worktrees", "legacy-wt")
+	if err := os.MkdirAll(wtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A directory in the default location must be ignored.
+	if err := os.MkdirAll(filepath.Join(root, ".jiri_root", "worktrees", "other"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := strings.TrimSpace(jiri("worktree", "list")); got != wtDir {
+		t.Errorf("Expected `jiri worktree list` to print %q, got %q", wtDir, got)
+	}
+}

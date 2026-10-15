@@ -195,6 +195,61 @@ func TestPackageCacheDir(t *testing.T) {
 	}
 }
 
+func TestWorktreesDir(t *testing.T) {
+	t.Parallel()
+	mainRoot := t.TempDir()
+	writeConfig := func(t *testing.T, worktreesDir string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(mainRoot, RootMetaDir), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := (&Config{WorktreesDir: worktreesDir}).Write(filepath.Join(mainRoot, RootMetaDir, ConfigFile)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tests := []struct {
+		name         string
+		worktreesDir string
+		want         string
+	}{
+		{
+			name: "default",
+			want: filepath.Join(mainRoot, RootMetaDir, "worktrees"),
+		},
+		{
+			name:         "relative to the checkout root",
+			worktreesDir: "../fuchsia-worktrees",
+			want:         filepath.Join(filepath.Dir(mainRoot), "fuchsia-worktrees"),
+		},
+		{
+			name:         "absolute",
+			worktreesDir: "/somewhere/else/",
+			want:         "/somewhere/else",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Subtests share mainRoot's config, so they can't run in parallel.
+			writeConfig(t, tc.worktreesDir)
+			main := &Checkout{Root: mainRoot, config: &Config{WorktreesDir: tc.worktreesDir}}
+			if got := main.WorktreesDir(); got != tc.want {
+				t.Errorf("main checkout WorktreesDir() = %q, want %q", got, tc.want)
+			}
+			// A worktree reports the main checkout's current setting, not the
+			// copy in its own config.
+			wt := &Checkout{
+				Root:               t.TempDir(),
+				config:             &Config{WorktreesDir: "stale"},
+				WorktreeParentRoot: mainRoot,
+			}
+			if got := wt.WorktreesDir(); got != tc.want {
+				t.Errorf("worktree WorktreesDir() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestConfigPartialFilter(t *testing.T) {
 	tests := []struct {
 		name              string

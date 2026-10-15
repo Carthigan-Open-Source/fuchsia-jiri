@@ -100,6 +100,56 @@ func TestInitPartial(t *testing.T) {
 	}
 }
 
+func TestInitWorktreesDir(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		inits [][]string
+		want  string
+	}{
+		{
+			name:  "default init",
+			inits: [][]string{{}},
+		},
+		{
+			name:  "relative path is stored as given",
+			inits: [][]string{{"-worktrees-dir=../fuchsia-worktrees"}},
+			want:  "../fuchsia-worktrees",
+		},
+		{
+			name:  "reinit without the flag keeps it",
+			inits: [][]string{{"-worktrees-dir=/abs/worktrees"}, {}},
+			want:  "/abs/worktrees",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			for _, flags := range tc.inits {
+				cmd := &initCmd{}
+				fs := flag.NewFlagSet("init", flag.ContinueOnError)
+				cmd.SetFlags(fs)
+				if err := fs.Parse(append(flags, dir)); err != nil {
+					t.Fatalf("Parse failed: %v", err)
+				}
+				if err := cmd.run(context.Background(), fs.Args()); err != nil {
+					t.Fatalf("run failed: %v", err)
+				}
+			}
+			cfg, err := jiri.ConfigFromFile(filepath.Join(dir, jiri.RootMetaDir, jiri.ConfigFile))
+			if err != nil {
+				t.Fatalf("ConfigFromFile failed: %v", err)
+			}
+			if cfg.WorktreesDir != tc.want {
+				t.Errorf("WorktreesDir = %q, want %q", cfg.WorktreesDir, tc.want)
+			}
+		})
+	}
+}
+
 func TestInitPackageCache(t *testing.T) {
 	t.Parallel()
 

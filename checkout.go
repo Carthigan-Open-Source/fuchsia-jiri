@@ -68,6 +68,10 @@ type Config struct {
 	// at the time this worktree was last synchronized.
 	WorktreeCurrentUpdateID string `xml:"worktree>parent_update_id,omitempty"`
 	PackageCachePath        string `xml:"package_cache>path,omitempty"`
+	// WorktreesDir is the directory where tools such as `fx worktree` keep
+	// worktrees of this checkout. A relative path is relative to the checkout
+	// root. Empty means .jiri_root/worktrees.
+	WorktreesDir string `xml:"worktrees_dir,omitempty"`
 
 	XMLName struct{} `xml:"config"`
 }
@@ -469,6 +473,33 @@ func (c *Checkout) PackageCacheDir() string {
 		return filepath.Join(c.WorktreeParentRoot, RootMetaDir, "packages")
 	}
 	return filepath.Join(c.Root, RootMetaDir, "packages")
+}
+
+// DefaultWorktreesDir is the default worktrees directory, relative to the
+// checkout root.
+var DefaultWorktreesDir = filepath.Join(RootMetaDir, "worktrees")
+
+// WorktreesDir returns the absolute path of the directory where tools such as
+// `fx worktree` keep worktrees of the main checkout, as configured with
+// `jiri init -worktrees-dir`. In a worktree, it returns the main checkout's
+// setting.
+func (c *Checkout) WorktreesDir() string {
+	root := c.Root
+	config := c.config
+	if c.IsWorktree() {
+		// The worktree's config is a copy of the main checkout's from when the
+		// worktree was created, so read the main checkout's current one.
+		root = c.WorktreeParentRoot
+		config, _ = ConfigFromFile(filepath.Join(root, RootMetaDir, ConfigFile))
+	}
+	dir := DefaultWorktreesDir
+	if config != nil && config.WorktreesDir != "" {
+		dir = config.WorktreesDir
+	}
+	if filepath.IsAbs(dir) {
+		return filepath.Clean(dir)
+	}
+	return filepath.Join(root, dir)
 }
 
 func GetParentUpdateID(parentRoot string) (string, error) {

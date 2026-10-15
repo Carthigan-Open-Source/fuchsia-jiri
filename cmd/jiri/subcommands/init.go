@@ -43,6 +43,7 @@ type initCmd struct {
 	cipdMaxThreads    int
 	packageCache      string
 	packageCachePath  string
+	worktreesDir      string
 	excludeDirs       arrayFlag
 }
 
@@ -86,6 +87,7 @@ func (c *initCmd) SetFlags(f *flag.FlagSet) {
 	f.IntVar(&c.cipdMaxThreads, "cipd-max-threads", 0, "Number of threads to use for unpacking CIPD packages. If zero, uses all CPUs.")
 	f.StringVar(&c.packageCache, "package-cache", "", "[DEPRECATED] Package cache is always enabled.")
 	f.StringVar(&c.packageCachePath, "package-cache-path", "", "Jiri package cache directory.")
+	f.StringVar(&c.worktreesDir, "worktrees-dir", "", "Directory where tools such as 'fx worktree' keep worktrees of this checkout. Relative paths are relative to the checkout root. Defaults to "+jiri.DefaultWorktreesDir+".")
 	f.Var(&c.excludeDirs, "exclude-dirs", "Directories to skip when searching for local projects (Default: out).")
 }
 
@@ -268,6 +270,12 @@ func (c *initCmd) run(_ context.Context, args []string) error {
 		config.PackageCachePath = packageCachePath
 	} else {
 		config.PackageCachePath = ""
+	}
+
+	// Keep the path as given: a relative path stays relative to the checkout
+	// root, so it survives moving the checkout.
+	if c.worktreesDir != "" {
+		config.WorktreesDir = c.worktreesDir
 	}
 
 	if err := config.Write(configPath); err != nil {
