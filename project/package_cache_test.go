@@ -299,7 +299,7 @@ func TestCacheStamp_EmptyInstancesDoesNotMatch(t *testing.T) {
 	}
 }
 
-// TestCacheStamp_PreservesDirectoryMtime verifies that writing and removing a cache
+// TestCacheStamp_PreservesDirectoryMtime verifies that writing a cache
 // stamp preserves the destination directory's modification time (mtime), preventing
 // downstream build systems from detecting false-positive directory invalidations.
 func TestCacheStamp_PreservesDirectoryMtime(t *testing.T) {
@@ -328,18 +328,6 @@ func TestCacheStamp_PreservesDirectoryMtime(t *testing.T) {
 	}
 	if !fi.ModTime().Equal(origTime) {
 		t.Errorf("stamp.Write modified directory mtime: expected %v, got %v", origTime, fi.ModTime())
-	}
-
-	// Verify Remove preserves directory mtime
-	if !stamp.Remove() {
-		t.Fatalf("stamp.Remove returned false")
-	}
-	fi, err = os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !fi.ModTime().Equal(origTime) {
-		t.Errorf("stamp.Remove modified directory mtime: expected %v, got %v", origTime, fi.ModTime())
 	}
 }
 
@@ -396,659 +384,6 @@ func TestCacheStamp_MatchesDestination_OrderIndependent(t *testing.T) {
 	}
 	if stamp.MatchesDestination(destDuplicate) {
 		t.Errorf("MatchesDestination should return false for duplicate instance IDs")
-	}
-}
-
-// TestWorkspaceDestination_AttachInPlace verifies that when a destination directory
-// already contains the exact files matching target cache instances but lacks an
-// up-to-date stamp, WorkspaceDestination.Link attaches the directory in-place by writing
-// the verification stamp without wiping the directory, preserving existing inodes and timestamps.
-func TestWorkspaceDestination_AttachInPlace(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-	ctx := xtest.NewContext(t)
-	checkout := jiri.CheckoutFromContext(ctx)
-	cache := project.NewPackageCache(checkout.PackageCacheDir())
-
-	inst := project.PackageCacheInstance{
-		Name:       "test/pkg",
-		Version:    "v1",
-		InstanceID: "iid1234567890123456789012345678901234567890",
-	}
-	instDir := cache.InstanceDir(inst)
-	if err := os.MkdirAll(instDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(instDir, "binary"), []byte("bin-content"), 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	dest := project.WorkspaceDestination{
-		RelPath:   "prebuilt/test/pkg",
-		Instances: []project.PackageCacheInstance{inst},
-	}
-
-	// First link creates the directory and hardlinks
-	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("first dest.Link failed: %v", err)
-	}
-
-	destDir := dest.AbsDir(checkout.Root)
-	dirFi1, err := os.Stat(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fileFi1, err := os.Stat(filepath.Join(destDir, "binary"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Remove the cache stamp so IsUpToDate returns false
-	stamp := project.NewCacheStamp(destDir)
-	if !stamp.Remove() {
-		t.Fatal("failed to remove stamp")
-	}
-	if dest.IsUpToDate(checkout.Root, cache) {
-		t.Fatal("expected IsUpToDate to be false after removing stamp")
-	}
-
-	// Second link should attach in-place without removing the directory
-	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("second dest.Link failed: %v", err)
-	}
-
-	dirFi2, err := os.Stat(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fileFi2, err := os.Stat(filepath.Join(destDir, "binary"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !os.SameFile(dirFi1, dirFi2) {
-		t.Errorf("destination directory inode changed: expected in-place attachment")
-	}
-	if !dirFi1.ModTime().Equal(dirFi2.ModTime()) {
-		t.Errorf("destination directory mtime changed on in-place attachment: %v vs %v", dirFi1.ModTime(), dirFi2.ModTime())
-	}
-	if !os.SameFile(fileFi1, fileFi2) {
-		t.Errorf("binary file inode changed: expected hardlink to be preserved")
-	}
-	if !stamp.Exists() {
-		t.Errorf("expected stamp to exist after in-place attachment")
-	}
-}
-
-// TestWorkspaceDestination_AttachInPlace_MismatchWipesAndRelinks verifies that when a destination
-// directory contains an extraneous or modified file, canAttachInPlace rejects in-place attachment
-// and Link wipes the directory to restore a pristine hardlink tree.
-func TestWorkspaceDestination_AttachInPlace_MismatchWipesAndRelinks(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-	ctx := xtest.NewContext(t)
-	checkout := jiri.CheckoutFromContext(ctx)
-	cache := project.NewPackageCache(checkout.PackageCacheDir())
-
-	inst := project.PackageCacheInstance{
-		Name:       "test/pkg",
-		Version:    "v1",
-		InstanceID: "iid1234567890123456789012345678901234567890",
-	}
-	instDir := cache.InstanceDir(inst)
-	if err := os.MkdirAll(instDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(instDir, "binary"), []byte("bin-content"), 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	dest := project.WorkspaceDestination{
-		RelPath:   "prebuilt/test/pkg",
-		Instances: []project.PackageCacheInstance{inst},
-	}
-
-	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("first dest.Link failed: %v", err)
-	}
-
-	destDir := dest.AbsDir(checkout.Root)
-	extraSubdir := filepath.Join(destDir, "extra_subdir")
-	if err := os.MkdirAll(extraSubdir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	extraneousFile := filepath.Join(extraSubdir, "extraneous.txt")
-	if err := os.WriteFile(extraneousFile, []byte("extra"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Remove cache stamp so Link evaluates canAttachInPlace
-	stamp := project.NewCacheStamp(destDir)
-	if !stamp.Remove() {
-		t.Fatal("failed to remove stamp")
-	}
-
-	// Because of extraneousFile, canAttachInPlace must fail, wiping destDir and removing extraneousFile
-	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("second dest.Link failed: %v", err)
-	}
-
-	if _, err := os.Stat(extraSubdir); !os.IsNotExist(err) {
-		t.Errorf("expected extraneous subdirectory to be wiped on mismatch, but it still exists")
-	}
-	if !stamp.Exists() {
-		t.Errorf("expected stamp to be recreated after wipe and relink")
-	}
-}
-
-// TestWorkspaceDestination_AttachInPlace_IgnoresRuntimeArtifacts verifies that runtime-generated
-// artifacts (__pycache__, *.pyc, *.lock) in the workspace directory do not prevent in-place attachment.
-// TestWorkspaceDestination_AttachInPlace_Symlinks verifies in-place attachment and fallback behavior
-// with symlinks. Internal relative symlinks preserve matching targets and attach in-place,
-// whereas symlinks pointing outside the package are rewritten by fixSymlinksAfterRestoration and
-// fall back to full reconstruction on subsequent link passes without a valid stamp.
-func TestWorkspaceDestination_AttachInPlace_Symlinks(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-
-	t.Run("InternalRelativeSymlinkAttachesInPlace", func(t *testing.T) {
-		t.Parallel()
-		ctx := xtest.NewContext(t)
-		checkout := jiri.CheckoutFromContext(ctx)
-		cache := project.NewPackageCache(checkout.PackageCacheDir())
-
-		inst := project.PackageCacheInstance{
-			Name:       "test/symlinks-internal",
-			Version:    "v1",
-			InstanceID: "iid-symlink-internal-0123456789abcdef012345",
-		}
-		instDir := cache.InstanceDir(inst)
-		if err := os.MkdirAll(filepath.Join(instDir, "bin"), 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(instDir, "bin", "tool"), []byte("tool-bin"), 0755); err != nil {
-			t.Fatal(err)
-		}
-		// Internal relative symlink: bin/tool-alias -> tool
-		if err := os.Symlink("tool", filepath.Join(instDir, "bin", "tool-alias")); err != nil {
-			t.Fatal(err)
-		}
-
-		dest := project.WorkspaceDestination{
-			RelPath:   "prebuilt/test/symlinks-internal",
-			Instances: []project.PackageCacheInstance{inst},
-		}
-
-		if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-			t.Fatalf("first dest.Link failed: %v", err)
-		}
-
-		destDir := dest.AbsDir(checkout.Root)
-		dirFi1, err := os.Stat(destDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		stamp := project.NewCacheStamp(destDir)
-		if !stamp.Remove() {
-			t.Fatal("failed to remove stamp")
-		}
-
-		if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-			t.Fatalf("second dest.Link failed: %v", err)
-		}
-
-		dirFi2, err := os.Stat(destDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !os.SameFile(dirFi1, dirFi2) {
-			t.Errorf("destination directory inode changed: expected in-place attachment for internal relative symlink")
-		}
-		if !dirFi1.ModTime().Equal(dirFi2.ModTime()) {
-			t.Errorf("destination directory mtime changed on in-place attachment: %v vs %v", dirFi1.ModTime(), dirFi2.ModTime())
-		}
-		if !stamp.Exists() {
-			t.Errorf("expected stamp to exist after in-place attachment")
-		}
-	})
-
-	t.Run("ExternalRelativeSymlinkFallsBack", func(t *testing.T) {
-		t.Parallel()
-		ctx := xtest.NewContext(t)
-		checkout := jiri.CheckoutFromContext(ctx)
-		cache := project.NewPackageCache(checkout.PackageCacheDir())
-
-		inst := project.PackageCacheInstance{
-			Name:       "test/symlinks-external",
-			Version:    "v1",
-			InstanceID: "iid-symlink-external-0123456789abcdef012345",
-		}
-		instDir := cache.InstanceDir(inst)
-		if err := os.MkdirAll(filepath.Join(instDir, "sub"), 0755); err != nil {
-			t.Fatal(err)
-		}
-		// Relative symlink pointing outside package: sub/outside -> ../../other-dir
-		if err := os.Symlink(filepath.Join("..", "..", "other-dir"), filepath.Join(instDir, "sub", "outside")); err != nil {
-			t.Fatal(err)
-		}
-
-		dest := project.WorkspaceDestination{
-			RelPath:   "prebuilt/test/symlinks-external",
-			Instances: []project.PackageCacheInstance{inst},
-		}
-
-		if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-			t.Fatalf("first dest.Link failed: %v", err)
-		}
-
-		destDir := dest.AbsDir(checkout.Root)
-		dirF, err := os.Open(destDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer dirF.Close()
-		dirFi1, err := dirF.Stat()
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		stamp := project.NewCacheStamp(destDir)
-		if !stamp.Remove() {
-			t.Fatal("failed to remove stamp")
-		}
-
-		// Because fixSymlinksAfterRestoration rewrote the symlink in destDir to resolve relative to destDir,
-		// targetDest differs from targetInst in instDir. canAttachInPlace must return false,
-		// falling back to wiping and reconstructing destDir.
-		if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-			t.Fatalf("second dest.Link failed: %v", err)
-		}
-
-		dirFi2, err := os.Stat(destDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if os.SameFile(dirFi1, dirFi2) {
-			t.Errorf("expected destination directory to be wiped and relinked (different inode), but got same file")
-		}
-		if !stamp.Exists() {
-			t.Errorf("expected stamp to be recreated after fallback relink")
-		}
-	})
-}
-
-// TestWorkspaceDestination_AttachInPlace_MultiInstanceOverlap verifies that when multiple instances
-// share a destination and contain overlapping files, canAttachInPlace conservatively rejects in-place
-// attachment (due to file count mismatches or overwritten instances) and safely falls back to
-// full directory reconstruction.
-func TestWorkspaceDestination_AttachInPlace_MultiInstanceOverlap(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-
-	ctx := xtest.NewContext(t)
-	checkout := jiri.CheckoutFromContext(ctx)
-	cache := project.NewPackageCache(checkout.PackageCacheDir())
-
-	inst1 := project.PackageCacheInstance{
-		Name:       "test/multi-base",
-		Version:    "v1",
-		InstanceID: "iid-multi-base-0123456789abcdef012345678901",
-	}
-	instDir1 := cache.InstanceDir(inst1)
-	if err := os.MkdirAll(instDir1, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(instDir1, "shared.txt"), []byte("base-content"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	inst2 := project.PackageCacheInstance{
-		Name:       "test/multi-overlay",
-		Version:    "v1",
-		InstanceID: "iid-multi-overlay-0123456789abcdef012345678",
-	}
-	instDir2 := cache.InstanceDir(inst2)
-	if err := os.MkdirAll(instDir2, 0755); err != nil {
-		t.Fatal(err)
-	}
-	// Overwrites shared.txt from inst1
-	if err := os.WriteFile(filepath.Join(instDir2, "shared.txt"), []byte("overlay-content"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	dest := project.WorkspaceDestination{
-		RelPath:   "prebuilt/test/multi-overlap",
-		Instances: []project.PackageCacheInstance{inst1, inst2},
-	}
-
-	// First link creates the directory, layering inst2 over inst1
-	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("first dest.Link failed: %v", err)
-	}
-
-	destDir := dest.AbsDir(checkout.Root)
-	dirF, err := os.Open(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dirF.Close()
-	dirFi1, err := dirF.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	stamp := project.NewCacheStamp(destDir)
-	if !stamp.Remove() {
-		t.Fatal("failed to remove stamp")
-	}
-
-	// Because inst2 overlays inst1 with identical relative paths, evaluating instances
-	// in reverse order allows canAttachInPlace to recognize the existing tree in-place
-	// without wiping the directory.
-	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("second dest.Link failed: %v", err)
-	}
-
-	dirFi2, err := os.Stat(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !os.SameFile(dirFi1, dirFi2) {
-		t.Errorf("expected destination directory to be attached in-place (same inode), but got different file")
-	}
-	if !stamp.Exists() {
-		t.Errorf("expected stamp to be recreated after in-place attach")
-	}
-}
-
-func TestWorkspaceDestination_AttachInPlace_IgnoresRuntimeArtifacts(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-	ctx := xtest.NewContext(t)
-	checkout := jiri.CheckoutFromContext(ctx)
-	cache := project.NewPackageCache(checkout.PackageCacheDir())
-
-	inst := project.PackageCacheInstance{
-		Name:       "test/pkg",
-		Version:    "v1",
-		InstanceID: "iid1234567890123456789012345678901234567890",
-	}
-	instDir := cache.InstanceDir(inst)
-	if err := os.MkdirAll(instDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(instDir, "script.py"), []byte("print('hello')"), 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	dest := project.WorkspaceDestination{
-		RelPath:   "prebuilt/test/pkg",
-		Instances: []project.PackageCacheInstance{inst},
-	}
-
-	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("first dest.Link failed: %v", err)
-	}
-
-	destDir := dest.AbsDir(checkout.Root)
-
-	// Add runtime-generated artifacts
-	pycacheDir := filepath.Join(destDir, "__pycache__")
-	if err := os.MkdirAll(pycacheDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pycacheDir, "script.cpython-311.pyc"), []byte("pyc"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(destDir, "script.pyc"), []byte("loose-pyc"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(destDir, "install_base.lock"), []byte("lock"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Remove cache stamp
-	stamp := project.NewCacheStamp(destDir)
-	if !stamp.Remove() {
-		t.Fatal("failed to remove stamp")
-	}
-
-	// Stat destDir now that artifacts exist and stamp is removed
-	dirFi1, err := os.Stat(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Re-linking should attach in-place and preserve the directory
-	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("second dest.Link failed: %v", err)
-	}
-
-	dirFi2, err := os.Stat(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !os.SameFile(dirFi1, dirFi2) {
-		t.Errorf("expected directory inode to be preserved despite runtime artifacts")
-	}
-	if !dirFi1.ModTime().Equal(dirFi2.ModTime()) {
-		t.Errorf("expected directory mtime to remain unchanged: %v vs %v", dirFi1.ModTime(), dirFi2.ModTime())
-	}
-
-	// Verify that runtime artifacts still exist on disk after in-place attachment
-	if _, err := os.Stat(filepath.Join(destDir, "script.pyc")); err != nil {
-		t.Errorf("expected script.pyc to remain on disk: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(pycacheDir, "script.cpython-311.pyc")); err != nil {
-		t.Errorf("expected script.cpython-311.pyc to remain on disk: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(destDir, "install_base.lock")); err != nil {
-		t.Errorf("expected install_base.lock to remain on disk: %v", err)
-	}
-}
-
-// TestWorkspaceDestination_AttachInPlace_NestedDestination verifies that nested package destinations
-// (subdirectories containing their own .jiri_cache_hash stamp) are skipped when evaluating the parent.
-func TestWorkspaceDestination_AttachInPlace_NestedDestination(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-	ctx := xtest.NewContext(t)
-	checkout := jiri.CheckoutFromContext(ctx)
-	cache := project.NewPackageCache(checkout.PackageCacheDir())
-
-	parentInst := project.PackageCacheInstance{
-		Name:       "parent/pkg",
-		Version:    "v1",
-		InstanceID: "iid-parent",
-	}
-	childInst := project.PackageCacheInstance{
-		Name:       "child/pkg",
-		Version:    "v1",
-		InstanceID: "iid-child",
-	}
-	if err := os.MkdirAll(cache.InstanceDir(parentInst), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cache.InstanceDir(parentInst), "tool"), []byte("parent"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(cache.InstanceDir(childInst), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cache.InstanceDir(childInst), "subtool"), []byte("child"), 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	parentDest := project.WorkspaceDestination{
-		RelPath:   "prebuilt/tools",
-		Instances: []project.PackageCacheInstance{parentInst},
-	}
-	childDest := project.WorkspaceDestination{
-		RelPath:   "prebuilt/tools/sub",
-		Instances: []project.PackageCacheInstance{childInst},
-	}
-
-	// Link parent first, then child
-	if err := parentDest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("parentDest.Link failed: %v", err)
-	}
-	if err := childDest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("childDest.Link failed: %v", err)
-	}
-
-	parentDir := parentDest.AbsDir(checkout.Root)
-	parentFi1, err := os.Stat(parentDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Remove parent stamp
-	parentStamp := project.NewCacheStamp(parentDir)
-	if !parentStamp.Remove() {
-		t.Fatal("failed to remove parent stamp")
-	}
-
-	// Re-link parent: should attach in-place and ignore child directory
-	if err := parentDest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("second parentDest.Link failed: %v", err)
-	}
-
-	parentFi2, err := os.Stat(parentDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !os.SameFile(parentFi1, parentFi2) {
-		t.Errorf("expected parent directory inode to be preserved despite nested child destination")
-	}
-	// Verify child package files still exist
-	childFile := filepath.Join(childDest.AbsDir(checkout.Root), "subtool")
-	if _, err := os.Stat(childFile); err != nil {
-		t.Errorf("nested child file missing after parent in-place attachment: %v", err)
-	}
-}
-
-// TestWorkspaceDestination_AttachInPlace_SymlinkCanonicalization verifies that relative symlinks
-// with syntactically different but semantically identical targets (e.g. "./target" vs "target")
-// are properly canonicalized and matched in canAttachInPlace.
-func TestWorkspaceDestination_AttachInPlace_SymlinkCanonicalization(t *testing.T) {
-	t.Parallel()
-	if testing.Short() {
-		t.Skip("Skipping test in short mode.")
-	}
-	ctx := xtest.NewContext(t)
-	checkout := jiri.CheckoutFromContext(ctx)
-	cache := project.NewPackageCache(checkout.PackageCacheDir())
-
-	inst := project.PackageCacheInstance{
-		Name:       "toolchain/pkg",
-		Version:    "v1",
-		InstanceID: "iid-symlink-test",
-	}
-	instDir := cache.InstanceDir(inst)
-	binDir := filepath.Join(instDir, "bin")
-	if err := os.MkdirAll(binDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	clangPath := filepath.Join(binDir, "clang")
-	if err := os.WriteFile(clangPath, []byte("clang-binary"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	// In the cache instance, symlink target is "clang"
-	if err := os.Symlink("clang", filepath.Join(binDir, "clang++")); err != nil {
-		t.Fatal(err)
-	}
-
-	dest := project.WorkspaceDestination{
-		RelPath:   "prebuilt/toolchain",
-		Instances: []project.PackageCacheInstance{inst},
-	}
-
-	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("first dest.Link failed: %v", err)
-	}
-
-	destDir := dest.AbsDir(checkout.Root)
-	destBinDir := filepath.Join(destDir, "bin")
-	destSymlink := filepath.Join(destBinDir, "clang++")
-
-	// Replace dest symlink with syntactically different relative target "./clang"
-	if err := os.Remove(destSymlink); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("./clang", destSymlink); err != nil {
-		t.Fatal(err)
-	}
-
-	// Remove cache stamp
-	stamp := project.NewCacheStamp(destDir)
-	if !stamp.Remove() {
-		t.Fatal("failed to remove stamp")
-	}
-
-	destFi1, err := os.Stat(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Re-linking should canonicalize ./clang to match clang and attach in-place
-	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("second dest.Link failed: %v", err)
-	}
-
-	destFi2, err := os.Stat(destDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !os.SameFile(destFi1, destFi2) {
-		t.Errorf("expected destination directory to be preserved via symlink canonicalization")
-	}
-
-	// Verify that a truly broken/different symlink triggers a wipe and relink
-	if err := os.Remove(destSymlink); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("different_target", destSymlink); err != nil {
-		t.Fatal(err)
-	}
-	if !stamp.Remove() {
-		t.Fatal("failed to remove stamp")
-	}
-	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("third dest.Link failed: %v", err)
-	}
-	target, err := os.Readlink(destSymlink)
-	if err != nil || target != "clang" {
-		t.Errorf("expected mismatched symlink to be restored to clang, got %q, err %v", target, err)
-	}
-
-	// Verify that an absolute symlink is not erroneously matched with a relative symlink.
-	if err := os.Remove(destSymlink); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("/clang", destSymlink); err != nil {
-		t.Fatal(err)
-	}
-	if !stamp.Remove() {
-		t.Fatal("failed to remove stamp")
-	}
-	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("fourth dest.Link failed: %v", err)
-	}
-	if got, err := os.Readlink(destSymlink); err != nil || got != "clang" {
-		t.Errorf("expected absolute symlink to be replaced with relative symlink clang, got %q, err %v", got, err)
 	}
 }
 
@@ -1162,8 +497,8 @@ func TestWorkspaceDestination_MultiInstanceCIPDSymlinks(t *testing.T) {
 
 	// Re-linking after the stamp is removed must also succeed.
 	stamp := project.NewCacheStamp(destDir)
-	if !stamp.Remove() {
-		t.Fatal("failed to remove stamp")
+	if err := os.Remove(stamp.Path()); err != nil {
+		t.Fatalf("failed to remove stamp: %v", err)
 	}
 	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
 		t.Fatalf("second dest.Link failed: %v", err)
@@ -1174,434 +509,276 @@ func TestWorkspaceDestination_MultiInstanceCIPDSymlinks(t *testing.T) {
 	}
 }
 
-// TestMultiPackageDestination_MigrationFix verifies that:
-//   - Adopting a standalone checkout with multi-package destinations does not contaminate
-//     individual target package instances with foreign files from actualSourceDir.
-//   - Any previously-poisoned instances with extraneous files not in manifest.json are detected
-//     and purged during cache.Sync.
-//   - Dest.Link replaces outdated binaries and writes a valid v2 cache stamp.
-func TestMultiPackageDestination_MigrationFix(t *testing.T) {
+// TestWorkspaceDestination_LegacyDestinationsCleanlyReplaced verifies that un-stamped,
+// legacy plain-text-stamped, and v1 JSON-stamped destination directories are not
+// attached in-place, but instead cleanly wiped and replaced with hardlinked instances
+// and a v2 JSON cache stamp.
+func TestWorkspaceDestination_LegacyDestinationsCleanlyReplaced(t *testing.T) {
 	t.Parallel()
-	ctx := xtest.NewContext(t)
-	checkout := jiri.CheckoutFromContext(ctx)
-	cache := project.NewPackageCache(checkout.PackageCacheDir())
 
-	destRel := filepath.Join("prebuilt", "third_party", "rust", "linux-x64")
-	wsDestDir := filepath.Join(checkout.Root, destRel)
-
-	// Simulate a pre-existing standalone checkout where host compiler and target library
-	// both deployed into the same merged destination directory.
-	if err := os.MkdirAll(wsDestDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	oldRustcPath := filepath.Join(wsDestDir, "bin", "rustc")
-	if err := os.MkdirAll(filepath.Dir(oldRustcPath), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(oldRustcPath, []byte("rustc-1.70.0-old"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	targetLibPath := filepath.Join(wsDestDir, "lib", "wasm_std.rlib")
-	if err := os.MkdirAll(filepath.Dir(targetLibPath), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(targetLibPath, []byte("wasm-target-payload"), 0644); err != nil {
-		t.Fatal(err)
+	testCases := []struct {
+		name         string
+		stampContent string
+		wantReadErr  bool
+	}{
+		{
+			name:         "UnstampedStandalone",
+			stampContent: "",
+			wantReadErr:  true,
+		},
+		{
+			name:         "LegacyPlainTextStamp",
+			stampContent: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n",
+			wantReadErr:  true,
+		},
+		{
+			name:         "LegacyV1JSONStamp",
+			stampContent: fmt.Sprintf("{\n  \"format_version\": 1,\n  \"target_path\": %q,\n  \"instances\": [\n    {\"package\": \"fuchsia/tools/foo\", \"version\": \"v1\", \"instance_id\": \"iid-foo-0123456789abcdef0123456789\"}\n  ]\n}\n", filepath.Join("prebuilt", "tools", "foo")),
+			wantReadErr:  true,
+		},
 	}
 
-	standalonePkgsDir := filepath.Join(checkout.Root, ".cipd", "pkgs")
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := xtest.NewContext(t)
+			checkout := jiri.CheckoutFromContext(ctx)
+			cache := project.NewPackageCache(checkout.PackageCacheDir())
 
-	// Host package (old version) metadata in standalone checkout
-	oldHostID := "iid-rust-host-old-0123456789abcdef012345"
-	pkg0Dir := filepath.Join(standalonePkgsDir, "0")
-	if err := os.MkdirAll(filepath.Join(pkg0Dir, oldHostID, ".cipdpkg"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	desc0 := fmt.Sprintf("{\n  \"package_name\": \"fuchsia/third_party/rust/host/linux-amd64\",\n  \"subdir\": %q\n}\n", destRel)
-	if err := os.WriteFile(filepath.Join(pkg0Dir, "description.json"), []byte(desc0), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(oldHostID, filepath.Join(pkg0Dir, "_current")); err != nil {
-		t.Fatal(err)
-	}
+			inst := project.PackageCacheInstance{
+				Name:       "fuchsia/tools/foo",
+				Version:    "v1",
+				InstanceID: "iid-foo-0123456789abcdef0123456789",
+			}
+			instDir := cache.InstanceDir(inst)
+			if err := os.MkdirAll(instDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			cacheBin := filepath.Join(instDir, "tool")
+			if err := os.WriteFile(cacheBin, []byte("clean-binary"), 0755); err != nil {
+				t.Fatal(err)
+			}
 
-	// Target package (static version) metadata in standalone checkout
-	staticTargetID := "iid-rust-target-static-0123456789abcdef0"
-	pkg1Dir := filepath.Join(standalonePkgsDir, "1")
-	if err := os.MkdirAll(filepath.Join(pkg1Dir, staticTargetID, ".cipdpkg"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	desc1 := fmt.Sprintf("{\n  \"package_name\": \"fuchsia/third_party/rust/target/wasm32-unknown-unknown\",\n  \"subdir\": %q\n}\n", destRel)
-	if err := os.WriteFile(filepath.Join(pkg1Dir, "description.json"), []byte(desc1), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(staticTargetID, filepath.Join(pkg1Dir, "_current")); err != nil {
-		t.Fatal(err)
-	}
+			destRel := filepath.Join("prebuilt", "tools", "foo")
+			dest := project.WorkspaceDestination{
+				RelPath:   destRel,
+				Instances: []project.PackageCacheInstance{inst},
+			}
+			destDir := dest.AbsDir(checkout.Root)
+			if err := os.MkdirAll(destDir, 0755); err != nil {
+				t.Fatal(err)
+			}
 
-	// Migrate standalone checkout to package cache.
-	if err := project.MigrateStandaloneToPackageCache(ctx, cache); err != nil {
-		t.Fatalf("MigrateStandaloneToPackageCache failed: %v", err)
-	}
+			// Create a standalone copy (different inode) and a stale file in destDir.
+			destBin := filepath.Join(destDir, "tool")
+			if err := os.WriteFile(destBin, []byte("standalone-binary"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			staleFile := filepath.Join(destDir, "stale.txt")
+			if err := os.WriteFile(staleFile, []byte("stale"), 0644); err != nil {
+				t.Fatal(err)
+			}
 
-	// Target instance directory must NOT be contaminated with bin/rustc because
-	// adoptCIPDPackages skips adopting from actualSourceDir when multiple packages share a destination.
-	targetInstDir := filepath.Join(cache.Root(), "instances", staticTargetID)
-	poisonedRustc := filepath.Join(targetInstDir, "bin", "rustc")
-	if _, err := os.Stat(poisonedRustc); err == nil {
-		t.Fatalf("expected target instance NOT to be contaminated with bin/rustc, but it exists")
-	}
+			stamp := dest.Stamp(checkout.Root)
+			if tc.stampContent != "" {
+				if err := os.WriteFile(stamp.Path(), []byte(tc.stampContent), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
 
-	// Simulate an existing contaminated cache created prior to the migration fix.
-	// If an instance was previously poisoned with bin/rustc, cache.Sync must detect it and purge it.
-	if err := os.MkdirAll(filepath.Join(targetInstDir, "bin"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(poisonedRustc, []byte("rustc-1.70.0-old"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	targetManifestDir := filepath.Join(cache.Root(), ".cipd", "pkgs", "1", staticTargetID, ".cipdpkg")
-	if err := os.MkdirAll(targetManifestDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	targetManifestJSON := "{\n  \"format_version\": \"1.1\",\n  \"package_name\": \"fuchsia/third_party/rust/target/wasm32-unknown-unknown\",\n  \"files\": [\n    {\"name\": \"lib/wasm_std.rlib\", \"size\": 19}\n  ]\n}\n"
-	if err := os.WriteFile(filepath.Join(targetManifestDir, "manifest.json"), []byte(targetManifestJSON), 0644); err != nil {
-		t.Fatal(err)
-	}
+			if _, err := stamp.ReadData(); (err != nil) != tc.wantReadErr {
+				t.Fatalf("stamp.ReadData() err = %v, wantReadErr = %v", err, tc.wantReadErr)
+			}
+			if stamp.MatchesDestination(dest) {
+				t.Fatal("expected legacy/missing stamp not to match destination")
+			}
+			if dest.IsUpToDate(checkout.Root, cache) {
+				t.Fatal("expected destination not to be up to date before Link")
+			}
 
-	targetInst := project.PackageCacheInstance{
-		Name:       "fuchsia/third_party/rust/target/wasm32-unknown-unknown",
-		Version:    "v1",
-		InstanceID: staticTargetID,
-	}
-	ensureFile := project.NewCIPDEnsureFile()
-	ensureFile.AddInstance(targetInst)
+			if err := dest.Link(ctx, checkout.Root, cache); err != nil {
+				t.Fatalf("dest.Link failed: %v", err)
+			}
 
-	// In Sync, the sanitation loop checks each instance against its manifest.
-	// Contaminated instances are purged alongside their .cipd/pkgs metadata slots.
-	_ = cache.Sync(ctx, ensureFile, 0)
-	if _, err := os.Stat(poisonedRustc); err == nil {
-		t.Fatalf("expected contaminated bin/rustc to be purged by cache sanitation in Sync")
-	}
-	if _, err := os.Stat(targetInstDir); err == nil {
-		t.Fatalf("expected contaminated target instance directory to be purged by cache sanitation in Sync")
-	}
+			if _, err := os.Stat(staleFile); !os.IsNotExist(err) {
+				t.Errorf("expected stale file to be wiped, got err=%v", err)
+			}
 
-	// Populate clean cache instances and verify that workspace destination correctly
-	// updates to the new binary and writes a v2 stamp.
-	if err := os.MkdirAll(filepath.Join(targetInstDir, "lib"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(targetInstDir, "lib", "wasm_std.rlib"), []byte("wasm-target-payload"), 0644); err != nil {
-		t.Fatal(err)
-	}
+			cacheFi, err := os.Stat(cacheBin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			destFi, err := os.Stat(destBin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !os.SameFile(cacheFi, destFi) {
+				t.Errorf("expected destination binary to be hardlinked to cached instance")
+			}
 
-	newHostID := "iid-rust-host-new-0123456789abcdef012345"
-	newHostInst := project.PackageCacheInstance{
-		Name:       "fuchsia/third_party/rust/host/linux-amd64",
-		Version:    "v2",
-		InstanceID: newHostID,
-	}
-	newHostInstDir := cache.InstanceDir(newHostInst)
-	if err := os.MkdirAll(filepath.Join(newHostInstDir, "bin"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(newHostInstDir, "bin", "rustc"), []byte("rustc-1.80.0-new"), 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	dest := project.WorkspaceDestination{
-		RelPath:   destRel,
-		Instances: []project.PackageCacheInstance{newHostInst, targetInst},
-	}
-
-	// Write an older v1 stamp into the destination to simulate an affected workspace.
-	v1StampData := fmt.Sprintf("{\n  \"format_version\": 1,\n  \"target_path\": %q,\n  \"instances\": [\n    {\"package_name\": %q, \"instance_id\": %q},\n    {\"package_name\": %q, \"instance_id\": %q}\n  ]\n}\n",
-		destRel, newHostInst.Name, newHostInst.InstanceID, targetInst.Name, targetInst.InstanceID)
-	if err := os.WriteFile(filepath.Join(wsDestDir, project.CacheStampFileName), []byte(v1StampData), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	stamp := dest.Stamp(checkout.Root)
-	if stamp.MatchesDestination(dest) {
-		t.Fatalf("expected v1 stamp NOT to match destination due to format version bump")
-	}
-
-	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("dest.Link failed: %v", err)
-	}
-
-	// Verify that bin/rustc was updated to the new content
-	gotRustc, err := os.ReadFile(oldRustcPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(gotRustc) != "rustc-1.80.0-new" {
-		t.Errorf("expected destDir to have new rustc, got %s", string(gotRustc))
-	}
-
-	// Verify that .jiri_cache_hash now has format_version 2.
-	data, _, err := stamp.ReadData()
-	if err != nil {
-		t.Fatalf("failed to read stamp data: %v", err)
-	}
-	if data == nil || data.FormatVersion != project.CurrentCacheStampFormatVersion {
-		t.Errorf("expected stamp format_version %d, got %+v", project.CurrentCacheStampFormatVersion, data)
-	}
-	if !dest.IsUpToDate(checkout.Root, cache) {
-		t.Fatalf("expected dest.IsUpToDate to return true after clean link")
+			data, err := stamp.ReadData()
+			if err != nil {
+				t.Fatalf("stamp.ReadData() failed after Link: %v", err)
+			}
+			if data.FormatVersion != project.CurrentCacheStampFormatVersion {
+				t.Errorf("stamp FormatVersion = %d, want %d", data.FormatVersion, project.CurrentCacheStampFormatVersion)
+			}
+			if !dest.IsUpToDate(checkout.Root, cache) {
+				t.Errorf("expected destination to be up to date after Link")
+			}
+		})
 	}
 }
 
-// TestCacheStamp_FormatVersionBump verifies that older v1 cache stamps do not match,
-// and that Link seamlessly upgrades them in-place to v2 when contents match.
-func TestCacheStamp_FormatVersionBump(t *testing.T) {
+// TestRunUnifiedPackageCachePipeline_LegacyStateResetsCache verifies that RunUnifiedPackageCachePipeline
+// preserves a valid v2 cache in steady state, and nukes the entire cache (writing the current
+// format version) when any legacy checkout or cache state is detected.
+func TestRunUnifiedPackageCachePipeline_LegacyStateResetsCache(t *testing.T) {
 	t.Parallel()
-	ctx := xtest.NewContext(t)
-	checkout := jiri.CheckoutFromContext(ctx)
-	cache := project.NewPackageCache(checkout.PackageCacheDir())
 
-	destRel := filepath.Join("prebuilt", "tools", "foo")
-	wsDestDir := filepath.Join(checkout.Root, destRel)
-	if err := os.MkdirAll(wsDestDir, 0755); err != nil {
-		t.Fatal(err)
+	testCases := []struct {
+		name      string
+		setup     func(t *testing.T, wsRoot, cacheDir string)
+		wantReset bool
+	}{
+		{
+			name: "ValidV2CachePreserved",
+			setup: func(t *testing.T, wsRoot, cacheDir string) {
+				t.Helper()
+				versionFile := filepath.Join(cacheDir, project.PackageCacheFormatVersionFileName)
+				if err := os.WriteFile(versionFile, fmt.Appendf(nil, "%d\n", project.CurrentPackageCacheFormatVersion), 0644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantReset: false,
+		},
+		{
+			name: "MissingFormatVersionResetsCache",
+			setup: func(t *testing.T, wsRoot, cacheDir string) {
+				t.Helper()
+			},
+			wantReset: true,
+		},
+		{
+			name: "OutdatedFormatVersionResetsCache",
+			setup: func(t *testing.T, wsRoot, cacheDir string) {
+				t.Helper()
+				versionFile := filepath.Join(cacheDir, project.PackageCacheFormatVersionFileName)
+				if err := os.WriteFile(versionFile, []byte("1\n"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantReset: true,
+		},
+		{
+			name: "StandaloneCipdResetsCache",
+			setup: func(t *testing.T, wsRoot, cacheDir string) {
+				t.Helper()
+				versionFile := filepath.Join(cacheDir, project.PackageCacheFormatVersionFileName)
+				if err := os.WriteFile(versionFile, fmt.Appendf(nil, "%d\n", project.CurrentPackageCacheFormatVersion), 0644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Join(wsRoot, ".cipd", "pkgs"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantReset: true,
+		},
+		{
+			name: "LegacyGroupCacheDirResetsCache",
+			setup: func(t *testing.T, wsRoot, cacheDir string) {
+				t.Helper()
+				versionFile := filepath.Join(cacheDir, project.PackageCacheFormatVersionFileName)
+				if err := os.WriteFile(versionFile, fmt.Appendf(nil, "%d\n", project.CurrentPackageCacheFormatVersion), 0644); err != nil {
+					t.Fatal(err)
+				}
+				legacyDir := filepath.Join(cacheDir, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+				if err := os.MkdirAll(legacyDir, 0755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantReset: true,
+		},
 	}
 
-	inst := project.PackageCacheInstance{
-		Name:       "fuchsia/tools/foo",
-		Version:    "v1",
-		InstanceID: "iid-foo-0123456789abcdef0123456789",
-	}
-	instDir := cache.InstanceDir(inst)
-	if err := os.MkdirAll(instDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	instFile := filepath.Join(instDir, "tool.sh")
-	if err := os.WriteFile(instFile, []byte("#!/bin/sh\necho foo"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := xtest.NewContext(t)
+			checkout := jiri.CheckoutFromContext(ctx)
+			cacheDir := checkout.PackageCacheDir()
 
-	dest := project.WorkspaceDestination{
-		RelPath:   destRel,
-		Instances: []project.PackageCacheInstance{inst},
-	}
+			manifest := &project.Manifest{}
+			if err := manifest.ToFile(ctx, checkout.JiriManifestFile()); err != nil {
+				t.Fatal(err)
+			}
 
-	// Pre-populate matching file in wsDestDir via hardlink
-	wsFile := filepath.Join(wsDestDir, "tool.sh")
-	if err := os.Link(instFile, wsFile); err != nil {
-		t.Fatal(err)
-	}
-	wsFiBefore, err := os.Stat(wsFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+			cacheMarker := filepath.Join(cacheDir, "instances", "iid-marker", "file")
+			if err := os.MkdirAll(filepath.Dir(cacheMarker), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(cacheMarker, []byte("cached"), 0644); err != nil {
+				t.Fatal(err)
+			}
 
-	// Write a v1 stamp to disk
-	v1StampData := fmt.Sprintf("{\n  \"format_version\": 1,\n  \"target_path\": %q,\n  \"instances\": [\n    {\"package_name\": %q, \"instance_id\": %q}\n  ]\n}\n",
-		destRel, inst.Name, inst.InstanceID)
-	stamp := dest.Stamp(checkout.Root)
-	if err := os.WriteFile(stamp.Path(), []byte(v1StampData), 0644); err != nil {
-		t.Fatal(err)
-	}
+			tc.setup(t, checkout.Root, cacheDir)
 
-	// An older v1 stamp must not match destination requiring current format version
-	if stamp.MatchesDestination(dest) {
-		t.Fatalf("expected v1 stamp not to match destination")
-	}
+			if err := project.RunUnifiedPackageCachePipeline(ctx, nil, 0); err != nil {
+				t.Fatalf("RunUnifiedPackageCachePipeline failed: %v", err)
+			}
 
-	// Calling Link attaches in-place without modifying existing files when contents match
-	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-		t.Fatalf("dest.Link failed: %v", err)
-	}
+			if _, err := os.Stat(filepath.Join(checkout.Root, ".cipd")); !os.IsNotExist(err) {
+				t.Errorf("expected standalone <root>/.cipd to be removed, got err=%v", err)
+			}
 
-	wsFiAfter, err := os.Stat(wsFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !os.SameFile(wsFiBefore, wsFiAfter) {
-		t.Errorf("expected file inode to be preserved during in-place upgrade, but inode changed")
-	}
+			_, err := os.Stat(cacheMarker)
+			if tc.wantReset && !os.IsNotExist(err) {
+				t.Errorf("expected cache marker to be wiped on reset, got err=%v", err)
+			}
+			if !tc.wantReset && err != nil {
+				t.Errorf("expected cache marker to be preserved in valid v2 cache, got err=%v", err)
+			}
 
-	// Stamp is now v2 and destination is up-to-date
-	data, _, err := stamp.ReadData()
-	if err != nil {
-		t.Fatalf("failed to read stamp data: %v", err)
-	}
-	if data == nil || data.FormatVersion != project.CurrentCacheStampFormatVersion {
-		t.Errorf("expected stamp format_version %d, got %+v", project.CurrentCacheStampFormatVersion, data)
-	}
-	if !dest.IsUpToDate(checkout.Root, cache) {
-		t.Errorf("expected destination to be up to date after Link")
+			versionBytes, err := os.ReadFile(filepath.Join(cacheDir, project.PackageCacheFormatVersionFileName))
+			if err != nil {
+				t.Fatalf("expected format version file to exist: %v", err)
+			}
+			if string(versionBytes) != fmt.Sprintf("%d\n", project.CurrentPackageCacheFormatVersion) {
+				t.Errorf("unexpected format version file content: %q", string(versionBytes))
+			}
+		})
 	}
 }
 
-// TestPackageCache_ContaminationDetection verifies that instance contamination checks
-// run as a one-time migration, accurately detect extraneous files, preserve clean instances,
-// and purge contaminated instances.
-func TestPackageCache_ContaminationDetection(t *testing.T) {
+// TestRunUnifiedPackageCachePipeline_RespectsHeldCacheLock verifies that if another
+// process holds .cache.lock, RunUnifiedPackageCachePipeline fails fast without
+// wiping legacy state or modifying the package cache directory.
+func TestRunUnifiedPackageCachePipeline_RespectsHeldCacheLock(t *testing.T) {
 	t.Parallel()
 	ctx := xtest.NewContext(t)
 	checkout := jiri.CheckoutFromContext(ctx)
-	cache := project.NewPackageCache(checkout.PackageCacheDir())
-	versionFilePath := filepath.Join(cache.Root(), project.PackageCacheFormatVersionFileName)
+	cacheDir := checkout.PackageCacheDir()
 
-	instID := "iid-test-sanitize-0123456789abcdef0123"
-	inst := project.PackageCacheInstance{
-		Name:       "fuchsia/test/pkg",
-		Version:    "v1",
-		InstanceID: instID,
-	}
-	instDir := cache.InstanceDir(inst)
-	if err := os.MkdirAll(filepath.Join(instDir, "bin"), 0755); err != nil {
+	cacheMarker := filepath.Join(cacheDir, "instances", "iid-marker", "file")
+	if err := os.MkdirAll(filepath.Dir(cacheMarker), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(instDir, "bin", "tool"), []byte("tool"), 0755); err != nil {
+	if err := os.WriteFile(cacheMarker, []byte("cached"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	// Setup CIPD metadata slot with manifest tracking only bin/tool
-	slotDir := filepath.Join(cache.Root(), ".cipd", "pkgs", "0", instID)
-	manifestDir := filepath.Join(slotDir, ".cipdpkg")
-	if err := os.MkdirAll(manifestDir, 0755); err != nil {
+	unlock, err := project.AcquireCacheLock(cacheDir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	manifestJSON := "{\n  \"format_version\": \"1.1\",\n  \"package_name\": \"fuchsia/test/pkg\",\n  \"version_file\": \".versions/pkg.cipd_version\",\n  \"files\": [\n    {\"name\": \"bin/tool\", \"size\": 4}\n  ]\n}\n"
-	if err := os.WriteFile(filepath.Join(manifestDir, "manifest.json"), []byte(manifestJSON), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(instDir, ".versions"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(instDir, ".versions", "pkg.cipd_version"), []byte("v1"), 0644); err != nil {
-		t.Fatal(err)
+	defer unlock()
+
+	if err := project.RunUnifiedPackageCachePipeline(ctx, nil, 0); err == nil {
+		t.Fatal("expected RunUnifiedPackageCachePipeline to fail when .cache.lock is held")
 	}
 
-	ensureFile := project.NewCIPDEnsureFile()
-	ensureFile.AddInstance(inst)
-
-	// Clean instance: Sync should verify clean, preserve files, and record format version
-	_ = cache.Sync(ctx, ensureFile, 0)
-	if _, err := os.Stat(filepath.Join(instDir, "bin", "tool")); err != nil {
-		t.Fatalf("expected clean instance files to be preserved")
-	}
-	if _, err := os.Stat(versionFilePath); err != nil {
-		t.Fatalf("expected cache format version file to be written: %v", err)
-	}
-
-	// Once format version is recorded, subsequent Sync calls skip walking cached instances
-	extraneousPath := filepath.Join(instDir, "bin", "foreign_binary")
-	if err := os.WriteFile(extraneousPath, []byte("evil"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	_ = cache.Sync(ctx, ensureFile, 0)
-	if _, err := os.Stat(instDir); err != nil {
-		t.Fatalf("expected subsequent Sync to skip re-walking when format version is current")
-	}
-
-	// Removing the format version file simulates an unmigrated cache; Sync must purge the contaminated instance
-	if err := os.Remove(versionFilePath); err != nil {
-		t.Fatal(err)
-	}
-	_ = cache.Sync(ctx, ensureFile, 0)
-	if _, err := os.Stat(instDir); err == nil {
-		t.Fatalf("expected contaminated instance directory to be purged")
-	}
-	if _, err := os.Stat(filepath.Join(cache.Root(), ".cipd", "pkgs", "0")); err == nil {
-		t.Fatalf("expected contaminated CIPD metadata slot to be purged")
-	}
-
-	// Empty package with missing version file: if an instance has no files but tracks
-	// a version file in manifest.json, a completely empty instance directory must be
-	// flagged as contaminated and purged during migration.
-	if err := os.Remove(versionFilePath); err != nil {
-		t.Fatal(err)
-	}
-	emptyInstID := "iid-test-empty-0123456789abcdef0123"
-	emptyInst := project.PackageCacheInstance{
-		Name:       "fuchsia/test/empty",
-		Version:    "v1",
-		InstanceID: emptyInstID,
-	}
-	emptyInstDir := cache.InstanceDir(emptyInst)
-	if err := os.MkdirAll(emptyInstDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	emptySlotDir := filepath.Join(cache.Root(), ".cipd", "pkgs", "1", emptyInstID)
-	emptyManifestDir := filepath.Join(emptySlotDir, ".cipdpkg")
-	if err := os.MkdirAll(emptyManifestDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	emptyManifestJSON := "{\n  \"format_version\": \"1.1\",\n  \"package_name\": \"fuchsia/test/empty\",\n  \"version_file\": \".versions/empty.cipd_version\",\n  \"files\": []\n}\n"
-	if err := os.WriteFile(filepath.Join(emptyManifestDir, "manifest.json"), []byte(emptyManifestJSON), 0644); err != nil {
-		t.Fatal(err)
-	}
-	emptyEnsureFile := project.NewCIPDEnsureFile()
-	emptyEnsureFile.AddInstance(emptyInst)
-	_ = cache.Sync(ctx, emptyEnsureFile, 0)
-	if _, err := os.Stat(emptyInstDir); err == nil {
-		t.Fatalf("expected empty instance directory with missing version file to be purged")
-	}
-}
-
-// TestMigrateStandaloneToPackageCache_SkipsParentOfNestedSubdir verifies that when
-// package A is at prebuilt/foo and package B is at prebuilt/foo/bar, standalone adoption
-// skips package A (preventing B's files from contaminating A's instance) while adopting B.
-func TestMigrateStandaloneToPackageCache_SkipsParentOfNestedSubdir(t *testing.T) {
-	t.Parallel()
-	ctx := xtest.NewContext(t)
-	checkout := jiri.CheckoutFromContext(ctx)
-	cache := project.NewPackageCache(checkout.PackageCacheDir())
-
-	parentRel := filepath.Join("prebuilt", "foo")
-	childRel := filepath.Join("prebuilt", "foo", "bar")
-	parentDir := filepath.Join(checkout.Root, parentRel)
-	childDir := filepath.Join(checkout.Root, childRel)
-
-	if err := os.MkdirAll(childDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(parentDir, "parent_tool"), []byte("parent"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(childDir, "child_tool"), []byte("child"), 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	standalonePkgsDir := filepath.Join(checkout.Root, ".cipd", "pkgs")
-	parentID := "iid-parent-foo-0123456789abcdef01234"
-	pkg0Dir := filepath.Join(standalonePkgsDir, "0")
-	if err := os.MkdirAll(filepath.Join(pkg0Dir, parentID, ".cipdpkg"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	desc0 := fmt.Sprintf("{\n  \"package_name\": \"fuchsia/prebuilt/foo\",\n  \"subdir\": %q\n}\n", parentRel)
-	if err := os.WriteFile(filepath.Join(pkg0Dir, "description.json"), []byte(desc0), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	childID := "iid-child-bar-0123456789abcdef012345"
-	pkg1Dir := filepath.Join(standalonePkgsDir, "1")
-	if err := os.MkdirAll(filepath.Join(pkg1Dir, childID, ".cipdpkg"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	desc1 := fmt.Sprintf("{\n  \"package_name\": \"fuchsia/prebuilt/foo/bar\",\n  \"subdir\": %q\n}\n", childRel)
-	if err := os.WriteFile(filepath.Join(pkg1Dir, "description.json"), []byte(desc1), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := project.MigrateStandaloneToPackageCache(ctx, cache); err != nil {
-		t.Fatalf("MigrateStandaloneToPackageCache failed: %v", err)
-	}
-
-	// Parent instance must NOT be adopted because its subdir encloses childRel.
-	parentInstDir := filepath.Join(cache.Root(), "instances", parentID)
-	if _, err := os.Stat(parentInstDir); err == nil {
-		t.Errorf("expected parent instance %s to be skipped during adoption, but it was created", parentID)
-	}
-
-	// Child instance has no nested subdirs and must be adopted cleanly.
-	childInstDir := filepath.Join(cache.Root(), "instances", childID)
-	if _, err := os.Stat(filepath.Join(childInstDir, "child_tool")); err != nil {
-		t.Errorf("expected child instance %s to be adopted with child_tool: %v", childID, err)
+	if _, err := os.Stat(cacheMarker); err != nil {
+		t.Errorf("expected cache contents to remain untouched when lock acquisition fails, got err=%v", err)
 	}
 }
 

@@ -28,8 +28,3 @@ type PackageCacheInstance struct {
 func (p PackageCacheInstance) Subdir() string {
 	return path.Join("instances", p.InstanceID)
 }
-
-// ExistsIn checks whether this instance is downloaded and present in the specified cache.
-func (p PackageCacheInstance) ExistsIn(cache *PackageCache) bool {
-	return cache.InstanceExists(p)
-}

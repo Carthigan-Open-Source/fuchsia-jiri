@@ -16,57 +16,6 @@ import (
 
 var errBrokenSymlink = fmt.Errorf("broken symlink found")
 
-// linkDirectoryTree creates a mirrored directory tree at dst where all regular
-// files are hard links pointing to corresponding files in src.
-// An optional extFilter file extension suffix can be provided to skip matching directories.
-func linkDirectoryTree(src, dst, extFilter string) error {
-	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		targetPath := filepath.Join(dst, rel)
-		if info.IsDir() {
-			if extFilter != "" && strings.HasSuffix(info.Name(), extFilter) {
-				return filepath.SkipDir
-			}
-			return os.MkdirAll(targetPath, 0755)
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			target, err := os.Readlink(path)
-			if err != nil {
-				return err
-			}
-			absTarget := target
-			if !filepath.IsAbs(target) {
-				absTarget = filepath.Clean(filepath.Join(filepath.Dir(path), target))
-			}
-			// When adopting from legacy caches where CIPD deployed files as symlinks
-			// pointing into .cipd/pkgs, resolve the symlink to the underlying regular
-			// file and hardlink it directly. This ensures the adopted instance is
-			// self-contained and avoids dangling symlinks when the source .cipd directory
-			// is retired. Internal symlinks that do not point into .cipd/pkgs are preserved as symlinks.
-			if strings.Contains(absTarget, ".cipd"+string(filepath.Separator)+"pkgs") {
-				if resolved, err := filepath.EvalSymlinks(path); err == nil {
-					if rfi, err := os.Stat(resolved); err == nil && !rfi.IsDir() {
-						return os.Link(resolved, targetPath)
-					}
-				}
-			}
-			return os.Symlink(target, targetPath)
-		}
-		return os.Link(path, targetPath)
-	})
-}
-
-// copyTreeWithHardlinks creates a hard-linked copy of src at dst without filtering.
-func copyTreeWithHardlinks(src, dst string) error {
-	return linkDirectoryTree(src, dst, "")
-}
-
 // linkDirectoryTreeWithOverwrite hard-links files from src into dst, overwriting
 // any colliding files at dst. This enables multi-package destination layering.
 func linkDirectoryTreeWithOverwrite(src, dst string) error {

@@ -6,11 +6,9 @@ package project
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"go.fuchsia.dev/jiri/osutil"
@@ -66,12 +64,10 @@ func (d WorkspaceDestination) IsUpToDate(wsRoot string, cache *PackageCache) boo
 
 // Link projects the cached package instances into the workspace destination directory.
 //
-// It first checks whether the directory is already up-to-date or matches in-place.
-// If the destination directory is already an exact match for target instances, it attaches
-// in-place by writing the verification stamp without modifying the directory.
-// Otherwise, it replaces the destination directory with a hardlink forest created from
-// each package instance. Overwriting files in manifest order preserves CIPD package overlay
-// semantics. Finally, an atomic JSON verification stamp (.jiri_cache_hash) is recorded.
+// It first checks whether the directory is already up-to-date. Otherwise, it replaces
+// the destination directory with a hardlink forest created from each package instance.
+// Overwriting files in manifest order preserves CIPD package overlay semantics.
+// Finally, an atomic JSON verification stamp (.jiri_cache_hash) is recorded.
 func (d WorkspaceDestination) Link(ctx context.Context, wsRoot string, cache *PackageCache) error {
 	destDir := d.AbsDir(wsRoot)
 	stamp := d.Stamp(wsRoot)
@@ -87,14 +83,6 @@ func (d WorkspaceDestination) Link(ctx context.Context, wsRoot string, cache *Pa
 
 	if err := d.validatePath(wsRoot); err != nil {
 		return err
-	}
-
-	// If the existing destination directory is already an exact match for the target
-	// instances, attach it in-place by writing the verification stamp without removing
-	// the directory. This preserves filesystem timestamps and inodes, preventing build
-	// tools (like Ninja or Bazel) from triggering redundant rebuilds.
-	if d.canAttachInPlace(wsRoot, cache) {
-		return stamp.Write(d)
 	}
 
 	if err := os.RemoveAll(destDir); err != nil {
@@ -147,157 +135,4 @@ func (d WorkspaceDestination) validatePath(wsRoot string) error {
 		return fmt.Errorf("destination directory %q is outside workspace root %q", destDir, wsRoot)
 	}
 	return nil
-}
-
-var errMismatch = errors.New("destination does not match instance")
-
-// canAttachInPlace checks whether the existing destination directory already contains
-// an exact match of all target instances without any missing or extraneous files.
-// For multi-instance destinations where later instances overwrite files from earlier
-// instances, instances are evaluated in reverse order to match the final layered tree.
-func (d WorkspaceDestination) canAttachInPlace(wsRoot string, cache *PackageCache) bool {
-	destDir := d.AbsDir(wsRoot)
-	fi, err := os.Lstat(destDir)
-	if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
-		return false
-	}
-	for _, inst := range d.Instances {
-		if !cache.InstanceExists(inst) {
-			return false
-		}
-	}
-
-	// Maps of relative file paths and directories present in target instances.
-	instFiles := make(map[string]bool)
-	instDirs := make(map[string]bool)
-	expectedCount := 0
-
-	// Verify all entries in target instances and index them.
-	// Since later instances overwrite earlier instances during Link, we iterate in
-	// reverse order. If a relative path is present in multiple instances, destDir
-	// will match the last instance that wrote it.
-	for _, inst := range slices.Backward(d.Instances) {
-		instDir := cache.InstanceDir(inst)
-		err := filepath.WalkDir(instDir, func(path string, dEntry os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			rel, err := filepath.Rel(instDir, path)
-			if err != nil {
-				return errMismatch
-			}
-			if dEntry.IsDir() {
-				instDirs[rel] = true
-				return nil
-			}
-			if dEntry.Name() == CacheStampFileName {
-				return nil
-			}
-			if instFiles[rel] {
-				// Already verified against a later instance that overwrote this path.
-				return nil
-			}
-			instFiles[rel] = true
-			expectedCount++
-
-			destFile := filepath.Join(destDir, rel)
-			fiDest, err := os.Lstat(destFile)
-			if err != nil {
-				return errMismatch
-			}
-			if dEntry.Type()&os.ModeSymlink != 0 {
-				if fiDest.Mode()&os.ModeSymlink == 0 {
-					return errMismatch
-				}
-				targetDest, err1 := os.Readlink(destFile)
-				targetInst, err2 := os.Readlink(path)
-				if err1 != nil || err2 != nil {
-					return errMismatch
-				}
-				if targetDest != targetInst {
-					// If either target is absolute or root-rooted, relative resolution relative
-					// to tree roots is invalid because filepath.Join strips leading slashes.
-					isAbsDest := filepath.IsAbs(targetDest) || strings.HasPrefix(targetDest, "/") || strings.HasPrefix(targetDest, "\\")
-					isAbsInst := filepath.IsAbs(targetInst) || strings.HasPrefix(targetInst, "/") || strings.HasPrefix(targetInst, "\\")
-					if isAbsDest || isAbsInst {
-						if isAbsDest != isAbsInst || filepath.Clean(targetDest) != filepath.Clean(targetInst) {
-							return errMismatch
-						}
-						return nil
-					}
-
-					// CIPD packages often contain relative symlinks (e.g. clang++ -> clang or
-					// ../lib/foo.so). If raw link text differs syntactically (e.g. "./clang" vs "clang"),
-					// evaluate both targets relative to their respective tree roots (destDir and instDir)
-					// to verify whether they resolve to the equivalent relative location within the package.
-					relTargetDest, errDest := filepath.Rel(destDir, filepath.Join(filepath.Dir(destFile), targetDest))
-					relTargetInst, errInst := filepath.Rel(instDir, filepath.Join(filepath.Dir(path), targetInst))
-					if errDest != nil || errInst != nil || relTargetDest != relTargetInst {
-						return errMismatch
-					}
-				}
-				return nil
-			}
-			fiInst, err := dEntry.Info()
-			if err != nil {
-				return errMismatch
-			}
-			if !os.SameFile(fiDest, fiInst) {
-				// Python runtimes frequently recompile or overwrite bytecode (.pyc) files
-				// in-place during build tool execution. Tolerate .pyc inode changes if
-				// the file remains a regular file.
-				if strings.HasSuffix(dEntry.Name(), ".pyc") && fiDest.Mode().IsRegular() {
-					return nil
-				}
-				return errMismatch
-			}
-			return nil
-		})
-		if err != nil {
-			return false
-		}
-	}
-
-	// Count actual entries in destDir. Tolerate runtime artifacts (__pycache__, unbundled .pyc, install_base.lock).
-	actualCount := 0
-	err = filepath.WalkDir(destDir, func(path string, dEntry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if dEntry.IsDir() {
-			if path != destDir && NewCacheStamp(path).Exists() {
-				return filepath.SkipDir
-			}
-			// Skip __pycache__ unless the instance package itself tracks files inside it.
-			if dEntry.Name() == "__pycache__" {
-				rel, _ := filepath.Rel(destDir, path)
-				if !instDirs[rel] {
-					return filepath.SkipDir
-				}
-			}
-			return nil
-		}
-		if dEntry.Name() == CacheStampFileName {
-			return nil
-		}
-		rel, err := filepath.Rel(destDir, path)
-		if err != nil {
-			return err
-		}
-		// If this is an extraneous file in destDir not present in instDir:
-		if !instFiles[rel] {
-			// Tolerate runtime bytecode and known build lockfiles.
-			if strings.HasSuffix(dEntry.Name(), ".pyc") || dEntry.Name() == "install_base.lock" {
-				return nil
-			}
-			return errMismatch
-		}
-		actualCount++
-		return nil
-	})
-	if err != nil || actualCount != expectedCount {
-		return false
-	}
-
-	return true
 }

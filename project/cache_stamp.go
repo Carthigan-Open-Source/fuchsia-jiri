@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // CacheStampFileName is the standard filename for the workspace cache verification stamp.
@@ -34,13 +33,12 @@ type CacheStampData struct {
 	Instances []PackageCacheInstance `json:"instances,omitempty"`
 }
 
-// CacheStamp encapsulates reading, writing, matching, and detaching the workspace cache stamp.
+// CacheStamp encapsulates reading, writing, and matching the workspace cache stamp.
 //
 // Every package destination directory in a workspace contains a `.jiri_cache_hash`
 // stamp file when managed by the package cache. This stamp allows Jiri to determine
 // whether the workspace directory is already up-to-date in sub-millisecond time
-// without touching every file in the tree. Detaching a workspace (e.g. when opting out
-// of the package cache) is performed by removing this stamp.
+// without touching every file in the tree.
 type CacheStamp struct {
 	dir string
 }
@@ -61,40 +59,20 @@ func (s CacheStamp) Exists() bool {
 	return err == nil
 }
 
-// Remove deletes the stamp file (detachment). Returns true if it existed and was removed.
-func (s CacheStamp) Remove() bool {
-	// Capturing and restoring the directory's modification time (mtime) prevents
-	// build systems (such as GN and Ninja) from invalidating actions that take
-	// the prebuilt directory itself as an input (e.g. prebuilt_python_dir).
-	dirFi, err := os.Stat(s.dir)
-	removed := os.Remove(s.Path()) == nil
-	if removed && err == nil {
-		_ = os.Chtimes(s.dir, dirFi.ModTime(), dirFi.ModTime())
-	}
-	return removed
-}
-
-// ReadData reads and parses the stamp file, supporting both the structured JSON format
-// and the legacy plain-text format (raw hash or single instance ID).
-func (s CacheStamp) ReadData() (*CacheStampData, string, error) {
+// ReadData reads, parses, and validates the structured JSON stamp file.
+func (s CacheStamp) ReadData() (*CacheStampData, error) {
 	bytes, err := os.ReadFile(s.Path())
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	raw := strings.TrimSpace(string(bytes))
-	if raw == "" {
-		return nil, "", fmt.Errorf("empty cache stamp at %s", s.Path())
+	var data CacheStampData
+	if err := json.Unmarshal(bytes, &data); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal cache stamp %s: %w", s.Path(), err)
 	}
-
-	if strings.HasPrefix(raw, "{") {
-		var data CacheStampData
-		if err := json.Unmarshal([]byte(raw), &data); err != nil {
-			return nil, "", fmt.Errorf("failed to unmarshal cache stamp %s: %w", s.Path(), err)
-		}
-		return &data, raw, nil
+	if data.FormatVersion < CurrentCacheStampFormatVersion {
+		return nil, fmt.Errorf("outdated cache stamp format version %d at %s (want %d)", data.FormatVersion, s.Path(), CurrentCacheStampFormatVersion)
 	}
-
-	return nil, raw, nil
+	return &data, nil
 }
 
 // MatchesDestination checks if the stamp file on disk matches the expected WorkspaceDestination
@@ -107,14 +85,14 @@ func (s CacheStamp) MatchesDestination(dest WorkspaceDestination) bool {
 	if len(dest.Instances) == 0 {
 		return false
 	}
-	data, _, err := s.ReadData()
-	if err != nil || data == nil || data.FormatVersion < CurrentCacheStampFormatVersion {
+	data, err := s.ReadData()
+	if err != nil {
 		return false
 	}
 	if len(data.Instances) != len(dest.Instances) {
 		return false
 	}
-	if data.TargetPath != "" && filepath.Clean(data.TargetPath) != filepath.Clean(dest.RelPath) {
+	if filepath.Clean(data.TargetPath) != filepath.Clean(dest.RelPath) {
 		return false
 	}
 	// Multi-package destinations may collect instances in varying order depending on

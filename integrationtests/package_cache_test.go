@@ -7,6 +7,7 @@ package integrationtests
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -74,9 +75,10 @@ func updateRemoteManifestPackageVersion(t *testing.T, remoteDir, pkgName, newVer
 	})
 }
 
-// TestPackageCache_MigrationFromSymlinkToHardLink tests migrating a legacy symlink
-// destination to a modern hard-linked directory.
-func TestPackageCache_MigrationFromSymlinkToHardLink(t *testing.T) {
+// TestPackageCache_LegacySymlinkResetsCacheAndRedownloads verifies that if a legacy
+// symlink destination is detected, Jiri resets the entire package cache, removes the
+// symlink, redownloads clean instances from CIPD, and links a hardlinked directory.
+func TestPackageCache_LegacySymlinkResetsCacheAndRedownloads(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
 		t.Skip("Skipping test in short mode.")
@@ -89,20 +91,27 @@ func TestPackageCache_MigrationFromSymlinkToHardLink(t *testing.T) {
 	}
 	root, _, jiriRun := setupPackageCacheTest(t, pkg)
 
-	// Sync to create hard links.
+	// Sync to create initial cache and hard links.
 	jiriRun("update")
 
 	destDir := filepath.Join(root, gnPkgPath)
 	hashFile := filepath.Join(destDir, ".jiri_cache_hash")
-	_ = strings.TrimSpace(readFile(t, hashFile))
 
-	// Simulate old style worktree: replace destDir with a symlink to cache.
+	// Simulate a legacy symlink worktree: plant a stale file in the cached instance
+	// and replace destDir with a symlink to the cache directory.
 	if err := os.RemoveAll(destDir); err != nil {
 		t.Fatal(err)
 	}
 	instancesDir := filepath.Join(root, jiri.RootMetaDir, "packages", "instances")
-	entries, _ := os.ReadDir(instancesDir)
+	entries, err := os.ReadDir(instancesDir)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("failed to read instances dir: %v", err)
+	}
 	cacheDir := filepath.Join(instancesDir, entries[0].Name())
+	staleCacheMarker := filepath.Join(cacheDir, "stale_cache_marker")
+	if err := os.WriteFile(staleCacheMarker, []byte("contaminated"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(cacheDir, destDir); err != nil {
 		t.Fatal(err)
 	}
@@ -115,25 +124,31 @@ func TestPackageCache_MigrationFromSymlinkToHardLink(t *testing.T) {
 		t.Fatalf("Expected symlink, got %s at %s", fi.Mode(), destDir)
 	}
 
-	// Sync again: should migrate symlink to hard links.
+	// Sync again: should nuke the entire cache, remove the symlink, and redownload cleanly.
 	jiriRun("update")
 
+	if _, err := os.Stat(staleCacheMarker); !os.IsNotExist(err) {
+		t.Fatalf("Expected cache to be nuked and redownloaded, but stale_cache_marker still exists (err=%v)", err)
+	}
 	fi, err = os.Lstat(destDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		t.Fatalf("Expected directory after migration, got %s at %s", fi.Mode(), destDir)
+		t.Fatalf("Expected real directory after re-init, got %s at %s", fi.Mode(), destDir)
 	}
 	if _, err := os.Stat(hashFile); err != nil {
-		t.Fatalf("Expected .jiri_cache_hash file to exist after migration: %v", err)
+		t.Fatalf("Expected .jiri_cache_hash file to exist after re-init: %v", err)
+	}
+	if getInode(t, filepath.Join(destDir, "gn")) != getInode(t, filepath.Join(cacheDir, "gn")) {
+		t.Errorf("Expected %s/gn to be hardlinked to freshly redownloaded %s/gn", destDir, cacheDir)
 	}
 }
 
 // Case S1: Cache Missing, Dest Missing
 // Fresh fetch with package cache.
 // Expected: Package is downloaded from CIPD into cache, hardlinked to destDir, and .jiri_cache_hash is written.
-func TestPackageCacheState_CacheEnabled_FreshDownload(t *testing.T) {
+func TestPackageCacheState_FreshDownload(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
 		t.Skip("Skipping test in short mode.")
@@ -168,7 +183,7 @@ func TestPackageCacheState_CacheEnabled_FreshDownload(t *testing.T) {
 // Case S2: Cache Valid, Dest Valid Hardlink (matching hash)
 // Steady-state no-op update when everything is already up to date.
 // Expected: Fast path succeeds without modifications.
-func TestPackageCacheState_CacheEnabled_NoOpSteadyState(t *testing.T) {
+func TestPackageCacheState_NoOpSteadyState(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
 		t.Skip("Skipping test in short mode.")
@@ -190,7 +205,7 @@ func TestPackageCacheState_CacheEnabled_NoOpSteadyState(t *testing.T) {
 // Case S3: Cache Valid, Dest Missing
 // Worktree creation or deleted destDir when package is already in cache.
 // Expected: Instant hardlink from cache without network download.
-func TestPackageCacheState_CacheEnabled_WorktreeCacheHit(t *testing.T) {
+func TestPackageCacheState_WorktreeCacheHit(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
 		t.Skip("Skipping test in short mode.")
@@ -235,7 +250,7 @@ func TestPackageCacheState_CacheEnabled_WorktreeCacheHit(t *testing.T) {
 // Case S4: Cache Valid, Dest Stale Hardlink (pointing to older version)
 // Version roll where the target version was already cached (e.g. by another worktree).
 // Expected: destDir is replaced with hardlinks to the target version's cache.
-func TestPackageCacheState_CacheEnabled_RollWithPrecachedTarget(t *testing.T) {
+func TestPackageCacheState_RollWithPrecachedTarget(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
 		t.Skip("Skipping test in short mode.")
@@ -269,8 +284,8 @@ func TestPackageCacheState_CacheEnabled_RollWithPrecachedTarget(t *testing.T) {
 
 // Case S6: Cache Missing, Dest Stale Hardlink (contains .jiri_cache_hash for v1)
 // Version roll.
-// Expected: Do NOT migrate stale destDir to v2 cache; download v2 from CIPD into cache and link to dest.
-func TestPackageCacheState_CacheEnabled_RollWithCacheEnabled(t *testing.T) {
+// Expected: Stale destDir is wiped, v2 is downloaded from CIPD into cache, and hardlinked to dest.
+func TestPackageCacheState_VersionRoll(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
 		t.Skip("Skipping test in short mode.")
@@ -292,9 +307,9 @@ func TestPackageCacheState_CacheEnabled_RollWithCacheEnabled(t *testing.T) {
 	updateRemoteManifestPackageVersion(t, remoteDir, gnPkgName, gnV2)
 	jiriRun("update")
 
-	// Failure condition: if stale destDir was migrated to v2 cache, v1_marker still exists.
+	// Failure condition: if stale destDir was not wiped before linking v2, v1_marker still exists.
 	if _, err := os.Stat(markerFile); !os.IsNotExist(err) {
-		t.Errorf("Stale destDir was migrated to new version cache! Marker from v1 still exists in v2 destDir.")
+		t.Errorf("Stale destDir was not wiped on version roll! Marker from v1 still exists in v2 destDir.")
 	}
 
 	v2Version := readFile(t, filepath.Join(destDir, ".versions", "gn.cipd_version"))
@@ -305,8 +320,8 @@ func TestPackageCacheState_CacheEnabled_RollWithCacheEnabled(t *testing.T) {
 
 // Case S9: Cache Missing, Dest Dirty Standalone (untracked / build artifact files)
 // Pre-existing dirty directory without .jiri_cache_hash.
-// Expected: Do NOT migrate dirty files to cache; clean CIPD package downloaded.
-func TestPackageCacheState_CacheEnabled_PreexistingDirtyDestDir(t *testing.T) {
+// Expected: Dirty destDir is wiped and replaced with clean hardlinks from CIPD cache.
+func TestPackageCacheState_PreexistingDirtyDestDir(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
 		t.Skip("Skipping test in short mode.")
@@ -327,9 +342,9 @@ func TestPackageCacheState_CacheEnabled_PreexistingDirtyDestDir(t *testing.T) {
 
 	jiriRun("update")
 
-	// Failure condition: dirty file was moved into cache.
+	// Failure condition: dirty file remained in destDir instead of being wiped.
 	if _, err := os.Stat(dirtyFile); !os.IsNotExist(err) {
-		t.Errorf("Dirty file was migrated into package cache instead of fetching clean package.")
+		t.Errorf("Dirty file was not wiped from destDir when installing clean package.")
 	}
 	if _, err := os.Stat(filepath.Join(destDir, ".versions", "gn.cipd_version")); err != nil {
 		t.Errorf("Clean CIPD package was not installed: %v", err)
@@ -339,7 +354,7 @@ func TestPackageCacheState_CacheEnabled_PreexistingDirtyDestDir(t *testing.T) {
 // Case S10: Cache Invalid (corrupted as regular file), Dest Missing
 // Cache directory is corrupted into a non-directory.
 // Expected: Detects invalid cache, removes it, downloads clean package into cache.
-func TestPackageCacheState_CacheEnabled_CorruptCacheEntry(t *testing.T) {
+func TestPackageCacheState_CorruptCacheEntry(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
 		t.Skip("Skipping test in short mode.")
@@ -472,5 +487,108 @@ func TestWorktreePackageIndex_RawInstanceIDVersion(t *testing.T) {
 	cacheGn := filepath.Join(root, jiri.RootMetaDir, "packages", "instances", rawIID, "gn")
 	if getInode(t, filepath.Join(destDir, "gn")) != getInode(t, cacheGn) {
 		t.Errorf("expected %s/gn to be hardlinked to %s", destDir, cacheGn)
+	}
+}
+
+// TestPackageCache_LegacyCheckoutCleanReinit verifies that a legacy checkout with
+// standalone <root>/.cipd, legacy .jiri_root/packages/<hex64> group cache directories,
+// a v1 .jiri_cache_format_version, and a legacy plain-text stamped prebuilt destination
+// resets the entire package cache and recovers via clean re-initialization during jiri update.
+func TestPackageCache_LegacyCheckoutCleanReinit(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+
+	pkg := project.Package{Name: gnPkgName, Path: gnPkgPath, Version: gnV1}
+	root, _, jiriRun := setupPackageCacheTest(t, pkg)
+
+	// Populate legacy standalone .cipd directory.
+	standaloneCipd := filepath.Join(root, ".cipd", "pkgs", "0")
+	if err := os.MkdirAll(standaloneCipd, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(standaloneCipd, "description.json"), []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Populate legacy group cache directory, stale instance, and v1 format version in .jiri_root/packages/.
+	cacheRoot := filepath.Join(root, jiri.RootMetaDir, "packages")
+	legacyGroupDir := filepath.Join(cacheRoot, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	if err := os.MkdirAll(legacyGroupDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	staleInstanceDir := filepath.Join(cacheRoot, "instances", "stale-contaminated-iid")
+	if err := os.MkdirAll(staleInstanceDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	versionFile := filepath.Join(cacheRoot, project.PackageCacheFormatVersionFileName)
+	if err := os.WriteFile(versionFile, []byte("1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Populate legacy destination with a stale file and plain-text .jiri_cache_hash stamp.
+	destDir := filepath.Join(root, gnPkgPath)
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	legacyMarker := filepath.Join(destDir, "legacy_marker")
+	if err := os.WriteFile(legacyMarker, []byte("legacy"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	stamp := project.NewCacheStamp(destDir)
+	if err := os.WriteFile(stamp.Path(), []byte("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	jiriRun("update")
+
+	if _, err := os.Stat(filepath.Join(root, ".cipd")); !os.IsNotExist(err) {
+		t.Errorf("expected standalone <root>/.cipd to be removed, got err=%v", err)
+	}
+	if _, err := os.Stat(legacyGroupDir); !os.IsNotExist(err) {
+		t.Errorf("expected legacy group cache dir to be removed, got err=%v", err)
+	}
+	if _, err := os.Stat(staleInstanceDir); !os.IsNotExist(err) {
+		t.Errorf("expected stale instance dir to be removed on cache reset, got err=%v", err)
+	}
+	if got := strings.TrimSpace(readFile(t, versionFile)); got != strconv.Itoa(project.CurrentPackageCacheFormatVersion) {
+		t.Errorf("expected %s to be %d, got %q", project.PackageCacheFormatVersionFileName, project.CurrentPackageCacheFormatVersion, got)
+	}
+	if _, err := os.Stat(legacyMarker); !os.IsNotExist(err) {
+		t.Errorf("expected legacy marker in destination to be wiped, got err=%v", err)
+	}
+
+	data, err := stamp.ReadData()
+	if err != nil {
+		t.Fatalf("expected valid JSON stamp after update, got err=%v", err)
+	}
+	if data.FormatVersion != project.CurrentCacheStampFormatVersion {
+		t.Errorf("expected stamp format_version %d, got %d", project.CurrentCacheStampFormatVersion, data.FormatVersion)
+	}
+
+	// Verify that an invalid stamp file alone (even when .jiri_cache_format_version is current)
+	// triggers a full cache reset and clean redownload.
+	instancesDir := filepath.Join(cacheRoot, "instances")
+	entries, err := os.ReadDir(instancesDir)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("failed to read instances dir: %v", err)
+	}
+	cacheDir := filepath.Join(instancesDir, entries[0].Name())
+	staleCacheMarker := filepath.Join(cacheDir, "stale_cache_marker")
+	if err := os.WriteFile(staleCacheMarker, []byte("contaminated"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stamp.Path(), []byte("invalid-old-style-stamp\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	jiriRun("update")
+
+	if _, err := os.Stat(staleCacheMarker); !os.IsNotExist(err) {
+		t.Errorf("expected invalid stamp file to reset cache and redownload, but stale_cache_marker still exists (err=%v)", err)
+	}
+	if _, err := stamp.ReadData(); err != nil {
+		t.Fatalf("expected valid JSON stamp after invalid-stamp reset, got err=%v", err)
 	}
 }

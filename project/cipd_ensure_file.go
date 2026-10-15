@@ -38,13 +38,6 @@ func (f *CIPDEnsureFile) AddInstance(inst PackageCacheInstance) {
 	f.instances = append(f.instances, inst)
 }
 
-// AddDestination adds all package instances required by a workspace destination.
-func (f *CIPDEnsureFile) AddDestination(dest WorkspaceDestination) {
-	for _, inst := range dest.Instances {
-		f.AddInstance(inst)
-	}
-}
-
 // Instances returns the list of unique package instances in this ensure file.
 func (f *CIPDEnsureFile) Instances() []PackageCacheInstance {
 	return f.instances
