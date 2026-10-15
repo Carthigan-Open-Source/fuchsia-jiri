@@ -34,57 +34,73 @@ func Clean(ctx context.Context, root string) error {
 	}
 
 	return runProjectsParallel(ctx, projs, func(proj Project) error {
+		if isJJWorkspace(proj.Path) {
+			return cleanJJProject(ctx, proj)
+		}
 		relPath, err := filepath.Rel(checkout.Root, proj.Path)
 		if err != nil {
 			return err
 		}
-
-		git := gitutil.New(gitutil.RootDirOpt(proj.Path))
-
-		dirty, err := git.IsDirty(ctx)
-		if err != nil {
-			return fmt.Errorf("failed to check status for %s: %v", proj.Name, err)
-		}
-
-		if dirty {
-			// Refresh the Git index stat cache before checking status again.
-			if err := git.RefreshIndex(ctx); err != nil {
-				return fmt.Errorf("git refresh index failed for %s: %v", proj.Name, err)
-			}
-			dirty, err = git.IsDirty(ctx)
-			if err != nil {
-				return fmt.Errorf("failed to check status after refresh for %s: %v", proj.Name, err)
-			}
-		}
-
-		isOnBranch := git.IsOnBranch(ctx)
-
-		if dirty {
-			if err := git.Reset(ctx, "HEAD"); err != nil {
-				return fmt.Errorf("git reset failed for %s: %v", proj.Name, err)
-			}
-		}
-
-		if isOnBranch {
-			if err := git.Checkout(ctx, "HEAD", gitutil.DetachOpt(true)); err != nil {
-				return fmt.Errorf("git checkout detach failed for %s: %v", proj.Name, err)
-			}
-		}
-
-		isRootProject := relPath == "."
-		if isRootProject {
-			excludes := []string{
-				jiri.RootMetaDir,
-			}
-			excludes = append(excludes, checkout.ExcludeDirs...)
-			if err := git.Clean(ctx, excludes, gitutil.ForceOpt(true), gitutil.DirsOpt(true)); err != nil {
-				return fmt.Errorf("git clean failed for root project: %v", err)
-			}
-		} else {
-			if err := git.Clean(ctx, nil, gitutil.ForceOpt(true), gitutil.DirsOpt(true)); err != nil {
-				return fmt.Errorf("git clean failed for %s: %v", proj.Name, err)
-			}
-		}
-		return nil
+		return cleanGitProject(ctx, proj, relPath == ".", checkout.ExcludeDirs)
 	})
+}
+
+// cleanJJProject cleans the jj workspace of proj. git reset/checkout/clean
+// would fight jj over the working copy, so it starts a fresh working-copy
+// commit on @- instead; the old one keeps the changes (including untracked
+// files), so they can be recovered.
+func cleanJJProject(ctx context.Context, proj Project) error {
+	_, err := runJJ(ctx, proj.Path, "new", "@-")
+	return err
+}
+
+// cleanGitProject resets and cleans the git repository or worktree of proj.
+// For the root project, it keeps .jiri_root and excludeDirs.
+func cleanGitProject(ctx context.Context, proj Project, isRootProject bool, excludeDirs []string) error {
+	git := gitutil.New(gitutil.RootDirOpt(proj.Path))
+
+	dirty, err := git.IsDirty(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to check status for %s: %v", proj.Name, err)
+	}
+
+	if dirty {
+		// Refresh the Git index stat cache before checking status again.
+		if err := git.RefreshIndex(ctx); err != nil {
+			return fmt.Errorf("git refresh index failed for %s: %v", proj.Name, err)
+		}
+		dirty, err = git.IsDirty(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to check status after refresh for %s: %v", proj.Name, err)
+		}
+	}
+
+	isOnBranch := git.IsOnBranch(ctx)
+
+	if dirty {
+		if err := git.Reset(ctx, "HEAD"); err != nil {
+			return fmt.Errorf("git reset failed for %s: %v", proj.Name, err)
+		}
+	}
+
+	if isOnBranch {
+		if err := git.Checkout(ctx, "HEAD", gitutil.DetachOpt(true)); err != nil {
+			return fmt.Errorf("git checkout detach failed for %s: %v", proj.Name, err)
+		}
+	}
+
+	if isRootProject {
+		excludes := []string{
+			jiri.RootMetaDir,
+		}
+		excludes = append(excludes, excludeDirs...)
+		if err := git.Clean(ctx, excludes, gitutil.ForceOpt(true), gitutil.DirsOpt(true)); err != nil {
+			return fmt.Errorf("git clean failed for root project: %v", err)
+		}
+	} else {
+		if err := git.Clean(ctx, nil, gitutil.ForceOpt(true), gitutil.DirsOpt(true)); err != nil {
+			return fmt.Errorf("git clean failed for %s: %v", proj.Name, err)
+		}
+	}
+	return nil
 }

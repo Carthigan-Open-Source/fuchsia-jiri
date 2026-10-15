@@ -68,19 +68,22 @@ func (c *worktreeAddCmd) run(ctx context.Context, args []string) error {
 
 type worktreeSyncCmd struct {
 	cmdBase
+	force bool
 }
 
 func (c *worktreeSyncCmd) Name() string     { return "sync" }
 func (c *worktreeSyncCmd) Synopsis() string { return "Sync Jiri worktree" }
 func (c *worktreeSyncCmd) Usage() string {
-	return `Usage: jiri worktree sync [path]
+	return `Usage: jiri worktree sync [flags] [path]
 
 Synchronizes the Jiri worktree with the parent's manifest.
 If path is not provided, it defaults to the current Jiri root.
 `
 }
 
-func (c *worktreeSyncCmd) SetFlags(f *flag.FlagSet) {}
+func (c *worktreeSyncCmd) SetFlags(f *flag.FlagSet) {
+	f.BoolVar(&c.force, "force", false, "Convert worktree projects in place between git worktrees and Jujutsu workspaces to match the main checkout")
+}
 
 func (c *worktreeSyncCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subcommands.ExitStatus {
 	return executeWrapper(ctx, c.run, c.topLevelFlags, f.Args())
@@ -94,7 +97,7 @@ func (c *worktreeSyncCmd) run(ctx context.Context, args []string) error {
 	if len(args) == 1 {
 		path = args[0]
 	}
-	return project.WorktreeSync(ctx, path)
+	return project.WorktreeSync(ctx, path, c.force)
 }
 
 type worktreeRemoveCmd struct {

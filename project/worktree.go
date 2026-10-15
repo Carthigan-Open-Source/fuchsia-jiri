@@ -181,7 +181,7 @@ func WorktreeAdd(ctx context.Context, wtRoot string) error {
 	}
 
 	// Sync projects and run hooks.
-	return WorktreeSync(ctx, wtRoot)
+	return WorktreeSync(ctx, wtRoot, false /*convertMismatched*/)
 }
 
 // groupProjectsByDepth groups projects by their path depth relative to rootPath,
@@ -295,9 +295,16 @@ func createWorktree(ctx context.Context, proj Project, parentRoot, wtRoot string
 		return err
 	}
 
-	isRootProject := relPath == "."
-	if err := parentProjGit.WorktreeAdd(ctx, wtProjPath, rev, gitutil.ForceOpt(isRootProject), gitutil.DetachOpt(true)); err != nil {
-		return fmt.Errorf("git worktree add failed for %s: %v", proj.Name, err)
+	if usesJJ(proj.Path) {
+		// Name the workspace after the worktree.
+		if err := addJJWorkspace(ctx, proj.Path, wtProjPath, filepath.Base(wtRoot), rev); err != nil {
+			return err
+		}
+	} else {
+		isRootProject := relPath == "."
+		if err := parentProjGit.WorktreeAdd(ctx, wtProjPath, rev, gitutil.ForceOpt(isRootProject), gitutil.DetachOpt(true)); err != nil {
+			return fmt.Errorf("git worktree add failed for %s: %v", proj.Name, err)
+		}
 	}
 
 	return nil
@@ -352,7 +359,11 @@ func getMainCheckoutContext(ctx context.Context) (context.Context, *jiri.Checkou
 	return ctx, checkout, nil
 }
 
-func WorktreeSync(ctx context.Context, wtRoot string) error {
+// WorktreeSync synchronizes the worktree at wtRoot with its parent checkout.
+// Worktree projects that don't match their main-checkout project (a git
+// worktree where the main checkout now uses jj, or vice versa) are converted
+// in place if convertMismatched is set, and are an error otherwise.
+func WorktreeSync(ctx context.Context, wtRoot string, convertMismatched bool) error {
 	checkout, err := getWorkspaceContext(ctx, wtRoot)
 	if err != nil {
 		return err
@@ -381,6 +392,14 @@ func WorktreeSync(ctx context.Context, wtRoot string) error {
 
 	worktreeProjects, err := LocalProjects(ctx, FullScan)
 	if err != nil {
+		return err
+	}
+
+	// Convert worktree projects that are git worktrees while the main checkout
+	// uses jj, or vice versa (or fail, unless convertMismatched is set). Any jj
+	// workspace created by the conversion is named after the worktree directory,
+	// matching the name WorktreeAdd gives new workspaces.
+	if err := convertMismatchedWorktreeProjects(ctx, worktreeProjects, parentLocalProjects, convertMismatched, filepath.Base(checkout.Root)); err != nil {
 		return err
 	}
 
@@ -509,6 +528,12 @@ func checkoutProjects(ctx context.Context, worktreeProjects, parentProjects Proj
 			return nil
 		}
 
+		if isJJWorkspace(wp.Path) {
+			if err := checkoutJJWorkspace(ctx, wp.Path, resolvedTargetRev); err != nil {
+				return fmt.Errorf("failed to check out %s to %s: %v", wp.Name, resolvedTargetRev, err)
+			}
+			return nil
+		}
 		if err := scm.Checkout(ctx, resolvedTargetRev, gitutil.DetachOpt(true)); err != nil {
 			return fmt.Errorf("failed to checkout %s to %s: %v", wp.Name, resolvedTargetRev, err)
 		}
@@ -692,6 +717,10 @@ func removeProjectWorktree(ctx context.Context, wtProj Project, parentProjects P
 	if !ok {
 		log.Warningf(ctx, "Parent project for %s not found in parent workspace. Skipping git worktree cleanup.", wtProj.Name)
 		return nil
+	}
+
+	if isJJWorkspace(wtProj.Path) {
+		return removeJJWorkspace(ctx, wtProj.Path, parentProj.Path, force)
 	}
 
 	parentProjGit := gitutil.New(gitutil.RootDirOpt(parentProj.Path))
@@ -1114,6 +1143,11 @@ func relocateMovedWorktreeProjects(ctx context.Context, parentCheckout *jiri.Che
 		// after the move succeeds, so a failed move leaves consistent links.
 		if err := repairWorktreeGitLink(newWtProjPath, parentProj.Path); err != nil {
 			return fmt.Errorf("repairing gitlink for project %s (%s -> %s): %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
+		}
+		if isJJWorkspace(newWtProjPath) {
+			if err := repairJJRepoPointer(newWtProjPath, parentProj.Path); err != nil {
+				return fmt.Errorf("repairing jj repo pointer for project %s (%s -> %s): %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
+			}
 		}
 
 		log.Debugf(ctx, "Moved worktree project %s from %s to %s and repaired gitlink", prevProj.Name, prevProj.Path, newWtProjPath)
