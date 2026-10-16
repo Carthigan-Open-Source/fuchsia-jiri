@@ -5,14 +5,20 @@
 package gitutil_test
 
 import (
+	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/color"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/jiritest"
+	"go.fuchsia.dev/jiri/log"
 )
 
 func TestMain(m *testing.M) {
@@ -552,5 +558,84 @@ func TestAddOrReplacePartialRemote(t *testing.T) {
 		t.Fatalf("failed to get promisor: %v", err)
 	} else if promisor != "true" {
 		t.Errorf("expected 'true', got %q", promisor)
+	}
+}
+
+func TestIsRevAvailableDoesNotLazyFetch(t *testing.T) {
+	t.Parallel()
+	var logOutput bytes.Buffer
+	logger := log.NewLogger(log.InfoLevel, color.NewColor(color.ColorNever), false, 0, time.Minute, &logOutput, &logOutput)
+	ctx := log.WithLogger(t.Context(), logger)
+	ctx = jiri.WithCheckout(ctx, &jiri.Checkout{PartialFilter: "blob:none"})
+
+	serverDir := t.TempDir()
+	server := gitutil.New(gitutil.RootDirOpt(serverDir))
+	// GIT_NO_LAZY_FETCH was added in git 2.44. Older versions ignore it, so
+	// they can neither avoid the lazy fetch nor detect it.
+	if major, minor, err := server.Version(ctx); err != nil {
+		t.Fatalf("Version failed: %s", err)
+	} else if major < 2 || (major == 2 && minor < 44) {
+		t.Skipf("git %d.%d doesn't support GIT_NO_LAZY_FETCH", major, minor)
+	}
+	if err := server.Init(ctx, serverDir); err != nil {
+		t.Fatalf("Init failed: %s", err)
+	}
+	// Lazy fetches request single objects by hash, which the server only
+	// serves if these are set.
+	for key, value := range map[string]string{
+		"uploadpack.allowFilter":        "true",
+		"uploadpack.allowAnySHA1InWant": "true",
+	} {
+		if err := server.Config(ctx, key, value); err != nil {
+			t.Fatalf("Config %s failed: %s", key, err)
+		}
+	}
+	commit := func(name string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(serverDir, name), []byte(name), 0o644); err != nil {
+			t.Fatalf("WriteFile failed: %s", err)
+		}
+		if err := server.Add(ctx, name); err != nil {
+			t.Fatalf("Add failed: %s", err)
+		}
+		if err := server.CommitWithMessage(ctx, name); err != nil {
+			t.Fatalf("CommitWithMessage failed: %s", err)
+		}
+		rev, err := server.CurrentRevision(ctx)
+		if err != nil {
+			t.Fatalf("CurrentRevision failed: %s", err)
+		}
+		return rev
+	}
+	clonedRev := commit("first")
+
+	remote := "file://" + serverDir
+	parentDir := t.TempDir()
+	cloneDir := filepath.Join(parentDir, "clone")
+	if err := gitutil.New(gitutil.RootDirOpt(parentDir)).Clone(ctx, remote, cloneDir, gitutil.PartialFilterOpt("blob:none")); err != nil {
+		t.Fatalf("Clone failed: %s", err)
+	}
+	clone := gitutil.New(gitutil.RootDirOpt(cloneDir))
+	newRev := commit("second")
+
+	if !clone.IsRevAvailable(ctx, remote, clonedRev) {
+		t.Errorf("IsRevAvailable(%s) = false for the checked-out revision, want true", clonedRev)
+	}
+	if clone.IsRevAvailable(ctx, remote, newRev) {
+		t.Errorf("IsRevAvailable(%s) = true for a revision that was never fetched, want false", newRev)
+	}
+
+	// IsRevAvailable must not have fetched the missing commit from the
+	// promisor remote while checking for it.
+	cmd := exec.CommandContext(ctx, "git", "cat-file", "-e", newRev)
+	cmd.Dir = cloneDir
+	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+	if err := cmd.Run(); err == nil {
+		t.Errorf("commit %s was lazily fetched into the partial clone", newRev)
+	}
+
+	// A missing revision is expected, so it shouldn't produce errors.
+	if out := logOutput.String(); strings.Contains(out, "ERROR") {
+		t.Errorf("IsRevAvailable logged an error:\n%s", out)
 	}
 }

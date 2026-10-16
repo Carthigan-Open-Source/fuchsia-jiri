@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,7 +60,7 @@ func (ge GitError) Error() string {
 }
 
 type Git struct {
-	opts      map[string]string
+	env       map[string]string
 	rootDir   string
 	userName  string
 	userEmail string
@@ -134,11 +135,23 @@ func New(opts ...gitOpt) *Git {
 	}
 
 	return &Git{
-		opts:      env,
+		env:       env,
 		rootDir:   rootDir,
 		userName:  userName,
 		userEmail: userEmail,
 	}
+}
+
+// withEnv returns a copy of g that sets an extra environment variable for
+// every git command it runs.
+func (g *Git) withEnv(key, value string) *Git {
+	clone := *g
+	clone.env = maps.Clone(g.env)
+	if clone.env == nil {
+		clone.env = map[string]string{}
+	}
+	clone.env[key] = value
+	return &clone
 }
 
 func (g *Git) dir(ctx context.Context) string {
@@ -313,6 +326,13 @@ func (g *Git) IsRevAvailable(ctx context.Context, remote, rev string) bool {
 	if rev == "" || rev == "HEAD" {
 		return false
 	}
+	// In a partial clone, looking up a missing object makes git fetch it from
+	// the promisor remote. That fetch doesn't tell the server which objects we
+	// already have, so for a missing commit the server sends the commit's
+	// entire history, which can take minutes for large repos. The caller
+	// fetches the revision properly if it's not available, so the lookup
+	// should just fail instead.
+	g = g.withEnv("GIT_NO_LAZY_FETCH", "1")
 	// Ensure the revision is present.
 	if checkout != nil && checkout.PartialCloneFilter(remote) != "" {
 		currentRevision, err := g.CurrentRevision(ctx)
@@ -320,13 +340,17 @@ func (g *Git) IsRevAvailable(ctx context.Context, remote, rev string) bool {
 			log.Errorf(ctx, "could not get current revision\n")
 			return false
 		}
-		expectedRevision, err := g.CurrentRevisionForRef(ctx, rev)
-		if err != nil {
-			log.Errorf(ctx, "could not get revision\n")
-			return false
-		}
-		if currentRevision != expectedRevision {
-			return false
+		if rev != currentRevision {
+			// Resolving rev fails when it's missing locally, which is
+			// expected here and just means it needs to be fetched.
+			expectedRevision, err := g.CurrentRevisionForRef(ctx, rev)
+			if err != nil {
+				log.Debugf(ctx, "revision %s not available locally: %s", rev, err)
+				return false
+			}
+			if currentRevision != expectedRevision {
+				return false
+			}
 		}
 	}
 	if err := g.run(ctx, "cat-file", "-e", rev); err != nil {
@@ -1541,7 +1565,7 @@ func (g *Git) runGit(ctx context.Context, stdout, stderr io.Writer, args ...stri
 	command.Stdin = os.Stdin
 	command.Stdout = io.MultiWriter(stdout, &outbuf)
 	command.Stderr = io.MultiWriter(stderr, &errbuf)
-	env := envvar.MergeMaps(g.opts, jiri.EnvVars(ctx))
+	env := envvar.MergeMaps(g.env, jiri.EnvVars(ctx))
 	// Make sure not to apply config overrides for the "git config" command so
 	// we read/write the actual configuration files instead of seeing the
 	// overridden values.
