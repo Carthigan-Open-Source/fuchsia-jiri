@@ -29,7 +29,6 @@ type initCmd struct {
 	showAnalyticsData bool
 	analyticsOpt      string
 	rewriteSsoToHttps string
-	ssoCookie         string
 	keepGitHooks      string
 	enableLockfile    string
 	lockfileName      string
@@ -70,7 +69,6 @@ func (c *initCmd) SetFlags(f *flag.FlagSet) {
 	f.BoolVar(&c.showAnalyticsData, "show-analytics-data", false, "[DEPRECATED] Show analytics data that jiri collect when you opt-in and exits.")
 	f.StringVar(&c.analyticsOpt, "analytics-opt", "", "[DEPRECATED] Opt in/out of analytics collection. Takes true/false")
 	f.StringVar(&c.rewriteSsoToHttps, "rewrite-sso-to-https", "", "Rewrites sso fetches, clones, etc to https. Takes true/false.")
-	f.StringVar(&c.ssoCookie, "sso-cookie-path", "", "Path to master SSO cookie file.")
 	f.StringVar(&c.keepGitHooks, "keep-git-hooks", "", "Whether to keep current git hooks in '.git/hooks' when doing 'jiri update'. Takes true/false.")
 	f.StringVar(&c.enableLockfile, "enable-lockfile", "", "Enable lockfile enforcement")
 	f.StringVar(&c.lockfileName, "lockfile-name", "", "Set up filename of lockfile")
@@ -207,10 +205,6 @@ func (c *initCmd) run(_ context.Context, args []string) error {
 
 	if c.offloadPackfiles {
 		config.OffloadPackfiles = c.offloadPackfiles
-	}
-
-	if c.ssoCookie != "" {
-		config.SsoCookiePath = c.ssoCookie
 	}
 
 	if c.lockfileName != "" {

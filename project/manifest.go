@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -27,17 +26,12 @@ import (
 	"go.fuchsia.dev/jiri/cipd"
 	"go.fuchsia.dev/jiri/color"
 	"go.fuchsia.dev/jiri/envvar"
-	"go.fuchsia.dev/jiri/gerrit"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/osutil"
 	"go.fuchsia.dev/jiri/retry"
-	"golang.org/x/net/publicsuffix"
 )
 
-// TODO(b/409623497): Go back to fetching the hook from Gerrit after the outage
-// is resolved.
-//
 //go:embed commit-msg
 var commitMsgHookBytes []byte
 
@@ -107,10 +101,6 @@ var (
 
 	endProjectSoloBytes = []byte("></project>")
 	endElemSoloBytes    = []byte("/>")
-)
-
-const (
-	fuchsiaGerritHost = "https://fuchsia-review.googlesource.com"
 )
 
 // deepCopy returns a deep copy of Manifest.
@@ -1324,67 +1314,6 @@ func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
 		err = fmt.Errorf("%s Use %s flag to set timeout.", err, color.FromContext(ctx).Yellow("-hook-timeout"))
 	}
 	return err
-}
-
-type commitMsgFetcher map[string][]byte
-
-func (f commitMsgFetcher) fetch(ctx context.Context, gerritHost string) ([]byte, error) {
-	bytes, ok := f[gerritHost]
-	if !ok {
-		log.Debugf(ctx, "Fetching %q", gerritHost+"/tools/hooks/commit-msg")
-		data, err := gerrit.FetchFile(ctx, gerritHost, "/tools/hooks/commit-msg")
-		if err != nil {
-			if err != gerrit.ErrRedirectOnGerrit {
-				// Network or disk IO error, halt jiri
-				return nil, err
-			}
-			// Use commit-msg in cache if the domain has same eTLD and SLD.
-			for k, v := range f {
-				urlK, err := url.Parse(k)
-				if err != nil {
-					// This should not happen as this url is already downloaded before.
-					return nil, fmt.Errorf("download commit-msg hook for host %q failed due to error %v", gerritHost, err)
-				}
-				urlG, err := url.Parse(gerritHost)
-				if err != nil {
-					// This should not happen either as gerritHost will be parsed by gerrit.FetchFile
-					return nil, fmt.Errorf("download commit-msg hook from host %q failed due to error %v", gerritHost, err)
-				}
-				etpoK, err := publicsuffix.EffectiveTLDPlusOne(urlK.Hostname())
-				if err != nil {
-					// This should not happen as Both SLD and TLD should exist.
-					return nil, fmt.Errorf("download commit-msg hook from host %q failed due to error %v", gerritHost, err)
-				}
-				etpoG, err := publicsuffix.EffectiveTLDPlusOne(urlG.Hostname())
-				if err != nil {
-					// This should not happen as Both SLD and TLD should exist.
-					return nil, fmt.Errorf("download commit-msg hook from host %q failed due to error %v", gerritHost, err)
-				}
-
-				if etpoK == etpoG {
-					log.Debugf(ctx, "use commit-msg hook from host %q for host %q due to access limitations", k, gerritHost)
-					data = v
-					err = nil
-					break
-				}
-			}
-
-			if data == nil {
-				// Could not find commit-msg in cache from domains with same eTLD and SLD.
-				// Fetch commit-msg from fuchsia's gerrit server.
-				data, err = gerrit.FetchFile(ctx, fuchsiaGerritHost, "/tools/hooks/commit-msg")
-				if err != nil {
-					// This will only happen if configuration error occurred on fuchsia gerrit server
-					return nil, fmt.Errorf("download commit-msg hook from host %q failed due to error %v", fuchsiaGerritHost, err)
-				}
-				log.Debugf(ctx, "fallback to commit-msg from host %q for host %q due to access limitations", fuchsiaGerritHost, gerritHost)
-			}
-		}
-		f[gerritHost] = data
-		return data, nil
-	}
-	log.Debugf(ctx, "Cached %q", gerritHost+"/tools/hooks/commit-msg")
-	return bytes, nil
 }
 
 func applyGitHooks(ctx context.Context, ops []operation) error {

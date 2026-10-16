@@ -49,7 +49,6 @@ type Config struct {
 	Dissociate        bool   `xml:"cache>dissociate,omitempty"`
 	Shared            bool   `xml:"cache>shared,omitempty"`
 	RewriteSsoToHttps bool   `xml:"rewriteSsoToHttps,omitempty"`
-	SsoCookiePath     string `xml:"SsoCookiePath,omitempty"`
 	LockfileEnabled   string `xml:"lockfile>enabled,omitempty"`
 	LockfileName      string `xml:"lockfile>name,omitempty"`
 	PrebuiltJSON      string `xml:"prebuilt>JSON,omitempty"`
@@ -141,7 +140,6 @@ type Checkout struct {
 	LockfileEnabled         bool
 	LockfileName            string
 	OffloadPackfiles        bool
-	SsoCookiePath           string
 	PartialFilter           string
 	PartialSkip             []string
 	PrebuiltJSON            string
@@ -262,7 +260,6 @@ func newCheckout(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*
 		if c.config != nil {
 			c.KeepGitHooks = c.config.KeepGitHooks
 			c.RewriteSsoToHttps = c.config.RewriteSsoToHttps
-			c.SsoCookiePath = c.config.SsoCookiePath
 
 			if c.config.LockfileEnabled == "" {
 				c.LockfileEnabled = true
