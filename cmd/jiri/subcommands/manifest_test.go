@@ -30,14 +30,12 @@ func TestManifest(t *testing.T) {
 			manifest="the_import_manifest"
 			remote="https://fuchsia.googlesource.com/the_import"
 			revision="the_import_revision"
-			remotebranch="the_import_remotebranch"
 			root="the_import_root"/>
 	</imports>
 	<projects>
 		<project name="the_project"
 			path="path/to/the_project"
 			remote="https://fuchsia.googlesource.com/the_project"
-			remotebranch="the_project_remotebranch"
 			revision="the_project_revision"
 			githooks="the_project_githooks"
 			gerrithost="https://fuchsia-review.googlesource.com"
@@ -133,7 +131,6 @@ func TestManifest(t *testing.T) {
 				"{{.Name}}",
 				"{{.Remote}}",
 				"{{.Revision}}",
-				"{{.RemoteBranch}}",
 				"{{.Path}}",
 			}, "\n"),
 		}, testManifestFile.Name())
@@ -142,7 +139,6 @@ func TestManifest(t *testing.T) {
 				"the_project",
 				"https://fuchsia.googlesource.com/the_project",
 				"the_project_revision",
-				"the_project_remotebranch",
 				"path/to/the_project",
 			}, "\n")
 		if diff := cmp.Diff(want, got); diff != "" {
@@ -161,7 +157,6 @@ func TestManifest(t *testing.T) {
 					"{{.Remote}}",
 					"{{.Manifest}}",
 					"{{.Revision}}",
-					"{{.RemoteBranch}}",
 				}, "\n",
 			),
 		}, testManifestFile.Name())
@@ -171,7 +166,6 @@ func TestManifest(t *testing.T) {
 				"https://fuchsia.googlesource.com/the_import",
 				"the_import_manifest",
 				"the_import_revision",
-				"the_import_remotebranch",
 			}, "\n",
 		)
 

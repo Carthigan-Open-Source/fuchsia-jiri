@@ -195,7 +195,7 @@ func (ld *loader) cloneManifestRepo(ctx context.Context, remote *Import, cacheDi
 		log.Debugf(ctx, "%s", logStr)
 		task := log.FromContext(ctx).AddTaskMsg("%s", logStr)
 		defer task.Done()
-		if err := updateOrCreateCache(ctx, cacheDirPath, remoteUrl, remote.RemoteBranch, remote.Revision, 0); err != nil {
+		if err := updateOrCreateCache(ctx, cacheDirPath, remoteUrl, remote.Revision, 0); err != nil {
 			return err
 		}
 	}
@@ -221,7 +221,6 @@ func (ld *loader) cloneManifestRepo(ctx context.Context, remote *Import, cacheDi
 	}
 
 	p.Revision = remote.Revision
-	p.RemoteBranch = remote.RemoteBranch
 	if err := checkoutHeadRevision(ctx, p, false); err != nil {
 		return fmt.Errorf("Not able to checkout head for %s(%s): %v", p.Name, p.Path, err)
 	}
@@ -426,7 +425,6 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 		// that we call load() recursively, so multiple files may be loaded by
 		// loadImport.
 		p.Revision = imp.Revision
-		p.RemoteBranch = imp.RemoteBranch
 		ld.importProjects[key] = p
 
 		if err := ld.loadImport(ctx, nextRoot, imp, cacheDirPath, p, localManifestProjects); err != nil {
@@ -475,12 +473,6 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 		project.Name = filepath.Join(root, project.Name)
 		key := project.Key()
 
-		if parentImport != nil && parentImport.RemoteBranch != "" {
-			if (project.Revision == "" || project.Revision == "HEAD") && project.RemoteBranch == "" {
-				project.RemoteBranch = parentImport.RemoteBranch
-			}
-		}
-
 		if r, ok := ld.importProjects[key]; ok {
 			// update revision for this project
 			if r.Revision != "" && r.Revision != "HEAD" {
@@ -488,11 +480,6 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 					project.Revision = r.Revision
 				} else if r.Revision != project.Revision {
 					return fmt.Errorf("project %q found in %q defines different revision than its corresponding import tag.", key, shortFileName(checkout.Root, repoPath, file, ref))
-				}
-			}
-			if r.RemoteBranch != "" {
-				if (project.Revision == "" || project.Revision == "HEAD") && (project.RemoteBranch == "" || (parentImport != nil && project.RemoteBranch == parentImport.RemoteBranch)) {
-					project.RemoteBranch = r.RemoteBranch
 				}
 			}
 		}
@@ -581,7 +568,7 @@ func (ld *loader) loadImport(ctx context.Context, root string, imp Import, cache
 				if fetch {
 					if cacheDirPath != "" {
 						remoteUrl := rewriteRemote(ctx, project.Remote)
-						if err := updateOrCreateCache(ctx, cacheDirPath, remoteUrl, project.RemoteBranch, project.Revision, 0); err != nil {
+						if err := updateOrCreateCache(ctx, cacheDirPath, remoteUrl, project.Revision, 0); err != nil {
 							return err
 						}
 					}

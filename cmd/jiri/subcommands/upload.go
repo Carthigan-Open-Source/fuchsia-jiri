@@ -16,7 +16,6 @@ import (
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gerrit"
 	"go.fuchsia.dev/jiri/gitutil"
-	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -71,7 +70,7 @@ func (c *uploadCmd) SetFlags(f *flag.FlagSet) {
 	f.BoolVar(&c.rebase, "rebase", false, `Run rebase before pushing.`)
 	f.BoolVar(&c.multipart, "multipart", false, `Send multipart CL. Use -set-topic or -topic flag if you want to set a topic.`)
 	f.StringVar(&c.branch, "branch", "", `Used when multipart flag is true and this command is executed from root folder`)
-	f.StringVar(&c.remoteBranch, "remoteBranch", "", `Remote branch to upload change to. If this is not specified and branch is untracked, change would be uploaded to branch in project manifest`)
+	f.StringVar(&c.remoteBranch, "remoteBranch", "", `Remote branch to upload change to. If this is not specified and branch is untracked, change would be uploaded to "main"`)
 	f.StringVar(&c.gitOptions, "git-options", "", `Passthrough git options`)
 }
 
@@ -182,10 +181,6 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 		relativePath string
 	}
 	var gerritPushOptions []GerritPushOption
-	remoteProjects, _, _, err := project.LoadManifestFile(ctx, checkout.JiriManifestFile(), localProjects, nil)
-	if err != nil {
-		return err
-	}
 	for _, project := range projectsToProcess {
 		scm := gitutil.New(gitutil.RootDirOpt(project.Path))
 		relativePath, err := filepath.Rel(cwd, project.Path)
@@ -209,11 +204,6 @@ func (c *uploadCmd) run(ctx context.Context, args []string) error {
 		}
 		if remoteBranch == "" { // Un-tracked branch
 			remoteBranch = "main"
-			if r, ok := remoteProjects[project.Key()]; ok && r.RemoteBranch != "" {
-				remoteBranch = r.RemoteBranch
-			} else if !ok {
-				log.Warningf(ctx, "Project %s(%s) not found in manifest, will upload change to %q", project.Name, relativePath, remoteBranch)
-			}
 		}
 
 		opts := gerrit.CLOpts{

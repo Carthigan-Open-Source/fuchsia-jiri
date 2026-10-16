@@ -23,10 +23,9 @@ func TestRunP(t *testing.T) {
 	manifest := project.Manifest{
 		Projects: []project.Project{
 			{
-				Name:         "manifest",
-				Path:         "manifest",
-				Remote:       manifestRemote,
-				RemoteBranch: "main",
+				Name:   "manifest",
+				Path:   "manifest",
+				Remote: manifestRemote,
 			},
 		},
 	}
@@ -49,16 +48,14 @@ func TestRunP(t *testing.T) {
 			"README": "initial",
 		})
 		manifest.Projects = append(manifest.Projects, project.Project{
-			Name:         projectPath,
-			Path:         projectPath,
-			Remote:       remoteDir,
-			RemoteBranch: "main",
+			Name:   projectPath,
+			Path:   projectPath,
+			Remote: remoteDir,
 		})
 		p := project.Project{
-			Name:         projectPath,
-			Path:         filepath.Join(root, projectPath),
-			Remote:       remoteDir,
-			RemoteBranch: "main",
+			Name:   projectPath,
+			Path:   filepath.Join(root, projectPath),
+			Remote: remoteDir,
 		}
 		projects = append(projects, &p)
 	}

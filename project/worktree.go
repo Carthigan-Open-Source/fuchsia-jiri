@@ -506,11 +506,7 @@ func checkoutProjects(ctx context.Context, worktreeProjects, parentProjects Proj
 
 		targetRev := parentProj.Revision
 		if targetRev == "" || targetRev == "HEAD" {
-			if parentProj.RemoteBranch != "" {
-				targetRev = "refs/remotes/origin/" + parentProj.RemoteBranch
-			} else {
-				targetRev = "refs/remotes/origin/main"
-			}
+			targetRev = "refs/remotes/origin/main"
 		}
 
 		resolvedTargetRev, err := scm.CurrentRevisionForRef(ctx, targetRev)

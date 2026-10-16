@@ -232,9 +232,6 @@ The jiri import flags are:
 	  overwritten.
 	-protocol=git
 	  The version control protocol used by the remote manifest project.
-	-remote-branch=main
-	  The branch of the remote manifest project to track, without the leading
-	  "origin/".
 	-root=
 	  Root to store the manifest project locally.
 
@@ -611,7 +608,6 @@ Manifests have the following XML schema:
 	           protocol="git"
 	           remote="https://github.com/myorg/foo"
 	           revision="ed42c05d8688ab23"
-	           remotebranch="my-branch"
 	           gerrithost="https://myorg-review.googlesource.com"
 	           githooks="path/to/githooks-dir"
 	           attributes="attr1,attr2..."
@@ -663,13 +659,8 @@ the jiri root.
 * protocol (optional) - The protocol to use when cloning and syncing the repo.
 Currently "git" is the default and only supported protocol.
 
-* remotebranch (optional) - The remote branch that the project will sync to.
-Defaults to "main".  The "remotebranch" attribute is ignored if "revision" is
-specified.
-
 * revision (optional) - The specific revision (usually a git SHA) that the
-project will sync to.  If "revision" is  specified then the "remotebranch"
-attribute is ignored.
+project will sync to.
 
 * gerrithost (optional) - The url of the Gerrit host for the project.  If
 specified, then running "jiri cl upload" will upload a CL to this Gerrit host.

@@ -146,9 +146,7 @@ func (c *patchCmd) run(ctx context.Context, args []string) error {
 			return noSuchProjectErr
 		}
 		// TODO: TO-592 - remove this hardcode
-		if c.rebaseBranch == "" && p.RemoteBranch != "" {
-			remoteBranch = p.RemoteBranch
-		} else if c.rebaseBranch != "" {
+		if c.rebaseBranch != "" {
 			remoteBranch = c.rebaseBranch
 		} else {
 			remoteBranch = "main"

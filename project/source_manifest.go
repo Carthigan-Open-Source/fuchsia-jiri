@@ -129,15 +129,12 @@ func NewSourceManifest(ctx context.Context, projects Projects) (*SourceManifest,
 		} else {
 			gc.Revision = rev
 		}
-		if proj.RemoteBranch == "" {
-			proj.RemoteBranch = "main"
-		}
 		branchMap, err := scm.ListRemoteBranchesContainingRef(ctx, gc.Revision)
 		if err != nil {
 			return err
 		}
-		if branchMap["origin/"+proj.RemoteBranch] {
-			gc.FetchRef = "refs/heads/" + proj.RemoteBranch
+		if branchMap["origin/main"] {
+			gc.FetchRef = "refs/heads/main"
 		} else {
 			for b := range branchMap {
 				if strings.HasPrefix(b, "origin/HEAD ") {

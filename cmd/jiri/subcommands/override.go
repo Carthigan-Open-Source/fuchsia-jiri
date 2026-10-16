@@ -220,9 +220,9 @@ func (c *overrideCmd) run(ctx context.Context, args []string) error {
 					Path:       c.path,
 					Revision:   c.revision,
 					GerritHost: c.gerritHost,
-					// We deliberately omit RemoteBranch, HistoryDepth and
-					// GitHooks. Those fields are effectively deprecated and
-					// will likely be removed in the future.
+					// We deliberately omit HistoryDepth and GitHooks.
+					// Those fields are effectively deprecated and will
+					// likely be removed in the future.
 				}
 				manifest.ProjectOverrides = append(manifest.ProjectOverrides, projectOverride)
 			}

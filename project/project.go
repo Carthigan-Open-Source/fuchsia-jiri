@@ -68,11 +68,8 @@ type Project struct {
 	Path string `xml:"path,attr,omitempty"`
 	// Remote is the project remote.
 	Remote string `xml:"remote,attr,omitempty"`
-	// RemoteBranch is the name of the remote branch to track.
-	RemoteBranch string `xml:"remotebranch,attr,omitempty"`
 	// Revision is the revision the project should be advanced to during "jiri
-	// update".  If Revision is set, RemoteBranch will be ignored.  If Revision
-	// is not set, "HEAD" is used as the default.
+	// update". If Revision is not set, "HEAD" is used as the default.
 	Revision string `xml:"revision,attr,omitempty"`
 	// HistoryDepth is the depth flag passed to git clone and git fetch
 	// commands. It is used to limit downloading large histories for large
@@ -283,9 +280,6 @@ func (p *Project) validate() error {
 func (p *Project) update(other *Project) {
 	if other.Path != "" {
 		p.Path = other.Path
-	}
-	if other.RemoteBranch != "" {
-		p.RemoteBranch = other.RemoteBranch
 	}
 	if other.Revision != "" {
 		p.Revision = other.Revision
@@ -631,8 +625,6 @@ func (p *Project) writeJiriRevisionFiles(ctx context.Context) error {
 	head := "refs/remotes/origin/main"
 	if p.Revision != "" && p.Revision != "HEAD" {
 		head = p.Revision
-	} else if p.RemoteBranch != "" {
-		head = "refs/remotes/origin/" + p.RemoteBranch
 	}
 	head, err := scm.CurrentRevisionForRef(ctx, head)
 	if err != nil {
@@ -724,8 +716,6 @@ func (p *Project) IsOnJiriHead(ctx context.Context) (bool, error) {
 	var err error
 	if p.Revision != "" && p.Revision != "HEAD" {
 		jiriHead = p.Revision
-	} else if p.RemoteBranch != "" {
-		jiriHead = "refs/remotes/origin/" + p.RemoteBranch
 	}
 	jiriHead, err = scm.CurrentRevisionForRef(ctx, jiriHead)
 	if err != nil {
@@ -1908,15 +1898,10 @@ func GetHeadRevision(project Project) (string, error) {
 	if err := project.fillDefaults(); err != nil {
 		return "", err
 	}
-	// Having a specific revision trumps everything else.
 	if project.Revision != "HEAD" {
 		return project.Revision, nil
 	}
-	b := "main"
-	if project.RemoteBranch != "" {
-		b = project.RemoteBranch
-	}
-	return "remotes/origin/" + b, nil
+	return "remotes/origin/main", nil
 }
 
 func checkoutHeadRevision(ctx context.Context, project Project, forceCheckout bool) error {
@@ -2193,11 +2178,7 @@ func setRemoteHeadRevisions(ctx context.Context, remoteProjects Projects, localP
 				local := localProjects[key]
 				remote := remoteProjects[key]
 				scm := gitutil.New(gitutil.RootDirOpt(local.Path))
-				b := "main"
-				if remote.RemoteBranch != "" {
-					b = remote.RemoteBranch
-				}
-				rev, err := scm.CurrentRevisionForRef(ctx, "remotes/origin/"+b)
+				rev, err := scm.CurrentRevisionForRef(ctx, "remotes/origin/main")
 				if err != nil {
 					errs <- err
 					return
@@ -2229,12 +2210,12 @@ func setRemoteHeadRevisions(ctx context.Context, remoteProjects Projects, localP
 	return errFromChannel(errs)
 }
 
-func updateOrCreateCache(ctx context.Context, dir, remote, branch, revision string, depth int) error {
+func updateOrCreateCache(ctx context.Context, dir, remote, revision string, depth int) error {
 	checkout := jiri.CheckoutFromContext(ctx)
 	refspec := "+refs/heads/*:refs/heads/*"
 	if depth > 0 {
-		// Shallow cache, fetch only manifest tracked remote branch
-		refspec = fmt.Sprintf("+refs/heads/%s:refs/heads/%s", branch, branch)
+		// Shallow cache, fetch only main branch
+		refspec = "+refs/heads/main:refs/heads/main"
 	}
 	errCacheCorruption := errors.New("git cache corrupted")
 	updateCache := func() error {
@@ -2412,17 +2393,17 @@ func updateCache(ctx context.Context, remoteProjects Projects) error {
 				break
 			}
 			wg.Add(1)
-			go func(dir, remote string, depth int, branch, revision string, cacheMutex *sync.Mutex) {
+			go func(dir, remote string, depth int, revision string, cacheMutex *sync.Mutex) {
 				cacheMutex.Lock()
 				defer func() { <-fetchLimit }()
 				defer wg.Done()
 				defer cacheMutex.Unlock()
 				remote = rewriteRemote(ctx, remote)
-				if err := updateOrCreateCache(ctx, dir, remote, branch, revision, depth); err != nil {
+				if err := updateOrCreateCache(ctx, dir, remote, revision, depth); err != nil {
 					errs <- err
 					return
 				}
-			}(cacheDirPath, project.Remote, project.HistoryDepth, project.RemoteBranch, project.Revision, processingPath[cacheDirPath])
+			}(cacheDirPath, project.Remote, project.HistoryDepth, project.Revision, processingPath[cacheDirPath])
 		} else {
 			errs <- err
 		}

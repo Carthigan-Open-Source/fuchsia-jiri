@@ -50,14 +50,13 @@ func TestImport(t *testing.T) {
 		{
 			Name: "remote imports, default append behavior",
 			Flags: importCmd{
-				name:         "name",
-				remoteBranch: "remotebranch",
-				root:         "root",
+				name: "name",
+				root: "root",
 			},
 			Args: []string{"foo", "https://github.com/new.git"},
 			Want: `<manifest>
   <imports>
-    <import manifest="foo" name="name" remote="https://github.com/new.git" remotebranch="remotebranch" root="root"/>
+    <import manifest="foo" name="name" remote="https://github.com/new.git" root="root"/>
   </imports>
 </manifest>
 `,
@@ -116,7 +115,6 @@ func TestImport(t *testing.T) {
     "name": "manifest",
     "remote": "https://github.com/orig.git",
     "revision": "",
-    "remoteBranch": "",
     "root": ""
   }
 ]`,
@@ -137,13 +135,11 @@ func TestImport(t *testing.T) {
   Manifest:	bar
   Remote:	https://github.com/bar.git
   Revision:	
-  RemoteBranch:	
   Root:	
 * import	manifest_foo
   Manifest:	foo
   Remote:	https://github.com/foo.git
   Revision:	
-  RemoteBranch:	
   Root:	
 `,
 		},

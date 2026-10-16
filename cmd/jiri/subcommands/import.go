@@ -22,9 +22,8 @@ type importCmd struct {
 	cmdBase
 
 	// Flags for configuring project attributes for remote imports.
-	name         string
-	remoteBranch string
-	root         string
+	name string
+	root string
 	// Flags for controlling the behavior of the command.
 	overwrite  bool
 	out        string
@@ -60,7 +59,6 @@ Usage:
 
 func (c *importCmd) SetFlags(f *flag.FlagSet) {
 	f.StringVar(&c.name, "name", "manifest", `The name of the remote manifest project.`)
-	f.StringVar(&c.remoteBranch, "remote-branch", "", `The branch of the remote manifest project to track, without the leading "origin/".`)
 	f.StringVar(&c.revision, "revision", "", `Revision to check out for the remote.`)
 	f.StringVar(&c.root, "manifest-root", "", `Root to store the manifest project locally.`)
 	f.BoolVar(&c.overwrite, "overwrite", false, `Write a new .jiri_manifest file with the given specification.  If it already exists, the existing content will be ignored and the file will be overwritten.`)
@@ -121,7 +119,6 @@ func (c *importCmd) run(ctx context.Context, args []string) error {
 						fmt.Sprintf("  Manifest:\t%s\n", i.Manifest)+
 						fmt.Sprintf("  Remote:\t%s\n", i.Remote)+
 						fmt.Sprintf("  Revision:\t%s\n", i.Revision)+
-						fmt.Sprintf("  RemoteBranch:\t%s\n", i.RemoteBranch)+
 						fmt.Sprintf("  Root:\t%s\n", i.Root))
 			}
 			return nil
@@ -178,12 +175,11 @@ func (c *importCmd) run(ctx context.Context, args []string) error {
 		// There's not much error checking when writing the .jiri_manifest file;
 		// errors will be reported when "jiri update" is run.
 		manifest.Imports = append(manifest.Imports, project.Import{
-			Manifest:     args[0],
-			Name:         c.name,
-			Remote:       args[1],
-			RemoteBranch: c.remoteBranch,
-			Revision:     c.revision,
-			Root:         c.root,
+			Manifest: args[0],
+			Name:     c.name,
+			Remote:   args[1],
+			Revision: c.revision,
+			Root:     c.root,
 		})
 	}
 
@@ -215,12 +211,11 @@ func isFile(file string) (bool, error) {
 }
 
 type Import struct {
-	Manifest     string `json:"manifest"`
-	Name         string `json:"name"`
-	Remote       string `json:"remote"`
-	Revision     string `json:"revision"`
-	RemoteBranch string `json:"remoteBranch"`
-	Root         string `json:"root"`
+	Manifest string `json:"manifest"`
+	Name     string `json:"name"`
+	Remote   string `json:"remote"`
+	Revision string `json:"revision"`
+	Root     string `json:"root"`
 }
 
 func getListObject(imports []project.Import) []Import {
@@ -228,12 +223,11 @@ func getListObject(imports []project.Import) []Import {
 	for _, i := range imports {
 		i.RemoveDefaults()
 		obj := Import{
-			Manifest:     i.Manifest,
-			Name:         i.Name,
-			Remote:       i.Remote,
-			Revision:     i.Revision,
-			RemoteBranch: i.RemoteBranch,
-			Root:         i.Root,
+			Manifest: i.Manifest,
+			Name:     i.Name,
+			Remote:   i.Remote,
+			Revision: i.Revision,
+			Root:     i.Root,
 		}
 		arr = append(arr, obj)
 	}

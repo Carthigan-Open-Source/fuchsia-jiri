@@ -36,19 +36,16 @@ func TestSourceManifest(t *testing.T) {
 		setupGitRepo(t, remoteDir, map[string]any{
 			"README": fmt.Sprintf("proj %d", i),
 		})
-		rb := ""
 		if i == 2 {
-			rb = "test-branch"
-			runSubprocess(t, remoteDir, "git", "checkout", "-b", rb)
+			runSubprocess(t, remoteDir, "git", "checkout", "-b", "test-branch")
 			updateGitRepo(t, remoteDir, map[string]any{
 				"README": fmt.Sprintf("proj %d branch", i),
 			})
 		}
 		manifest.Projects = append(manifest.Projects, project.Project{
-			Name:         fmt.Sprintf("test-remote-project-%d", i+1),
-			Path:         fmt.Sprintf("test-local-project-%d", i+1),
-			Remote:       remoteDir,
-			RemoteBranch: rb,
+			Name:   fmt.Sprintf("test-remote-project-%d", i+1),
+			Path:   fmt.Sprintf("test-local-project-%d", i+1),
+			Remote: remoteDir,
 		})
 	}
 	setupGitRepo(t, manifestRemote, map[string]any{
@@ -59,6 +56,9 @@ func TestSourceManifest(t *testing.T) {
 	jiri := jiriInit(t, root)
 	jiri("import", "manifest", manifestRemote)
 	jiri("update", "-gc")
+
+	localProj2 := filepath.Join(root, "test-local-project-3")
+	runSubprocess(t, localProj2, "git", "checkout", "test-branch")
 
 	localProj3 := filepath.Join(root, "test-local-project-4")
 	writeFile(t, filepath.Join(localProj3, "README"), "file")

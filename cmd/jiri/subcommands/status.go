@@ -213,7 +213,7 @@ func (c *statusCmd) getStatus(ctx context.Context, local project.Project, remote
 	}
 
 	if currentBranch.Name != "" && c.commits {
-		remoteBranch := "remotes/origin/" + remote.RemoteBranch
+		remoteBranch := "remotes/origin/main"
 		if currentBranch.Tracking != nil {
 			remoteBranch = currentBranch.Tracking.Name
 		}

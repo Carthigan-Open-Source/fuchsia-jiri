@@ -296,25 +296,22 @@ func TestManifestToFromBytes(t *testing.T) {
 			project.Manifest{
 				Imports: []project.Import{
 					{
-						Manifest:     "manifest1",
-						Name:         "remoteimport1",
-						Remote:       "remote1",
-						Revision:     "HEAD",
-						RemoteBranch: "",
+						Manifest: "manifest1",
+						Name:     "remoteimport1",
+						Remote:   "remote1",
+						Revision: "HEAD",
 					},
 					{
-						Manifest:     "manifest2",
-						Name:         "remoteimport2",
-						Remote:       "remote2",
-						Revision:     "HEAD",
-						RemoteBranch: "branch2",
+						Manifest: "manifest2",
+						Name:     "remoteimport2",
+						Remote:   "remote2",
+						Revision: "HEAD",
 					},
 					{
-						Manifest:     "manifest3",
-						Name:         "remoteimport3",
-						Remote:       "remote3",
-						Revision:     "rev3",
-						RemoteBranch: "branch3",
+						Manifest: "manifest3",
+						Name:     "remoteimport3",
+						Remote:   "remote3",
+						Revision: "rev3",
 					},
 				},
 				LocalImports: []project.LocalImport{
@@ -322,20 +319,18 @@ func TestManifestToFromBytes(t *testing.T) {
 				},
 				Projects: []project.Project{
 					{
-						Name:         "project1",
-						Path:         "path1",
-						Remote:       "remote1",
-						RemoteBranch: "",
-						Revision:     "HEAD",
-						GerritHost:   "https://test-review.googlesource.com",
-						GitHooks:     "path/to/githooks",
+						Name:       "project1",
+						Path:       "path1",
+						Remote:     "remote1",
+						Revision:   "HEAD",
+						GerritHost: "https://test-review.googlesource.com",
+						GitHooks:   "path/to/githooks",
 					},
 					{
-						Name:         "project2",
-						Path:         "path2",
-						Remote:       "remote2",
-						RemoteBranch: "branch2",
-						Revision:     "rev2",
+						Name:     "project2",
+						Path:     "path2",
+						Remote:   "remote2",
+						Revision: "rev2",
 					},
 				},
 				Hooks: []project.Hook{
@@ -349,13 +344,13 @@ func TestManifestToFromBytes(t *testing.T) {
 			`<manifest>
   <imports>
     <import manifest="manifest1" name="remoteimport1" remote="remote1"/>
-    <import manifest="manifest2" name="remoteimport2" remote="remote2" remotebranch="branch2"/>
-    <import manifest="manifest3" name="remoteimport3" remote="remote3" revision="rev3" remotebranch="branch3"/>
+    <import manifest="manifest2" name="remoteimport2" remote="remote2"/>
+    <import manifest="manifest3" name="remoteimport3" remote="remote3" revision="rev3"/>
     <localimport file="fileimport"/>
   </imports>
   <projects>
     <project name="project1" path="path1" remote="remote1" gerrithost="https://test-review.googlesource.com" githooks="path/to/githooks"/>
-    <project name="project2" path="path2" remote="remote2" remotebranch="branch2" revision="rev2"/>
+    <project name="project2" path="path2" remote="remote2" revision="rev2"/>
   </projects>
   <hooks>
     <hook name="testhook" action="action.sh" project="project1"/>
@@ -395,25 +390,23 @@ func TestProjectToFromFile(t *testing.T) {
 		{
 			// Default fields are dropped when marshaled, and added when unmarshaled.
 			project.Project{
-				Name:         "project1",
-				Path:         filepath.Join(checkout.Root, "path1"),
-				Remote:       "remote1",
-				RemoteBranch: "",
-				Revision:     "HEAD",
+				Name:     "project1",
+				Path:     filepath.Join(checkout.Root, "path1"),
+				Remote:   "remote1",
+				Revision: "HEAD",
 			},
 			`<project name="project1" path="path1" remote="remote1"/>
 `,
 		},
 		{
 			project.Project{
-				Name:         "project2",
-				Path:         filepath.Join(checkout.Root, "path2"),
-				GitHooks:     filepath.Join(checkout.Root, "git-hooks"),
-				Remote:       "remote2",
-				RemoteBranch: "branch2",
-				Revision:     "rev2",
+				Name:     "project2",
+				Path:     filepath.Join(checkout.Root, "path2"),
+				GitHooks: filepath.Join(checkout.Root, "git-hooks"),
+				Remote:   "remote2",
+				Revision: "rev2",
 			},
-			`<project name="project2" path="path2" remote="remote2" remotebranch="branch2" revision="rev2" githooks="git-hooks"/>
+			`<project name="project2" path="path2" remote="remote2" revision="rev2" githooks="git-hooks"/>
 `,
 		},
 	}

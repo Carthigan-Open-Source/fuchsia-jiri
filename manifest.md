@@ -24,7 +24,6 @@ Manifests have the following XML schema:
              protocol="git"
              remote="https://github.com/myorg/foo"
              revision="ed42c05d8688ab23"
-             remotebranch="my-branch"
              gerrithost="https://myorg-review.googlesource.com"
              githooks="path/to/githooks-dir"
              gitsubmodules="true"
@@ -78,9 +77,7 @@ The &lt;project> tags describe the projects to sync, and what state they should 
 
 * protocol (optional) - The protocol to use when cloning and syncing the repo. Currently "git" is the default and only supported protocol.
 
-* remotebranch (optional) - The remote branch that the project will sync to. Defaults to "main".  The "remotebranch" attribute is ignored if "revision" is specified.
-
-* revision (optional) - The specific revision (usually a git SHA) that the project will sync to.  If "revision" is  specified then the "remotebranch" attribute is ignored.
+* revision (optional) - The specific revision (usually a git SHA) that the project will sync to.
 
 * gerrithost (optional) - The url of the Gerrit host for the project.  If specified, then running "jiri cl upload" will upload a CL to this Gerrit host.
 

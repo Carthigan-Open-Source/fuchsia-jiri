@@ -303,11 +303,7 @@ func (c *editCmd) updateManifest(ctx context.Context, manifestPath string, proje
 			newRevision = rev
 		}
 		if newRevision == "" {
-			branch := "main"
-			if p.RemoteBranch != "" {
-				branch = p.RemoteBranch
-			}
-			out, err := scm.LsRemote(ctx, p.Remote, fmt.Sprintf("refs/heads/%s", branch))
+			out, err := scm.LsRemote(ctx, p.Remote, "refs/heads/main")
 			if err != nil {
 				return err
 			}
@@ -340,11 +336,7 @@ func (c *editCmd) updateManifest(ctx context.Context, manifestPath string, proje
 			newRevision = rev
 		}
 		if newRevision == "" {
-			branch := "main"
-			if i.RemoteBranch != "" {
-				branch = i.RemoteBranch
-			}
-			out, err := scm.LsRemote(ctx, i.Remote, fmt.Sprintf("refs/heads/%s", branch))
+			out, err := scm.LsRemote(ctx, i.Remote, "refs/heads/main")
 			if err != nil {
 				return err
 			}

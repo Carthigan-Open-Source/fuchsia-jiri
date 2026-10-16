@@ -575,11 +575,7 @@ func checkJiriRevFiles(t *testing.T, p project.Project) {
 
 	projectRevision := p.Revision
 	if projectRevision == "" {
-		if p.RemoteBranch == "" {
-			projectRevision = "origin/main"
-		} else {
-			projectRevision = "origin/" + p.RemoteBranch
-		}
+		projectRevision = "origin/main"
 	}
 	revisionCommit, err := g.CurrentRevisionForRef(t.Context(), projectRevision)
 	if err != nil {
@@ -2085,68 +2081,6 @@ func TestUpdateUniverseNewProjectSamePath(t *testing.T) {
 	jiri("update", "-gc=true")
 }
 
-func TestUpdateUniverseRemoteBranch(t *testing.T) {
-	t.Parallel()
-
-	remote1 := t.TempDir()
-	setupGitRepo(t, remote1, map[string]any{
-		"README": "initial readme",
-	})
-	manifestRemote := t.TempDir()
-	setupGitRepo(t, manifestRemote, map[string]any{
-		"manifest": project.Manifest{
-			Projects: []project.Project{
-				{
-					Name:   "manifest",
-					Path:   "manifest",
-					Remote: manifestRemote,
-				},
-				{
-					Name:   "project-1",
-					Path:   "path-1",
-					Remote: remote1,
-				},
-			},
-		},
-	})
-
-	root := t.TempDir()
-	jiri := jiriInit(t, root)
-	jiri("import", "manifest", manifestRemote)
-	jiri("update", "-gc=false")
-
-	updateGitRepo(t, remote1, map[string]any{
-		"README": "main commit",
-	})
-	runSubprocess(t, remote1, "git", "checkout", "-b", "non-main")
-	updateGitRepo(t, remote1, map[string]any{
-		"README": "non-main commit",
-	})
-
-	updateGitRepo(t, manifestRemote, map[string]any{
-		"manifest": project.Manifest{
-			Projects: []project.Project{
-				{
-					Name:   "manifest",
-					Path:   "manifest",
-					Remote: manifestRemote,
-				},
-				{
-					Name:         "project-1",
-					Path:         "path-1",
-					Remote:       remote1,
-					RemoteBranch: "non-main",
-				},
-			},
-		},
-	})
-
-	jiri("update", "-gc=false")
-	if got := readFile(t, filepath.Join(root, "path-1", "README")); got != "non-main commit" {
-		t.Fatalf("unexpected README: got %q, want 'non-main commit'", got)
-	}
-}
-
 func TestUpdateWhenRemoteChangesRebased(t *testing.T) {
 	t.Parallel()
 
@@ -2852,35 +2786,4 @@ func TestUpdateUniverseWithInvalidLocalManifests(t *testing.T) {
 	jiri("import", "manifest", manifestRemote)
 	jiri("import", "-name", "import", "manifest", "remote")
 	jiriMustFail(t, root, "update", "-local-manifest-project=fake")
-}
-
-func TestImportRemoteBranch(t *testing.T) {
-	t.Parallel()
-
-	remoteManifestPath := t.TempDir()
-	setupGitRepo(t, remoteManifestPath, map[string]any{
-		"README": "initial",
-	})
-	runSubprocess(t, remoteManifestPath, "git", "checkout", "-b", "feature-branch")
-	updateGitRepo(t, remoteManifestPath, map[string]any{
-		"default": project.Manifest{
-			Projects: []project.Project{
-				{
-					Name:   "remote-manifest",
-					Path:   "remote-manifest",
-					Remote: remoteManifestPath,
-				},
-			},
-		},
-	})
-
-	root := t.TempDir()
-	jiri := jiriInit(t, root)
-	jiri("import", "-name=remote-manifest", "-remote-branch=feature-branch", "default", remoteManifestPath)
-	jiri("update", "-gc=false")
-
-	out := jiri("project")
-	if !strings.Contains(out, "* project remote-manifest") {
-		t.Fatalf("remote-manifest project not found in local projects:\n%s", out)
-	}
 }

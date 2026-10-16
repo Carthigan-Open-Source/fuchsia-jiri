@@ -251,11 +251,8 @@ type Import struct {
 	Name string `xml:"name,attr,omitempty"`
 	// Remote is the remote manifest project to import.
 	Remote string `xml:"remote,attr,omitempty"`
-	// Revision is the revison to checkout,
-	// this takes precedence over RemoteBranch
+	// Revision is the revision to checkout.
 	Revision string `xml:"revision,attr,omitempty"`
-	// RemoteBranch is the name of the remote branch to track.
-	RemoteBranch string `xml:"remotebranch,attr,omitempty"`
 	// Root path, prepended to all project paths specified in the manifest file.
 	Root    string   `xml:"root,attr,omitempty"`
 	XMLName struct{} `xml:"import"`
@@ -290,11 +287,10 @@ func (i *Import) validate() error {
 
 func (i *Import) toProject(path string) (Project, error) {
 	p := Project{
-		Name:         i.Name,
-		Path:         path,
-		Remote:       i.Remote,
-		Revision:     i.Revision,
-		RemoteBranch: i.RemoteBranch,
+		Name:     i.Name,
+		Path:     path,
+		Remote:   i.Remote,
+		Revision: i.Revision,
 	}
 	err := p.fillDefaults()
 	return p, err
@@ -340,9 +336,6 @@ func (i *Import) update(o *Import) {
 	}
 	if o.Revision != "" {
 		i.Revision = o.Revision
-	}
-	if o.RemoteBranch != "" {
-		i.RemoteBranch = o.RemoteBranch
 	}
 	if o.Root != "" {
 		i.Root = o.Root
