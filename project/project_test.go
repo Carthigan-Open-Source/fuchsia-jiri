@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cipd"
@@ -579,75 +578,6 @@ func TestGetPath(t *testing.T) {
 		}
 		if testResults[i] != defaultPath {
 			t.Errorf("expecting %q, got %q", testResults[i], defaultPath)
-		}
-	}
-}
-
-func TestWritePackageFlags(t *testing.T) {
-	t.Parallel()
-
-	ctx := xtest.NewContext(t)
-	checkout := jiri.CheckoutFromContext(ctx)
-
-	testPkgsWAS := []project.Package{
-		{Name: "test0", Version: "version", Flag: "flagfile0|internal = true|internal = false"},
-		{Name: "test1", Version: "version", Flag: "flagfile1|{\"internal\" = true}|{\"internal\" = false}"},
-	}
-	testPkgsWoAS := []project.Package{
-		{Name: "test2", Version: "version", Flag: "flagfile2|internal = true|internal = false"},
-		{Name: "test3", Version: "version", Flag: "flagfile3|{\"internal\" = true}|{\"internal\" = false}"},
-	}
-	expected := map[string]string{
-		"flagfile0": "internal = true",
-		"flagfile1": "{\"internal\" = true}",
-		"flagfile2": "internal = false",
-		"flagfile3": "{\"internal\" = false}",
-	}
-
-	testPkgs := make(project.Packages)
-	testPkgsWA := make(project.Packages)
-	for _, v := range testPkgsWAS {
-		testPkgs[v.Key()] = v
-		testPkgsWA[v.Key()] = v
-	}
-	for _, v := range testPkgsWoAS {
-		testPkgs[v.Key()] = v
-	}
-
-	if err := project.WritePackageFlags(ctx, testPkgs, testPkgsWA); err != nil {
-		t.Errorf("WritePackageFlags failed due to error: %v", err)
-	}
-
-	for k, v := range expected {
-		flagFile := filepath.Join(checkout.Root, k)
-		data, err := os.ReadFile(flagFile)
-		if err != nil {
-			t.Errorf("read flag file %q failed due error: %v", k, err)
-		}
-		if string(data) != v {
-			t.Errorf("expecting flag %q from file %q, got %q", v, k, string(data))
-		}
-	}
-
-	// Second write with identical packages should preserve file mtimes.
-	mtimes := make(map[string]time.Time)
-	for k := range expected {
-		fi, err := os.Stat(filepath.Join(checkout.Root, k))
-		if err != nil {
-			t.Fatalf("failed to stat %s: %v", k, err)
-		}
-		mtimes[k] = fi.ModTime()
-	}
-	if err := project.WritePackageFlags(ctx, testPkgs, testPkgsWA); err != nil {
-		t.Errorf("WritePackageFlags second call failed: %v", err)
-	}
-	for k, origMtime := range mtimes {
-		fi, err := os.Stat(filepath.Join(checkout.Root, k))
-		if err != nil {
-			t.Fatalf("failed to stat %s after second call: %v", k, err)
-		}
-		if !fi.ModTime().Equal(origMtime) {
-			t.Errorf("file %s mtime changed on identical write: %v vs %v", k, origMtime, fi.ModTime())
 		}
 	}
 }

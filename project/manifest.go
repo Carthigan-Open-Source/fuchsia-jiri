@@ -485,10 +485,6 @@ type Package struct {
 	// Platforms defines the available platforms for this cipd package.
 	Platforms string `xml:"platforms,attr,omitempty"`
 
-	// Flag defines the content that should be written to a file when
-	// this package is successfully fetched.
-	Flag string `xml:"flag,attr,omitempty"`
-
 	// Attributes store the the list attributes for this package.
 	// When it starts with "+", a computed default attributes will
 	// be appended.
@@ -945,11 +941,6 @@ func FetchPackages(ctx context.Context, pkgs Packages, fetchTimeout uint) error 
 		}
 	}
 
-	// Write explicit flags.
-	if err := WritePackageFlags(ctx, pkgs, pkgsWAccess); err != nil {
-		return err
-	}
-
 	if len(pkgs) > len(pkgsWAccess) {
 		cipdLoggedIn, err := cipd.CheckLoggedIn(ctx)
 		if err != nil {
@@ -960,63 +951,6 @@ func FetchPackages(ctx context.Context, pkgs Packages, fetchTimeout uint) error 
 		}
 	}
 	return writeAttributesJSON(ctx)
-}
-
-// WritePackageFlags write flag files into project directory using in "flag"
-// attribute from pkgs.
-func WritePackageFlags(ctx context.Context, pkgs, pkgsWA Packages) error {
-	checkout := jiri.CheckoutFromContext(ctx)
-	// The flag attribute has a format of $FILE_NAME|$FLAG_SUCCESSFUL|$FLAG_FAILED
-	// When a package is successfully downloaded, jiri will write $FLAG_SUCCESSFUL
-	// to $FILE_NAME. If the package is not downloaded due to access reasons,
-	// jiri will write $FLAG_FAILED to $FILE_NAME.
-	// '|' is a forbidden symbol in Windows path, which is unlikely
-	// to be used by path.
-
-	flagMap := make(map[string]string)
-	fill := func(file, flag string) error {
-		if v, ok := flagMap[file]; ok {
-			if v != flag {
-				return fmt.Errorf("encountered conflicting flags for file %q: %q conflicts with %q", file, v, flag)
-			}
-		} else {
-			flagMap[file] = flag
-		}
-		return nil
-	}
-
-	for k, v := range pkgs {
-		if v.Flag == "" {
-			continue
-		}
-		fields := strings.Split(v.Flag, "|")
-		if len(fields) != 3 {
-			return fmt.Errorf("unknown package flag format found in package %+v", v)
-		}
-		if _, ok := pkgsWA[k]; ok {
-			// package is successfully fetched, write successful flag.
-			if err := fill(fields[0], fields[1]); err != nil {
-				return err
-			}
-		} else {
-			// package is failed to fetched, write failed flag.
-			if err := fill(fields[0], fields[2]); err != nil {
-				return err
-			}
-		}
-	}
-
-	var writeErrorBuf bytes.Buffer
-	for k, v := range flagMap {
-		flagPath := filepath.Join(checkout.Root, k)
-		if err := SafeWriteFile(ctx, flagPath, []byte(v)); err != nil {
-			writeErrorBuf.WriteString(fmt.Sprintf("write package flag %q to file %q failed due to error: %v\n", v, k, err))
-		}
-	}
-	if writeErrorBuf.Len() > 0 {
-		return errors.New(writeErrorBuf.String())
-	}
-	return nil
 }
 
 // GenerateJSON generates a json file which contains fetched
