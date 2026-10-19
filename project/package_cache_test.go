@@ -6,6 +6,7 @@ package project_test
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cipd"
+	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/jiritest/xtest"
 	"go.fuchsia.dev/jiri/project"
 )
@@ -270,79 +272,207 @@ func TestWorktreePackageIndex_MultiPlatformResolution(t *testing.T) {
 }
 
 // TestWorktreePackageIndex_FiltersInaccessibleInternalPackages verifies that
-// LoadWorktreePackageIndex filters out inaccessible internal="true" packages from
-// sibling worktrees while keeping accessible packages, preventing cipd ensure
-// failures for callers without internal CIPD access.
+// LoadWorktreePackageIndex filters out inaccessible internal="true" packages
+// from sibling worktrees while keeping accessible packages, handles package
+// names with trailing slashes, and reuses cached CIPD ACL check results across
+// the main checkout and multiple worktrees so each unique package path is
+// checked only once.
 func TestWorktreePackageIndex_FiltersInaccessibleInternalPackages(t *testing.T) {
 	t.Parallel()
 	ctx := xtest.NewContext(t)
 	checkout := jiri.CheckoutFromContext(ctx)
+	callCounts := jiritest.InstallFakeCIPDACL(t, checkout.CIPDPath())
 
-	mainIID := "GvbSt6gklhdVYRp9r7bot-rllr0smxfv9rAElX3K798C"
+	mainPublicIID := "GvbSt6gklhdVYRp9r7bot-rllr0smxfv9rAElX3K798C"
 	wtPublicIID := "HwcTu7hlmieWZSq0s8cpu-smms1tnygw0sBFmY4L809D"
-	wtInaccessibleIID := "IxdUv8imnjfXATr1t9dqv-tnnt2uozhx1tCGnZ5M910E"
+	allowedInternalIID := "JyeVw9jnokgYBUr2u0erw-uoou3vpziy2uDHoA6N021F"
+	deniedInternalIID := "IxdUv8imnjfXATr1t9dqv-tnnt2uozhx1tCGnZ5M910E"
+	allowedSlashIID := "KzfWx0koplhZCVs3v1fsx-vppv4wqajz3vEIpB7O132G"
+	deniedSlashIID := "LagXy1lpqmiADWt4w2gty-wqqw5xrbka4wFJqC8P243H"
+	wt2OnlyAllowedIID := "MbhYz2mqrnjBEXu5x3huz-xrrx6ysclb5xGKrD9Q354I"
 
-	mainPkg := project.Package{
+	mainPublicPkg := project.Package{
 		Name:    gnPkgName,
 		Path:    gnPkgPath,
-		Version: mainIID,
+		Version: mainPublicIID,
 	}
+	allowedInternalPkg := project.Package{
+		Name:     "allowed/internal",
+		Path:     "prebuilt/internal/allowed",
+		Version:  allowedInternalIID,
+		Internal: true,
+	}
+	deniedInternalPkg := project.Package{
+		Name:     "denied/internal",
+		Path:     "prebuilt/internal/denied",
+		Version:  deniedInternalIID,
+		Internal: true,
+	}
+	allowedSlashPkg := project.Package{
+		Name:     "allowed/slash/",
+		Path:     "prebuilt/internal/allowed_slash",
+		Version:  allowedSlashIID,
+		Internal: true,
+	}
+	deniedSlashPkg := project.Package{
+		Name:     "denied/slash/",
+		Path:     "prebuilt/internal/denied_slash",
+		Version:  deniedSlashIID,
+		Internal: true,
+	}
+
 	mainManifest := &project.Manifest{
-		Packages: []project.Package{mainPkg},
+		Packages: []project.Package{
+			mainPublicPkg,
+			allowedInternalPkg,
+			deniedInternalPkg,
+			allowedSlashPkg,
+			deniedSlashPkg,
+		},
 	}
 	if err := mainManifest.ToFile(ctx, checkout.JiriManifestFile()); err != nil {
 		t.Fatal(err)
 	}
 
-	// Register a second worktree whose manifest contains both a public package and an
-	// inaccessible internal="true" package.
-	wtRoot := filepath.Join(checkout.Root, ".jiri_root", "worktrees", "wt1")
-	if err := os.MkdirAll(filepath.Join(wtRoot, jiri.RootMetaDir), 0755); err != nil {
-		t.Fatal(err)
-	}
-	wtPublicPkg := project.Package{
-		Name:    gnPkgName,
-		Path:    "prebuilt/third_party/gn_wt",
-		Version: wtPublicIID,
-	}
-	wtInaccessiblePkg := project.Package{
-		Name:     "notexist/notexist",
-		Path:     "prebuilt/internal/secret",
-		Version:  wtInaccessibleIID,
-		Internal: true,
-	}
-	wtManifest := &project.Manifest{
-		Packages: []project.Package{wtPublicPkg, wtInaccessiblePkg},
-	}
-	if err := wtManifest.ToFile(ctx, filepath.Join(wtRoot, jiri.JiriManifestFile)); err != nil {
-		t.Fatal(err)
+	writeWorktreeManifest := func(name string, pkgs ...project.Package) string {
+		t.Helper()
+		wtRoot := filepath.Join(checkout.Root, ".jiri_root", "worktrees", name)
+		if err := os.MkdirAll(filepath.Join(wtRoot, jiri.RootMetaDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		m := &project.Manifest{Packages: pkgs}
+		if err := m.ToFile(ctx, filepath.Join(wtRoot, jiri.JiriManifestFile)); err != nil {
+			t.Fatal(err)
+		}
+		return wtRoot
 	}
 
-	activePkgs := project.Packages{
-		mainPkg.Key(): mainPkg,
+	// Register worktree wt1 with the same internal packages plus a public package.
+	wt1PublicPkg := project.Package{
+		Name:    gnPkgName,
+		Path:    "prebuilt/third_party/gn_wt1",
+		Version: wtPublicIID,
 	}
+	wt1Root := writeWorktreeManifest("wt1",
+		wt1PublicPkg,
+		allowedInternalPkg,
+		deniedInternalPkg,
+		allowedSlashPkg,
+		deniedSlashPkg,
+	)
+
+	// Register worktree wt2 with the shared internal packages plus one wt2-only
+	// internal package.
+	wt2ExtraInternalPkg := project.Package{
+		Name:     "allowed/wt2_only",
+		Path:     "prebuilt/internal/wt2_only",
+		Version:  wt2OnlyAllowedIID,
+		Internal: true,
+	}
+	wt2Root := writeWorktreeManifest("wt2",
+		allowedInternalPkg,
+		deniedInternalPkg,
+		allowedSlashPkg,
+		deniedSlashPkg,
+		wt2ExtraInternalPkg,
+	)
+
+	// Filter main checkout packages first, matching FetchPackages -> FilterACL ->
+	// SyncWorktreePackages -> LoadWorktreePackageIndex.
+	mainPkgs := project.Packages{
+		mainPublicPkg.Key():      mainPublicPkg,
+		allowedInternalPkg.Key(): allowedInternalPkg,
+		deniedInternalPkg.Key():  deniedInternalPkg,
+		allowedSlashPkg.Key():    allowedSlashPkg,
+		deniedSlashPkg.Key():     deniedSlashPkg,
+	}
+	activePkgs, hasInternal, err := mainPkgs.FilterACL(ctx)
+	if err != nil {
+		t.Fatalf("mainPkgs.FilterACL failed: %v", err)
+	}
+
+	if !hasInternal {
+		t.Errorf("mainPkgs.FilterACL hasInternal = false, want true")
+	}
+	if _, ok := activePkgs[deniedInternalPkg.Key()]; ok {
+		t.Errorf("deniedInternalPkg should have been filtered out of activePkgs")
+	}
+	if _, ok := activePkgs[deniedSlashPkg.Key()]; ok {
+		t.Errorf("deniedSlashPkg (with trailing slash) should have been filtered out of activePkgs")
+	}
+	if gotPkg, ok := activePkgs[allowedSlashPkg.Key()]; !ok {
+		t.Errorf("allowedSlashPkg should be present in activePkgs")
+	} else if gotPkg.Name != allowedSlashPkg.Name {
+		t.Errorf("FilterACL mutated Package.Name: got %q, want %q", gotPkg.Name, allowedSlashPkg.Name)
+	}
+
 	index, err := project.LoadWorktreePackageIndex(ctx, activePkgs)
 	if err != nil {
 		t.Fatalf("LoadWorktreePackageIndex failed: %v", err)
 	}
 
 	for _, inst := range index.Instances {
-		if inst.InstanceID == wtInaccessibleIID || inst.Name == "notexist/notexist" {
+		if inst.InstanceID == deniedInternalIID || inst.InstanceID == deniedSlashIID {
 			t.Errorf("inaccessible internal package %+v should not be in index.Instances", inst)
 		}
 	}
 	for _, inst := range index.EnsureFile().Instances() {
-		if inst.InstanceID == wtInaccessibleIID || inst.Name == "notexist/notexist" {
+		if inst.InstanceID == deniedInternalIID || inst.InstanceID == deniedSlashIID {
 			t.Errorf("inaccessible internal package %+v should not be in EnsureFile()", inst)
 		}
 	}
 
-	wtDests := index.DestinationsFor(wtRoot)
-	if len(wtDests) != 1 {
-		t.Fatalf("expected 1 accessible destination for worktree, got %d: %+v", len(wtDests), wtDests)
+	for _, tc := range []struct {
+		root      string
+		wantPaths map[string]bool
+	}{
+		{
+			root: checkout.Root,
+			wantPaths: map[string]bool{
+				mainPublicPkg.Path:      true,
+				allowedInternalPkg.Path: true,
+				allowedSlashPkg.Path:    true,
+			},
+		},
+		{
+			root: wt1Root,
+			wantPaths: map[string]bool{
+				wt1PublicPkg.Path:       true,
+				allowedInternalPkg.Path: true,
+				allowedSlashPkg.Path:    true,
+			},
+		},
+		{
+			root: wt2Root,
+			wantPaths: map[string]bool{
+				allowedInternalPkg.Path:  true,
+				allowedSlashPkg.Path:     true,
+				wt2ExtraInternalPkg.Path: true,
+			},
+		},
+	} {
+		dests := index.DestinationsFor(tc.root)
+		gotPaths := make(map[string]bool, len(dests))
+		for _, d := range dests {
+			gotPaths[d.RelPath] = true
+		}
+		if !maps.Equal(gotPaths, tc.wantPaths) {
+			t.Errorf("index.DestinationsFor(%q) paths = %v, want %v", tc.root, gotPaths, tc.wantPaths)
+		}
 	}
-	if wtDests[0].RelPath != wtPublicPkg.Path {
-		t.Errorf("expected worktree destination %q, got %q", wtPublicPkg.Path, wtDests[0].RelPath)
+
+	// Verify each unique trimmed internal package path was checked by
+	// cipd acl-check exactly once across mainPkgs.FilterACL and both
+	// worktrees in LoadWorktreePackageIndex.
+	wantCounts := map[string]int{
+		"allowed/internal": 1,
+		"denied/internal":  1,
+		"allowed/slash":    1,
+		"denied/slash":     1,
+		"allowed/wt2_only": 1,
+	}
+	if got := callCounts(); !maps.Equal(got, wantCounts) {
+		t.Errorf("cipd acl-check call counts = %v, want %v", got, wantCounts)
 	}
 }
 

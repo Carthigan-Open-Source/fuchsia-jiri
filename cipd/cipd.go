@@ -347,11 +347,24 @@ func checkPackageACL(ctx context.Context, cipdPath, jsonDir string, c chan<- pac
 
 // CheckPackageACL checks cipd's access to packages in map "pkgs". The package
 // names in "pkgs" should have trailing '/' removed before calling this
-// function.
+// function. Results are cached on the context's run state (jiri.WithRunState)
+// for the remainder of the command invocation.
 func CheckPackageACL(ctx context.Context, pkgs map[string]bool) error {
 	// Not declared as CheckPackageACL(ctx, pkgs map[*package.Package]bool)
 	// due to import cycles. Package jiri/package imports jiri/cipd so here we cannot
 	// import jiri/package.
+	var unchecked []string
+	for key := range pkgs {
+		if access, ok := jiri.CIPDReadAccess(ctx, key); ok {
+			pkgs[key] = access
+		} else {
+			unchecked = append(unchecked, key)
+		}
+	}
+	if len(unchecked) == 0 {
+		return nil
+	}
+
 	if err := Bootstrap(ctx); err != nil {
 		return err
 	}
@@ -364,8 +377,8 @@ func CheckPackageACL(ctx context.Context, pkgs map[string]bool) error {
 
 	// Create a sufficiently large channel such that a below
 	// serial execution would not block.
-	c := make(chan packageACL, len(pkgs))
-	for key := range pkgs {
+	c := make(chan packageACL, len(unchecked))
+	for _, key := range unchecked {
 		if cipdOS == "mac" {
 			// On Mac, check package ACLs serially.
 			// See https://g-issues.fuchsia.dev/issues/42069083 for details.
@@ -376,9 +389,14 @@ func CheckPackageACL(ctx context.Context, pkgs map[string]bool) error {
 		}
 	}
 
-	for i := 0; i < len(pkgs); i++ {
+	for range len(unchecked) {
 		acl := <-c
 		pkgs[acl.path] = acl.access
+		// checkPackageACL reports access=false on subprocess failure; avoid
+		// caching false negatives if the context was canceled.
+		if ctx.Err() == nil {
+			jiri.RecordCIPDReadAccess(ctx, acl.path, acl.access)
+		}
 	}
 	return nil
 }

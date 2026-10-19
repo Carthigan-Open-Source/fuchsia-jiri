@@ -8,7 +8,74 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"testing"
 )
+
+// InstallFakeCIPDACL replaces the CIPD binary at cipdPath with a shell script
+// that grants acl-check read access to "allowed/*" packages, denies all other
+// packages, and returns a function reporting how many times each package path
+// was checked.
+func InstallFakeCIPDACL(t *testing.T, cipdPath string) func() map[string]int {
+	t.Helper()
+	logDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(cipdPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Remove any existing (potentially hardlinked) CIPD binary before writing
+	// the fake script so a shared cached binary in os.TempDir() is not modified.
+	if err := os.Remove(cipdPath); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+out=""
+pkg=""
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		-json-output)
+			out="$2"
+			shift 2
+			;;
+		*)
+			pkg="$1"
+			shift
+			;;
+	esac
+done
+call_file=$(mktemp %q/call.XXXXXX)
+printf '%%s' "$pkg" > "$call_file"
+case "$pkg" in
+	allowed/*)
+		printf '{"result":true}\n' > "$out"
+		;;
+	*)
+		printf '{"result":false}\n' > "$out"
+		;;
+esac
+`, logDir)
+	if err := os.WriteFile(cipdPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	return func() map[string]int {
+		t.Helper()
+		entries, err := os.ReadDir(logDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts := make(map[string]int, len(entries))
+		for _, e := range entries {
+			b, err := os.ReadFile(filepath.Join(logDir, e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			counts[string(b)]++
+		}
+		return counts
+	}
+}
 
 // IsolateGitEnv isolates the test environment from system-wide and global Git
 // configurations, preventing Git from reading global or system-wide Git

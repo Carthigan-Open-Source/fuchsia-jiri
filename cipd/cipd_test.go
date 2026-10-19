@@ -24,6 +24,7 @@ import (
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cmdline"
 	"go.fuchsia.dev/jiri/color"
+	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/log"
 )
 
@@ -346,6 +347,91 @@ func TestCheckACL(t *testing.T) {
 		t.Errorf("pkg %q should not be accessible, but it is accessible by cipd", cipdPkgPathB)
 	}
 
+}
+
+func TestCheckPackageACL_CachesPerRunState(t *testing.T) {
+	t.Parallel()
+	ctx := newContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	callCounts := jiritest.InstallFakeCIPDACL(t, checkout.CIPDPath())
+
+	// 1. Initial check invokes fake cipd once per package.
+	pkgs1 := map[string]bool{
+		"allowed/a": false,
+		"denied/b":  true,
+	}
+	if err := CheckPackageACL(ctx, pkgs1); err != nil {
+		t.Fatalf("first CheckPackageACL failed: %v", err)
+	}
+	wantPkgs1 := map[string]bool{"allowed/a": true, "denied/b": false}
+	if !maps.Equal(pkgs1, wantPkgs1) {
+		t.Errorf("pkgs1 = %v, want %v", pkgs1, wantPkgs1)
+	}
+	wantCounts1 := map[string]int{"allowed/a": 1, "denied/b": 1}
+	if got := callCounts(); !maps.Equal(got, wantCounts1) {
+		t.Fatalf("callCounts() after first check = %v, want %v", got, wantCounts1)
+	}
+
+	// 2. Second check with overlapping packages plus one new package only
+	// invokes fake cipd for the new package (partial cache hit) and
+	// preserves cached bools.
+	pkgs2 := map[string]bool{
+		"allowed/a": false,
+		"denied/b":  true,
+		"allowed/c": false,
+	}
+	if err := CheckPackageACL(ctx, pkgs2); err != nil {
+		t.Fatalf("second CheckPackageACL failed: %v", err)
+	}
+	wantPkgs2 := map[string]bool{"allowed/a": true, "denied/b": false, "allowed/c": true}
+	if !maps.Equal(pkgs2, wantPkgs2) {
+		t.Errorf("pkgs2 = %v, want %v", pkgs2, wantPkgs2)
+	}
+	wantCounts2 := map[string]int{"allowed/a": 1, "denied/b": 1, "allowed/c": 1}
+	if got := callCounts(); !maps.Equal(got, wantCounts2) {
+		t.Fatalf("callCounts() after partial cache hit = %v, want %v", got, wantCounts2)
+	}
+
+	// 3. A canceled context must not record false negatives into the run-state cache.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	pkgsCanceled := map[string]bool{
+		"allowed/canceled": false,
+	}
+	if err := CheckPackageACL(canceledCtx, pkgsCanceled); err != nil {
+		t.Fatalf("CheckPackageACL with canceled context failed: %v", err)
+	}
+	if _, ok := jiri.CIPDReadAccess(ctx, "allowed/canceled"); ok {
+		t.Fatalf("canceled context should not cache CIPDReadAccess for allowed/canceled")
+	}
+
+	pkgsRetry := map[string]bool{
+		"allowed/canceled": false,
+	}
+	if err := CheckPackageACL(ctx, pkgsRetry); err != nil {
+		t.Fatalf("CheckPackageACL retry with live context failed: %v", err)
+	}
+	if !pkgsRetry["allowed/canceled"] {
+		t.Errorf("pkgsRetry[allowed/canceled] = false, want true")
+	}
+	if got := callCounts()["allowed/canceled"]; got != 1 {
+		t.Errorf("callCounts[allowed/canceled] = %d, want 1", got)
+	}
+
+	// 4. A fresh run state starts with an empty cache and re-runs cipd acl-check.
+	freshCtx := jiri.WithRunState(ctx)
+	pkgsFresh := map[string]bool{
+		"allowed/a": false,
+	}
+	if err := CheckPackageACL(freshCtx, pkgsFresh); err != nil {
+		t.Fatalf("CheckPackageACL with fresh run state failed: %v", err)
+	}
+	if !pkgsFresh["allowed/a"] {
+		t.Errorf("pkgsFresh[allowed/a] = false, want true")
+	}
+	if got := callCounts()["allowed/a"]; got != 2 {
+		t.Errorf("callCounts[allowed/a] after fresh run state = %d, want 2", got)
+	}
 }
 
 func TestResolve(t *testing.T) {

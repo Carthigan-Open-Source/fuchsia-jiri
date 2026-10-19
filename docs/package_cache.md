@@ -122,11 +122,13 @@ Stage 1 establishes the ground truth of the cache repository:
     format version (`2`), and re-initializes cleanly from CIPD.
 
 *   **Multi-Worktree Collection**: Jiri inspects the active manifests of the
-    main checkout and all registered worktrees, accumulating the complete set
-    of required package instances into a single master ensure file
-    (`instance_master.ensure`). Any unpinned tags or floating versions are
-    resolved via `cipd.ResolveEnsureFile`. Broken or inaccessible worktrees are
-    tolerated with a warning.
+    main checkout and all registered worktrees, filtering out inaccessible
+    `internal="true"` packages via `Packages.FilterACL` (with CIPD ACL check
+    results cached per command invocation so each package path is checked at
+    most once) and accumulating the complete set of required package instances
+    into a single master ensure file (`instance_master.ensure`). Any unpinned
+    tags or floating versions are resolved via `cipd.ResolveEnsureFile`. Broken
+    or inaccessible worktrees are tolerated with a warning.
 
 *   **CIPD Native Pruning**: Jiri invokes `cipd ensure` targeting
     `[root]/.jiri_root/packages`. CIPD verifies all declared instances under

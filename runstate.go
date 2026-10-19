@@ -17,6 +17,7 @@ import (
 type runState struct {
 	failures        atomic.Uint32
 	overridesWarned atomic.Bool
+	cipdAccess      sync.Map // string (CIPD package path) -> bool (read access)
 
 	mu       sync.Mutex
 	cleanups []func()
@@ -88,4 +89,21 @@ func OverridesWarned(ctx context.Context) bool {
 // overrides.
 func MarkOverridesWarned(ctx context.Context) {
 	runStateFromContext(ctx).overridesWarned.Store(true)
+}
+
+// CIPDReadAccess reports the cached CIPD read-access result for pkg in the
+// current command invocation (created by WithRunState), if one has been
+// recorded via RecordCIPDReadAccess.
+func CIPDReadAccess(ctx context.Context, pkg string) (access, ok bool) {
+	v, ok := runStateFromContext(ctx).cipdAccess.Load(pkg)
+	if !ok {
+		return false, false
+	}
+	return v.(bool), true
+}
+
+// RecordCIPDReadAccess records the CIPD read-access result for pkg in the
+// current command invocation (created by WithRunState).
+func RecordCIPDReadAccess(ctx context.Context, pkg string, access bool) {
+	runStateFromContext(ctx).cipdAccess.Store(pkg, access)
 }

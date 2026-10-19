@@ -20,12 +20,23 @@ func TestRunStateSharedByDerivedContexts(t *testing.T) {
 	IncrementFailures(derived)
 	AddCleanup(derived, func() { ran = append(ran, "derived") })
 	MarkOverridesWarned(derived)
+	RecordCIPDReadAccess(derived, "fuchsia/internal/allowed", true)
+	RecordCIPDReadAccess(derived, "fuchsia/internal/denied", false)
 
 	if got := Failures(ctx); got != 1 {
 		t.Errorf("Failures() = %d, want 1", got)
 	}
 	if !OverridesWarned(ctx) {
 		t.Errorf("OverridesWarned() = false, want true")
+	}
+	if access, ok := CIPDReadAccess(ctx, "fuchsia/internal/allowed"); !ok || !access {
+		t.Errorf("CIPDReadAccess(allowed) = (%v, %v), want (true, true)", access, ok)
+	}
+	if access, ok := CIPDReadAccess(ctx, "fuchsia/internal/denied"); !ok || access {
+		t.Errorf("CIPDReadAccess(denied) = (%v, %v), want (false, true)", access, ok)
+	}
+	if access, ok := CIPDReadAccess(ctx, "fuchsia/internal/unknown"); ok || access {
+		t.Errorf("CIPDReadAccess(unknown) = (%v, %v), want (false, false)", access, ok)
 	}
 	RunCleanup(ctx)
 	want := []string{"derived", "original"}
@@ -58,7 +69,13 @@ func TestCleanupCanAddCleanup(t *testing.T) {
 func TestWithRunStateStartsFresh(t *testing.T) {
 	ctx := WithRunState(t.Context())
 	IncrementFailures(ctx)
-	if got := Failures(WithRunState(ctx)); got != 0 {
+	RecordCIPDReadAccess(ctx, "fuchsia/internal/pkg", true)
+
+	fresh := WithRunState(ctx)
+	if got := Failures(fresh); got != 0 {
 		t.Errorf("Failures() = %d, want 0", got)
+	}
+	if access, ok := CIPDReadAccess(fresh, "fuchsia/internal/pkg"); ok || access {
+		t.Errorf("CIPDReadAccess() = (%v, %v), want (false, false)", access, ok)
 	}
 }

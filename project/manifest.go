@@ -543,24 +543,30 @@ func (pks PackageKeys) Swap(i, j int)      { pks[i], pks[j] = pks[j], pks[i] }
 
 // FilterACL returns a new Packages map without any inaccessible packages.
 func (p *Packages) FilterACL(ctx context.Context) (Packages, bool, error) {
-	// Perform ACL checks on internal projects
+	// cipd.CheckPackageACL requires trailing slashes to be stripped, but
+	// Package.Name itself must not be mutated.
+	aclPath := func(pkg Package) string {
+		return strings.TrimRight(pkg.Name, "/")
+	}
+
 	pkgACLMap := make(map[string]bool)
 	hasInternal := false
 	for _, pkg := range *p {
-		pkg.Name = strings.TrimRight(pkg.Name, "/")
 		if pkg.Internal {
 			hasInternal = true
-			pkgACLMap[pkg.Name] = false
+			pkgACLMap[aclPath(pkg)] = false
 		}
 	}
+
 	if len(pkgACLMap) != 0 {
 		if err := cipd.CheckPackageACL(ctx, pkgACLMap); err != nil {
 			return nil, false, err
 		}
 	}
+
 	retPkgs := make(Packages)
 	for _, pkg := range *p {
-		if val, ok := pkgACLMap[pkg.Name]; ok && !val {
+		if val, ok := pkgACLMap[aclPath(pkg)]; ok && !val {
 			continue
 		}
 		retPkgs[pkg.Key()] = pkg
