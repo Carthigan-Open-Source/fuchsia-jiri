@@ -71,9 +71,11 @@ func (c *fetchPkgsCmd) run(ctx context.Context, args []string) (err error) {
 		if err != nil {
 			return err
 		}
-
 	}
 	_, _, pkgs, err = project.LoadManifestFile(ctx, checkout.JiriManifestFile(), localProjects, c.localManifestProjects)
+	if err != nil {
+		return err
+	}
 	if err := project.FilterOptionalProjectsPackages(ctx, checkout.FetchingAttrs, nil, pkgs); err != nil {
 		return err
 	}

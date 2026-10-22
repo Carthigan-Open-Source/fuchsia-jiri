@@ -3134,3 +3134,173 @@ func TestEnsureDestinationViaRBE_Round2ReviewFixes(t *testing.T) {
 		t.Errorf("expected 'dir_to_file' file ARI to be retained in CasfsARIs, got %v", compStamp.CasfsARIs)
 	}
 }
+
+func TestFetchPackages_SkipsFilterACLWhenAllDestinationsUpToDate(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	mockEnv := startMockRBECasfsEnv(t)
+	checkout.PrebuiltProvider = "rbe-casfs"
+	checkout.RBEInstance = "projects/test-rbe/instances/default"
+	checkout.RBEService = mockEnv.rbeServiceURL
+	checkout.ABFSCacheDir = mockEnv.abfsCacheDir
+	checkout.PrebuiltTTLRefresh = 7 * 24 * time.Hour
+	checkout.PrebuiltJSON = "prebuilt.json"
+
+	allowedInstID := "abcdef0123456789abcdef0123456789abcdef01"
+	pkg := project.Package{
+		Name:     "fuchsia_internal/vendor/allowed/linux-amd64",
+		Version:  allowedInstID,
+		Path:     "prebuilt/vendor/allowed",
+		Internal: true,
+	}
+	pkgs := project.Packages{pkg.Key(): pkg}
+
+	// Materialize the destination first via EnsureDestinationViaRBE so its .jiri_cache_hash stamp is fresh on disk.
+	dest := project.WorkspaceDestination{
+		RelPath: "prebuilt/vendor/allowed",
+		Instances: []project.PackageCacheInstance{{
+			Name:       pkg.Name,
+			Version:    allowedInstID,
+			InstanceID: allowedInstID,
+		}},
+	}
+	if _, _, err := project.EnsureDestinationViaRBE(ctx, checkout.Root, dest, mockEnv.client, func(_ context.Context, _ project.PackageCacheInstance, destDir string, _ uint) error {
+		return os.WriteFile(filepath.Join(destDir, "tool"), []byte("#!/bin/sh\n"), 0755)
+	}, nil, 5, checkout.PrebuiltTTLRefresh); err != nil {
+		t.Fatalf("EnsureDestinationViaRBE failed: %v", err)
+	}
+
+	// Install a mock cipd binary that fails and logs if invoked (e.g. by FilterACL / cipd acl-check).
+	aclLogFile := filepath.Join(checkout.Root, "fetch_packages_acl.log")
+	binDir := filepath.Join(checkout.RootMetaDir(), "bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(checkout.CIPDPath())
+	if err := os.WriteFile(checkout.CIPDPath(), []byte("#!/bin/sh\necho unexpected-cipd-call >> \""+aclLogFile+"\"\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. When hasInternalPkgs is true and .jiri_root/prebuilt.json does NOT exist yet,
+	// FetchPackages must NOT take the fast-path (it must invoke FilterACL rather than assuming internal_access=true).
+	checkout.RBEInstance = ""
+	checkout.RBEService = ""
+	checkout.ABFSCacheDir = t.TempDir()
+	_ = project.FetchPackages(ctx, pkgs, 5)
+	if _, err := os.Stat(aclLogFile); os.IsNotExist(err) {
+		t.Fatalf("expected FetchPackages to run FilterACL when hasInternalPkgs is true and prebuilt.json is missing")
+	}
+	_ = os.Remove(aclLogFile)
+
+	// 2. When hasInternalPkgs is true and .jiri_root/prebuilt.json has {"internal_access": false},
+	// FetchPackages must ALSO NOT take the fast-path so a user who ran `cipd auth-login` re-runs FilterACL.
+	prebuiltJSONPath := filepath.Join(checkout.RootMetaDir(), checkout.PrebuiltJSON)
+	if err := os.WriteFile(prebuiltJSONPath, []byte("{\n    \"internal_access\": false\n}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_ = project.FetchPackages(jiri.WithRunState(ctx), pkgs, 5)
+	if _, err := os.Stat(aclLogFile); os.IsNotExist(err) {
+		t.Fatalf("expected FetchPackages to run FilterACL when hasInternalPkgs is true and prebuilt.json has internal_access=false")
+	}
+	_ = os.Remove(aclLogFile)
+
+	// 3. When hasInternalPkgs is true and .jiri_root/prebuilt.json has {"internal_access": true},
+	// AND an obsolete nested child package exists inside the active parent package `prebuilt/vendor/allowed/obsolete_child`,
+	// FetchPackages takes the warm fast-path, skips FilterACL, ensures empty ARI file, and garbage-collects
+	// the nested obsolete child directory inside the active (read-only 0555) parent destination!
+	if err := os.WriteFile(prebuiltJSONPath, []byte("{\n    \"internal_access\": true\n}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	obsoleteChildDir := filepath.Join(checkout.Root, "prebuilt", "vendor", "allowed", "obsolete_child")
+	if err := os.Chmod(filepath.Join(checkout.Root, "prebuilt", "vendor", "allowed"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(obsoleteChildDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := project.NewCacheStamp(obsoleteChildDir).Write(project.WorkspaceDestination{
+		RelPath: "prebuilt/vendor/allowed/obsolete_child",
+		Instances: []project.PackageCacheInstance{{
+			Name:       "fuchsia/obsolete_child",
+			InstanceID: "iid-obsolete-child-0000000000000000000001",
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(obsoleteChildDir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(checkout.Root, "prebuilt", "vendor", "allowed"), 0555); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := project.FetchPackages(ctx, pkgs, 5); err != nil {
+		t.Fatalf("warm FetchPackages with internal_access=true failed: %v", err)
+	}
+	if _, err := os.Stat(aclLogFile); !os.IsNotExist(err) {
+		logBytes, _ := os.ReadFile(aclLogFile)
+		t.Fatalf("expected zero cipd calls when internal_access=true and all destinations are up-to-date, got log=%q", string(logBytes))
+	}
+	if _, err := os.Stat(obsoleteChildDir); !os.IsNotExist(err) {
+		t.Errorf("expected garbageCollectObsoletePrebuilt to remove nested obsolete child %s inside active parent destination, got err=%v", obsoleteChildDir, err)
+	}
+	if err := os.Chmod(filepath.Join(checkout.Root, "prebuilt", "vendor", "allowed"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify RunUnifiedPackageCachePipeline in rbe-casfs mode removes a legacy standalone <root>/.cipd directory.
+	pubInstID := "1234567890abcdef1234567890abcdef12345678"
+	pubPkg := project.Package{
+		Name:     "fuchsia/tools/public/linux-amd64",
+		Version:  pubInstID,
+		Path:     "prebuilt/tools/public",
+		Internal: false,
+	}
+	pubDest := project.WorkspaceDestination{
+		RelPath: "prebuilt/tools/public",
+		Instances: []project.PackageCacheInstance{{
+			Name:       pubPkg.Name,
+			Version:    pubInstID,
+			InstanceID: pubInstID,
+		}},
+	}
+	if _, _, err := project.EnsureDestinationViaRBE(ctx, checkout.Root, pubDest, mockEnv.client, func(_ context.Context, _ project.PackageCacheInstance, destDir string, _ uint) error {
+		return os.WriteFile(filepath.Join(destDir, "pub-tool"), []byte("#!/bin/sh\n"), 0755)
+	}, nil, 5, checkout.PrebuiltTTLRefresh); err != nil {
+		t.Fatalf("EnsureDestinationViaRBE(pubDest) failed: %v", err)
+	}
+	legacyCipdDir := filepath.Join(checkout.Root, ".cipd")
+	if err := os.MkdirAll(legacyCipdDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	checkout.RBEInstance = "projects/test-rbe/instances/default"
+	checkout.RBEService = mockEnv.rbeServiceURL
+	checkout.ABFSCacheDir = mockEnv.abfsCacheDir
+	if err := project.RunUnifiedPackageCachePipeline(ctx, project.Packages{pubPkg.Key(): pubPkg}, 5); err != nil {
+		t.Fatalf("RunUnifiedPackageCachePipeline(rbe-casfs) failed: %v", err)
+	}
+	if _, err := os.Lstat(legacyCipdDir); !os.IsNotExist(err) {
+		t.Errorf("expected RunUnifiedPackageCachePipeline(rbe-casfs) to remove legacy standalone .cipd dir, got err=%v", err)
+	}
+
+	// Verify that when PrebuiltProvider is default "cipd" (even if the destination is up-to-date in PackageCache),
+	// FetchPackages does NOT take the rbe-casfs fast-path and instead runs the standard upstream FilterACL path.
+	checkout.PrebuiltProvider = "cipd"
+	cache := project.NewPackageCache(checkout.PackageCacheDir())
+	instDir := cache.InstanceDir(dest.Instances[0])
+	if err := os.MkdirAll(instDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(instDir, "tool"), []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
+		t.Fatalf("dest.Link failed: %v", err)
+	}
+	_ = project.FetchPackages(jiri.WithRunState(ctx), pkgs, 5)
+	if _, err := os.Stat(aclLogFile); os.IsNotExist(err) {
+		t.Fatalf("expected standard cipd PrebuiltProvider to execute upstream FilterACL path (invoking cipd acl-check), but fast-path skipped it")
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cmdline"
@@ -198,6 +199,16 @@ func TestInitPackageCache(t *testing.T) {
 			inits:            [][]string{{"-package-cache=false", "-package-cache-path=" + customPkgCacheDir}},
 			wantPkgCachePath: customPkgCacheDir,
 		},
+		{
+			name:             "reinit without package-cache-path preserves existing package-cache-path",
+			inits:            [][]string{{"-package-cache-path=" + customPkgCacheDir}, {"-keep-git-hooks=true"}},
+			wantPkgCachePath: customPkgCacheDir,
+		},
+		{
+			name:             "explicit empty package-cache-path clears existing package-cache-path",
+			inits:            [][]string{{"-package-cache-path=" + customPkgCacheDir}, {"-package-cache-path="}},
+			wantPkgCachePath: "",
+		},
 	}
 
 	for _, tc := range tests {
@@ -257,6 +268,280 @@ func TestInitPackageCache(t *testing.T) {
 			env.Stderr = io.Discard
 			if _, err := jiri.NewContext(cmdline.AddEnvToContext(t.Context(), env), jiri.TopLevelFlags{Root: dir, Jobs: jiri.DefaultJobs, Color: "never"}); err != nil {
 				t.Fatalf("NewContext failed: %s", err)
+			}
+		})
+	}
+}
+
+func TestInitPrebuiltProvider(t *testing.T) {
+	t.Parallel()
+
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name                   string
+		inits                  [][]string
+		wantConfigProvider     string
+		wantConfigTTLRefresh   string
+		wantConfigRBEInstance  string
+		wantConfigRBEService   string
+		wantConfigABFSCacheDir string
+		wantCheckoutProvider   string
+		wantCheckoutTTL        time.Duration
+		wantCheckoutInstance   string
+		wantCheckoutService    string
+		wantCheckoutABFSCache  string
+		wantErr                bool
+	}{
+		{
+			name:                   "default init has no hardcoded rbe or abfs defaults",
+			inits:                  [][]string{{}},
+			wantConfigProvider:     "",
+			wantConfigTTLRefresh:   "",
+			wantConfigRBEInstance:  "",
+			wantConfigRBEService:   "",
+			wantConfigABFSCacheDir: "",
+			wantCheckoutProvider:   "cipd",
+			wantCheckoutTTL:        jiri.DefaultPrebuiltTTLRefresh,
+			wantCheckoutInstance:   "",
+			wantCheckoutService:    "",
+			wantCheckoutABFSCache:  "",
+		},
+		{
+			name: "enable rbe-casfs provider with only abfs-cache-dir",
+			inits: [][]string{{
+				"-prebuilt-provider=rbe-casfs",
+				"-abfs-cache-dir=/tmp/abfs-cache",
+			}},
+			wantConfigProvider:     "rbe-casfs",
+			wantConfigTTLRefresh:   "",
+			wantConfigRBEInstance:  "",
+			wantConfigRBEService:   "",
+			wantConfigABFSCacheDir: "/tmp/abfs-cache",
+			wantCheckoutProvider:   "rbe-casfs",
+			wantCheckoutTTL:        jiri.DefaultPrebuiltTTLRefresh,
+			wantCheckoutInstance:   "",
+			wantCheckoutService:    "",
+			wantCheckoutABFSCache:  "/tmp/abfs-cache",
+		},
+		{
+			name: "enable rbe-casfs provider with explicit rbe and abfs flags",
+			inits: [][]string{{
+				"-prebuilt-provider=rbe-casfs",
+				"-prebuilt-ttl-refresh=72h",
+				"-rbe-instance=projects/example-rbe/instances/default",
+				"-rbe-service=rbe.example.com:443",
+				"-abfs-cache-dir=/tmp/abfs-cache",
+			}},
+			wantConfigProvider:     "rbe-casfs",
+			wantConfigTTLRefresh:   "72h",
+			wantConfigRBEInstance:  "projects/example-rbe/instances/default",
+			wantConfigRBEService:   "rbe.example.com:443",
+			wantConfigABFSCacheDir: "/tmp/abfs-cache",
+			wantCheckoutProvider:   "rbe-casfs",
+			wantCheckoutTTL:        72 * time.Hour,
+			wantCheckoutInstance:   "projects/example-rbe/instances/default",
+			wantCheckoutService:    "rbe.example.com:443",
+			wantCheckoutABFSCache:  "/tmp/abfs-cache",
+		},
+		{
+			name: "reinit preserves prebuilt-provider, rbe settings, and ttl",
+			inits: [][]string{
+				{
+					"-prebuilt-provider=rbe-casfs",
+					"-prebuilt-ttl-refresh=168h",
+					"-rbe-instance=projects/example-rbe/instances/default",
+					"-rbe-service=rbe.example.com:443",
+					"-abfs-cache-dir=/tmp/abfs-cache",
+				},
+				{},
+			},
+			wantConfigProvider:     "rbe-casfs",
+			wantConfigTTLRefresh:   "168h",
+			wantConfigRBEInstance:  "projects/example-rbe/instances/default",
+			wantConfigRBEService:   "rbe.example.com:443",
+			wantConfigABFSCacheDir: "/tmp/abfs-cache",
+			wantCheckoutProvider:   "rbe-casfs",
+			wantCheckoutTTL:        168 * time.Hour,
+			wantCheckoutInstance:   "projects/example-rbe/instances/default",
+			wantCheckoutService:    "rbe.example.com:443",
+			wantCheckoutABFSCache:  "/tmp/abfs-cache",
+		},
+		{
+			name: "rbe provider is rejected as unsupported",
+			inits: [][]string{{
+				"-prebuilt-provider=rbe",
+				"-rbe-instance=projects/example-rbe/instances/default",
+				"-rbe-service=rbe.example.com:443",
+				"-abfs-cache-dir=/tmp/abfs-cache",
+			}},
+			wantErr: true,
+		},
+		{
+			name: "combining -package-cache-path with -prebuilt-provider=rbe-casfs fails",
+			inits: [][]string{{
+				"-prebuilt-provider=rbe-casfs",
+				"-package-cache-path=" + t.TempDir(),
+				"-rbe-instance=projects/example-rbe/instances/default",
+				"-rbe-service=rbe.example.com:443",
+				"-abfs-cache-dir=/tmp/abfs-cache",
+			}},
+			wantErr: true,
+		},
+		{
+			name:    "rbe-casfs provider without abfs-cache-dir fails",
+			inits:   [][]string{{"-prebuilt-provider=rbe-casfs"}},
+			wantErr: true,
+		},
+		{
+			name:    "rbe-casfs provider with rbe flags but missing abfs-cache-dir fails",
+			inits:   [][]string{{"-prebuilt-provider=rbe-casfs", "-rbe-instance=projects/p/instances/default", "-rbe-service=rbe.example.com:443"}},
+			wantErr: true,
+		},
+		{
+			name:    "removed -rbe-local-cas-dir flag is rejected",
+			inits:   [][]string{{"-rbe-local-cas-dir=/tmp/cas"}},
+			wantErr: true,
+		},
+		{
+			name:    "removed -on-demand-packages flag is rejected",
+			inits:   [][]string{{"-on-demand-packages=true"}},
+			wantErr: true,
+		},
+		{
+			name:    "invalid prebuilt-provider value",
+			inits:   [][]string{{"-prebuilt-provider=unknown"}},
+			wantErr: true,
+		},
+		{
+			name:    "invalid prebuilt-ttl-refresh duration",
+			inits:   [][]string{{"-prebuilt-ttl-refresh=notaduration"}},
+			wantErr: true,
+		},
+		{
+			name:    "zero prebuilt-ttl-refresh duration is rejected",
+			inits:   [][]string{{"-prebuilt-ttl-refresh=0s"}},
+			wantErr: true,
+		},
+		{
+			name:    "negative prebuilt-ttl-refresh duration is rejected",
+			inits:   [][]string{{"-prebuilt-ttl-refresh=-5h"}},
+			wantErr: true,
+		},
+		{
+			name: "clearing rbe-instance and rbe-service back to empty string and expanding tilde in abfs-cache-dir",
+			inits: [][]string{
+				{
+					"-prebuilt-provider=rbe-casfs",
+					"-rbe-instance=projects/example-rbe/instances/default",
+					"-rbe-service=rbe.example.com:443",
+					"-abfs-cache-dir=/tmp/abfs-cache",
+				},
+				{
+					"-rbe-instance=",
+					"-rbe-service=",
+					"-abfs-cache-dir=~/.cache/abfs-test",
+				},
+			},
+			wantConfigProvider:     "rbe-casfs",
+			wantConfigTTLRefresh:   "",
+			wantConfigRBEInstance:  "",
+			wantConfigRBEService:   "",
+			wantConfigABFSCacheDir: filepath.Join(homeDir, ".cache", "abfs-test"),
+			wantCheckoutProvider:   "rbe-casfs",
+			wantCheckoutTTL:        jiri.DefaultPrebuiltTTLRefresh,
+			wantCheckoutInstance:   "",
+			wantCheckoutService:    "",
+			wantCheckoutABFSCache:  filepath.Join(homeDir, ".cache", "abfs-test"),
+		},
+		{
+			name: "transitioning existing package-cache-path checkout to rbe-casfs clears persisted PackageCachePath",
+			inits: [][]string{
+				{"-package-cache-path=" + t.TempDir()},
+				{"-prebuilt-provider=rbe-casfs", "-abfs-cache-dir=/tmp/abfs-cache"},
+			},
+			wantConfigProvider:     "rbe-casfs",
+			wantConfigABFSCacheDir: "/tmp/abfs-cache",
+			wantCheckoutProvider:   "rbe-casfs",
+			wantCheckoutTTL:        jiri.DefaultPrebuiltTTLRefresh,
+			wantCheckoutABFSCache:  "/tmp/abfs-cache",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			for i, flags := range tc.inits {
+				isLast := i == len(tc.inits)-1
+				cmd := &initCmd{}
+				fs := flag.NewFlagSet("init", flag.ContinueOnError)
+				fs.SetOutput(io.Discard)
+				cmd.SetFlags(fs)
+				if err := fs.Parse(append(flags, dir)); err != nil {
+					if tc.wantErr && isLast {
+						return
+					}
+					t.Fatalf("Parse failed: %v", err)
+				}
+				err := cmd.run(context.Background(), fs.Args())
+				if tc.wantErr && isLast {
+					if err == nil {
+						t.Fatalf("expected error, got nil")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("run failed: %v", err)
+				}
+			}
+
+			configPath := filepath.Join(dir, jiri.RootMetaDir, jiri.ConfigFile)
+			cfg, err := jiri.ConfigFromFile(configPath)
+			if err != nil {
+				t.Fatalf("ConfigFromFile failed: %v", err)
+			}
+			if cfg.PrebuiltProvider != tc.wantConfigProvider {
+				t.Errorf("cfg.PrebuiltProvider = %q, want %q", cfg.PrebuiltProvider, tc.wantConfigProvider)
+			}
+			if cfg.PrebuiltTTLRefresh != tc.wantConfigTTLRefresh {
+				t.Errorf("cfg.PrebuiltTTLRefresh = %q, want %q", cfg.PrebuiltTTLRefresh, tc.wantConfigTTLRefresh)
+			}
+			if cfg.RBEInstance != tc.wantConfigRBEInstance {
+				t.Errorf("cfg.RBEInstance = %q, want %q", cfg.RBEInstance, tc.wantConfigRBEInstance)
+			}
+			if cfg.RBEService != tc.wantConfigRBEService {
+				t.Errorf("cfg.RBEService = %q, want %q", cfg.RBEService, tc.wantConfigRBEService)
+			}
+			if cfg.ABFSCacheDir != tc.wantConfigABFSCacheDir {
+				t.Errorf("cfg.ABFSCacheDir = %q, want %q", cfg.ABFSCacheDir, tc.wantConfigABFSCacheDir)
+			}
+
+			env := cmdline.EnvFromOS()
+			env.Stdout = io.Discard
+			env.Stderr = io.Discard
+			ctx, err := jiri.NewContext(cmdline.AddEnvToContext(t.Context(), env), jiri.TopLevelFlags{Root: dir, Jobs: jiri.DefaultJobs, Color: "never"})
+			if err != nil {
+				t.Fatalf("NewContext failed: %v", err)
+			}
+			checkout := jiri.CheckoutFromContext(ctx)
+			if checkout.PrebuiltProvider != tc.wantCheckoutProvider {
+				t.Errorf("checkout.PrebuiltProvider = %q, want %q", checkout.PrebuiltProvider, tc.wantCheckoutProvider)
+			}
+			if checkout.PrebuiltTTLRefresh != tc.wantCheckoutTTL {
+				t.Errorf("checkout.PrebuiltTTLRefresh = %v, want %v", checkout.PrebuiltTTLRefresh, tc.wantCheckoutTTL)
+			}
+			if checkout.RBEInstance != tc.wantCheckoutInstance {
+				t.Errorf("checkout.RBEInstance = %q, want %q", checkout.RBEInstance, tc.wantCheckoutInstance)
+			}
+			if checkout.RBEService != tc.wantCheckoutService {
+				t.Errorf("checkout.RBEService = %q, want %q", checkout.RBEService, tc.wantCheckoutService)
+			}
+			if checkout.ABFSCacheDir != tc.wantCheckoutABFSCache {
+				t.Errorf("checkout.ABFSCacheDir = %q, want %q", checkout.ABFSCacheDir, tc.wantCheckoutABFSCache)
 			}
 		})
 	}

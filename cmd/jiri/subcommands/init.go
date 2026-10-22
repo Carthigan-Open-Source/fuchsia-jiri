@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
@@ -23,27 +25,33 @@ const (
 type initCmd struct {
 	cmdBase
 
-	cache             string
-	dissociate        bool
-	shared            bool
-	showAnalyticsData bool
-	analyticsOpt      string
-	rewriteSsoToHttps string
-	keepGitHooks      string
-	enableLockfile    string
-	lockfileName      string
-	prebuiltJSON      string
-	optionalAttrs     string
-	partial           bool
-	partialFilter     string
-	partialSkip       arrayFlag
-	offloadPackfiles  bool
-	cipdParanoid      string
-	cipdMaxThreads    int
-	packageCache      string
-	packageCachePath  string
-	worktreesDir      string
-	excludeDirs       arrayFlag
+	flagSet            *flag.FlagSet
+	cache              string
+	dissociate         bool
+	shared             bool
+	showAnalyticsData  bool
+	analyticsOpt       string
+	rewriteSsoToHttps  string
+	keepGitHooks       string
+	enableLockfile     string
+	lockfileName       string
+	prebuiltJSON       string
+	optionalAttrs      string
+	partial            bool
+	partialFilter      string
+	partialSkip        arrayFlag
+	offloadPackfiles   bool
+	cipdParanoid       string
+	cipdMaxThreads     int
+	packageCache       string
+	packageCachePath   string
+	worktreesDir       string
+	excludeDirs        arrayFlag
+	prebuiltProvider   string
+	prebuiltTTLRefresh string
+	rbeInstance        string
+	rbeService         string
+	abfsCacheDir       string
 }
 
 func (c *initCmd) Name() string     { return "init" }
@@ -63,6 +71,7 @@ does not exists, it will be created.
 }
 
 func (c *initCmd) SetFlags(f *flag.FlagSet) {
+	c.flagSet = f
 	f.StringVar(&c.cache, "cache", "", "Jiri cache directory.")
 	f.BoolVar(&c.shared, "shared", false, "[DEPRECATED] All caches are shared.")
 	f.BoolVar(&c.dissociate, "dissociate", false, "Dissociate the git cache after a clone or fetch.")
@@ -87,6 +96,11 @@ func (c *initCmd) SetFlags(f *flag.FlagSet) {
 	f.StringVar(&c.packageCachePath, "package-cache-path", "", "Jiri package cache directory.")
 	f.StringVar(&c.worktreesDir, "worktrees-dir", "", "Directory where tools such as 'fx worktree' keep worktrees of this checkout. Relative paths are relative to the checkout root. Defaults to "+jiri.DefaultWorktreesDir+".")
 	f.Var(&c.excludeDirs, "exclude-dirs", "Directories to skip when searching for local projects (Default: out).")
+	f.StringVar(&c.prebuiltProvider, "prebuilt-provider", "", "Provider for fetching prebuilt packages (cipd or rbe-casfs).")
+	f.StringVar(&c.prebuiltTTLRefresh, "prebuilt-ttl-refresh", "", "TTL refresh window for RBE prebuilt cache stamps (e.g. 168h).")
+	f.StringVar(&c.rbeInstance, "rbe-instance", "", "Optional RBE instance name override when prebuilt-provider is rbe-casfs (defaults to RBEInstance from cacheman /read-config).")
+	f.StringVar(&c.rbeService, "rbe-service", "", "Optional RBE gRPC service address override when prebuilt-provider is rbe-casfs (defaults to RBERemote from cacheman /read-config).")
+	f.StringVar(&c.abfsCacheDir, "abfs-cache-dir", "", "Directory for local ABFS cacheman socket and blobs required when prebuilt-provider is rbe-casfs.")
 }
 
 func (c *initCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subcommands.ExitStatus {
@@ -251,6 +265,13 @@ func (c *initCmd) run(_ context.Context, args []string) error {
 		}
 	}
 
+	visitedFlags := make(map[string]bool)
+	if c.flagSet != nil {
+		c.flagSet.Visit(func(fl *flag.Flag) {
+			visitedFlags[fl.Name] = true
+		})
+	}
+
 	if c.packageCachePath != "" {
 		packageCachePath, err := filepath.Abs(c.packageCachePath)
 		if err != nil {
@@ -262,7 +283,7 @@ func (c *initCmd) run(_ context.Context, args []string) error {
 			}
 		}
 		config.PackageCachePath = packageCachePath
-	} else {
+	} else if visitedFlags["package-cache-path"] {
 		config.PackageCachePath = ""
 	}
 
@@ -270,6 +291,68 @@ func (c *initCmd) run(_ context.Context, args []string) error {
 	// root, so it survives moving the checkout.
 	if c.worktreesDir != "" {
 		config.WorktreesDir = c.worktreesDir
+	}
+
+	if c.prebuiltProvider != "" {
+		switch c.prebuiltProvider {
+		case "cipd", "rbe-casfs":
+			config.PrebuiltProvider = c.prebuiltProvider
+		default:
+			return fmt.Errorf("'prebuilt-provider' should be one of cipd or rbe-casfs")
+		}
+	}
+
+	if c.prebuiltTTLRefresh != "" {
+		d, err := time.ParseDuration(c.prebuiltTTLRefresh)
+		if err != nil {
+			return fmt.Errorf("'prebuilt-ttl-refresh' should be a valid duration: %w", err)
+		}
+		if d <= 0 {
+			return fmt.Errorf("'prebuilt-ttl-refresh' should be a positive duration (got %q)", c.prebuiltTTLRefresh)
+		}
+		config.PrebuiltTTLRefresh = c.prebuiltTTLRefresh
+	} else if visitedFlags["prebuilt-ttl-refresh"] {
+		config.PrebuiltTTLRefresh = ""
+	}
+
+	if c.rbeInstance != "" || visitedFlags["rbe-instance"] {
+		config.RBEInstance = c.rbeInstance
+	}
+	if c.rbeService != "" || visitedFlags["rbe-service"] {
+		config.RBEService = c.rbeService
+	}
+	if c.abfsCacheDir != "" {
+		abfsDir := c.abfsCacheDir
+		if abfsDir == "~" || strings.HasPrefix(abfsDir, "~/") {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return fmt.Errorf("failed to resolve home directory for -abfs-cache-dir: %w", err)
+			}
+			if abfsDir == "~" {
+				abfsDir = home
+			} else {
+				abfsDir = filepath.Join(home, abfsDir[2:])
+			}
+		}
+		absABFSDir, err := filepath.Abs(abfsDir)
+		if err != nil {
+			return err
+		}
+		config.ABFSCacheDir = absABFSDir
+	} else if visitedFlags["abfs-cache-dir"] {
+		config.ABFSCacheDir = ""
+	}
+
+	if config.PrebuiltProvider == "rbe-casfs" {
+		if config.PackageCachePath != "" {
+			if c.packageCachePath != "" || visitedFlags["package-cache-path"] {
+				return fmt.Errorf("cannot combine -package-cache-path with -prebuilt-provider=rbe-casfs")
+			}
+			config.PackageCachePath = ""
+		}
+		if config.ABFSCacheDir == "" {
+			return fmt.Errorf("prebuilt-provider %q requires -abfs-cache-dir", config.PrebuiltProvider)
+		}
 	}
 
 	if err := config.Write(configPath); err != nil {

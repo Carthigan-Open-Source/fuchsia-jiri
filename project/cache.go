@@ -30,44 +30,28 @@ import (
 //     instances into each workspace destination directory and writes .jiri_cache_hash as an atomic JSON stamp.
 func RunUnifiedPackageCachePipeline(ctx context.Context, activePkgs Packages, fetchTimeout uint) error {
 	checkout := jiri.CheckoutFromContext(ctx)
-	cache := NewPackageCache(checkout.PackageCacheDir())
-
-	// Acquire exclusive lock on .cache.lock covering all pipeline stages.
-	unlock, err := cache.Lock()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-
-	// Discover required packages and destinations across all active worktrees (worktree_package_index.go)
-	index, err := LoadWorktreePackageIndex(ctx, activePkgs)
-	if err != nil {
-		return err
-	}
-
-	// If the checkout or cache contains legacy unmigrated state (standalone .cipd,
-	// legacy symlink destinations, legacy group cache entries, or a missing/outdated
-	// cache format version), purge the legacy state and reset the package cache so
-	// CIPD downloads clean instances from scratch.
-	if err := cleanLegacyPackageState(checkout.Root, cache, index); err != nil {
-		return err
-	}
-
-	// Native CIPD Cache Synchronization & Pruning (package_cache.go)
-	if len(index.Instances) > 0 {
-		if err := cache.Sync(ctx, index.EnsureFile(), fetchTimeout); err != nil {
+	var dests []WorkspaceDestination
+	if checkout != nil && checkout.PrebuiltProvider == "rbe-casfs" {
+		standaloneCipd := filepath.Join(checkout.Root, ".cipd")
+		if _, err := os.Lstat(standaloneCipd); err == nil {
+			if err := os.RemoveAll(standaloneCipd); err != nil {
+				return fmt.Errorf("failed to remove legacy standalone .cipd directory: %w", err)
+			}
+		}
+		var err error
+		dests, err = collectWorkspaceDestinations(ctx, activePkgs)
+		if err != nil {
 			return err
 		}
 	}
-
-	// Workspace Hardlink Forest Construction (workspace_destination.go)
-	for _, dest := range index.DestinationsFor(checkout.Root) {
-		if err := dest.Link(ctx, checkout.Root, cache); err != nil {
-			return fmt.Errorf("failed to link destination %s: %w", dest.RelPath, err)
-		}
+	provider, err := NewPrebuiltProvider(checkout, PrebuiltProviderOptions{
+		FullCheckoutSync: true,
+		FullSyncPackages: activePkgs,
+	}, nil)
+	if err != nil {
+		return err
 	}
-
-	return nil
+	return provider.EnsureDestinations(ctx, checkout.Root, dests, fetchTimeout)
 }
 
 // cleanLegacyPackageState detects legacy unmigrated checkout or cache states
@@ -179,16 +163,31 @@ func garbageCollectObsoletePrebuilt(ctx context.Context, pkgs Packages) error {
 			}
 			cleanRel := filepath.Clean(rel)
 
-			// If this directory is an active package destination, keep it and do not descend
-			// into its files (which preserves files and internal symlinks).
+			// If this directory is an active package destination, keep it and continue
+			// into subdirectories so any nested obsolete child destination with a
+			// .jiri_cache_hash stamp is still visited and cleaned up.
 			if neededRelPaths[cleanRel] {
-				return filepath.SkipDir
+				return nil
 			}
 
 			// If this directory is not an active package destination but has a cache stamp,
 			// it is an obsolete cached package directory and can be cleaned up.
 			if NewCacheStamp(path).Exists() {
 				log.Infof(ctx, "Removing obsolete cached prebuilt directory %s", path)
+				parentDir := filepath.Dir(path)
+				var restoreParentPerm os.FileMode
+				if parentFi, parentErr := os.Stat(parentDir); parentErr == nil && parentFi.Mode().Perm()&0200 == 0 {
+					restoreParentPerm = parentFi.Mode().Perm()
+					_ = os.Chmod(parentDir, restoreParentPerm|0200)
+					defer func() { _ = os.Chmod(parentDir, restoreParentPerm) }()
+				}
+				if hasActiveDescendant(cleanRel, neededRelPaths) {
+					if err := cleanDestinationPreservingNestedDestinations(path); err != nil {
+						log.Warningf(ctx, "Failed to clean obsolete parent prebuilt %s: %v", path, err)
+					}
+					return nil
+				}
+				makeDirectoriesWritable(path)
 				if err := os.RemoveAll(path); err != nil {
 					log.Warningf(ctx, "Failed to remove obsolete prebuilt %s: %v", path, err)
 				}
@@ -199,11 +198,34 @@ func garbageCollectObsoletePrebuilt(ctx context.Context, pkgs Packages) error {
 		}
 
 		if d.Type()&os.ModeSymlink != 0 {
+			rel, err := filepath.Rel(checkout.Root, path)
+			if err == nil && hasActiveAncestor(filepath.Clean(rel), neededRelPaths) {
+				return nil
+			}
 			return cleanObsoletePrebuiltSymlink(ctx, path, cachePrefix, neededRelPaths)
 		}
 
 		return nil
 	})
+}
+
+func hasActiveAncestor(cleanRel string, neededRelPaths map[string]bool) bool {
+	for dir := filepath.Dir(cleanRel); dir != "." && dir != "" && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
+		if neededRelPaths[dir] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasActiveDescendant(cleanRel string, neededRelPaths map[string]bool) bool {
+	prefix := cleanRel + string(filepath.Separator)
+	for needed := range neededRelPaths {
+		if strings.HasPrefix(needed, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // cleanObsoletePrebuiltSymlink removes obsolete or broken symlinks in the prebuilt directory.

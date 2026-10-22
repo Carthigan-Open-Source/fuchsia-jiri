@@ -909,6 +909,33 @@ func CreateCipdSnapshot(ctx context.Context, pkgs Packages, file string) error {
 	return nil
 }
 
+func allPackagesPinned(pkgs Packages) bool {
+	for _, pkg := range pkgs {
+		if len(pkg.Instances) == 0 && !cipd.IsInstanceID(pkg.Version) {
+			return false
+		}
+	}
+	return true
+}
+
+func readCachedInternalAccess(ctx context.Context) (access bool, ok bool) {
+	checkout := jiri.CheckoutFromContext(ctx)
+	if checkout == nil || checkout.PrebuiltJSON == "" {
+		return false, false
+	}
+	data, err := os.ReadFile(filepath.Join(checkout.RootMetaDir(), checkout.PrebuiltJSON))
+	if err != nil {
+		return false, false
+	}
+	var internalAccess struct {
+		Access *bool `json:"internal_access"`
+	}
+	if err := json.Unmarshal(data, &internalAccess); err != nil || internalAccess.Access == nil {
+		return false, false
+	}
+	return *internalAccess.Access, true
+}
+
 // FetchPackages fetches prebuilt packages described in given pkgs using cipd.
 // Parameter fetchTimeout is in minutes.
 func FetchPackages(ctx context.Context, pkgs Packages, fetchTimeout uint) error {
@@ -922,6 +949,33 @@ func FetchPackages(ctx context.Context, pkgs Packages, fetchTimeout uint) error 
 		if pkg.Internal {
 			hasInternalPkgs = true
 			break
+		}
+	}
+
+	if len(pkgs) > 0 && checkout != nil && checkout.PrebuiltProvider == "rbe-casfs" && checkout.WorktreeParentRoot == "" && allPackagesPinned(pkgs) {
+		canUseFastPath := !hasInternalPkgs
+		if hasInternalPkgs {
+			if cachedAccess, ok := readCachedInternalAccess(ctx); ok && cachedAccess {
+				canUseFastPath = true
+			}
+		}
+		if canUseFastPath {
+			if candidateDests, destErr := collectWorkspaceDestinations(ctx, pkgs); destErr == nil && areAllRBECasfsDestinationsUpToDate(checkout.Root, checkout.PrebuiltTTLRefresh, candidateDests) {
+				if checkout.ABFSCacheDir != "" {
+					if err := ensureEmptyARIFile(checkout.ABFSCacheDir); err != nil {
+						return err
+					}
+				}
+				if err := garbageCollectObsoletePrebuilt(ctx, pkgs); err != nil {
+					return err
+				}
+				if hasInternalPkgs {
+					if err := writePackageJSON(ctx, true); err != nil {
+						return err
+					}
+				}
+				return writeAttributesJSON(ctx)
+			}
 		}
 	}
 
