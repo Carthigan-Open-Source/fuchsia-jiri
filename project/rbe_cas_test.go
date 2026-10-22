@@ -22,8 +22,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/jiritest/xtest"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -140,7 +143,11 @@ func startMockRBECasfsEnv(t *testing.T) *mockRBECasfsEnv {
 			}
 			go func(c net.Conn) {
 				defer c.Close()
-				_, _ = io.Copy(io.Discard, c)
+				var req [21]byte
+				if _, err := io.ReadFull(c, req[:]); err != nil {
+					return
+				}
+				_, _ = c.Write([]byte{0})
 			}(conn)
 		}
 	}()
@@ -468,6 +475,189 @@ func TestBuildTreeFromInstanceDirAndMaterializeVirtual(t *testing.T) {
 	}
 }
 
+func TestEnsureDestinationViaRBE_HybridABFSMapsAndTTLRefresh(t *testing.T) {
+	t.Parallel()
+
+	mockEnv := startMockRBECasfsEnv(t)
+	rbeClient := mockEnv.client
+
+	instHost := project.PackageCacheInstance{
+		Name:       "fuchsia/third_party/rust/host/linux-amd64",
+		Version:    "git_revision:rust1",
+		InstanceID: "iid-rust-host-00000000000000000000000001",
+	}
+	instTarget := project.PackageCacheInstance{
+		Name:       "fuchsia/third_party/rust/target/fuchsia",
+		Version:    "git_revision:rust1",
+		InstanceID: "iid-rust-target-000000000000000000000002",
+	}
+	dest := project.WorkspaceDestination{
+		RelPath:   filepath.Join("prebuilt", "third_party", "rust", "linux-x64"),
+		Instances: []project.PackageCacheInstance{instHost, instTarget},
+	}
+
+	// --- Workspace 1 (First caller after a CIPD roll: Cache Miss -> Write-Back to RBE CAS + abfs-maps) ---
+	ctx1 := xtest.NewContext(t)
+	checkout1 := jiri.CheckoutFromContext(ctx1)
+
+	rustcBytes := []byte("ELF-rustc-binary-payload")
+	hostStdBytes := []byte("libstd-host.rlib")
+	fuchsiaStdBytes := []byte("libstd-fuchsia-sysroot.rlib")
+
+	fetchFixture := func(_ context.Context, inst project.PackageCacheInstance, destDir string, _ uint) error {
+		switch inst.InstanceID {
+		case instHost.InstanceID:
+			if err := os.MkdirAll(filepath.Join(destDir, "bin"), 0755); err != nil {
+				return err
+			}
+			if err := os.MkdirAll(filepath.Join(destDir, "lib", "rustlib", "x86_64-unknown-linux-gnu"), 0755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(destDir, "bin", "rustc"), rustcBytes, 0755); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(destDir, "lib", "rustlib", "x86_64-unknown-linux-gnu", "libstd.rlib"), hostStdBytes, 0644)
+		case instTarget.InstanceID:
+			if err := os.MkdirAll(filepath.Join(destDir, "lib", "rustlib", "x86_64-unknown-fuchsia"), 0755); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(destDir, "lib", "rustlib", "x86_64-unknown-fuchsia", "libstd.rlib"), fuchsiaStdBytes, 0644)
+		default:
+			return fmt.Errorf("unexpected instance %+v", inst)
+		}
+	}
+
+	xattrs1 := make(map[string]string)
+	recordXattr1 := func(path, attr string, data []byte) error {
+		rel, err := filepath.Rel(checkout1.Root, path)
+		if err != nil {
+			return err
+		}
+		xattrs1[rel+"#"+attr] = string(data)
+		return nil
+	}
+
+	ttlWindow := 7 * 24 * time.Hour
+	hits1, misses1, err := project.EnsureDestinationViaRBE(ctx1, checkout1.Root, dest, rbeClient, fetchFixture, recordXattr1, 5, ttlWindow)
+	if err != nil {
+		t.Fatalf("Workspace 1 EnsureDestinationViaRBE failed: %v", err)
+	}
+	if hits1 != 0 || misses1 != 2 {
+		t.Errorf("Workspace 1 (cold RBE) hits=%d misses=%d, want hits=0 misses=2", hits1, misses1)
+	}
+	if _, err := os.Stat(checkout1.PackageCacheDir()); !os.IsNotExist(err) {
+		t.Errorf("expected Workspace 1 .jiri_root/packages to never be created by EnsureDestinationViaRBE, got err=%v", err)
+	}
+
+	// Verify Option 1 abfs-maps pointer objects (fromHash -> toHash Git blobs) were written!
+	_, fromHashHost := project.SynthesizeABFSMapKey(instHost.Name, instHost.InstanceID)
+	toHashesHost, err := rbeClient.MapResults(ctx1, fromHashHost)
+	if err != nil || len(toHashesHost) != 1 {
+		t.Fatalf("expected 1 abfs-maps result for %s (%s), got %v (err=%v)", instHost.Name, fromHashHost, toHashesHost, err)
+	}
+	toGitObj, foundObj, err := rbeClient.GetGitObject(ctx1, toHashesHost[0])
+	if err != nil || !foundObj {
+		t.Fatalf("expected target Git blob %s in abfs-maps store (found=%v, err=%v)", toHashesHost[0], foundObj, err)
+	}
+	hostTreeDigest, err := project.DecodeRBEResultGitBlob(toGitObj)
+	if err != nil || hostTreeDigest.Hash == "" {
+		t.Fatalf("DecodeRBEResultGitBlob failed: digest=%v, err=%v", hostTreeDigest, err)
+	}
+
+	// Sub-case 1 (Fresh Stamp < 7 days): Re-running on Workspace 1 short-circuits immediately with (0, 0).
+	hits1Repeat, misses1Repeat, err := project.EnsureDestinationViaRBE(ctx1, checkout1.Root, dest, rbeClient, fetchFixture, recordXattr1, 5, ttlWindow)
+	if err != nil {
+		t.Fatalf("Workspace 1 repeat EnsureDestinationViaRBE failed: %v", err)
+	}
+	if hits1Repeat != 0 || misses1Repeat != 0 {
+		t.Errorf("Workspace 1 repeat hits=%d misses=%d, want hits=0 misses=0 (fresh stamp short-circuit)", hits1Repeat, misses1Repeat)
+	}
+
+	// --- Workspace 2 (Second caller: abfs-maps + RBE CAS Hit without invoking InstanceFetcher!) ---
+	ctx2 := xtest.NewContext(t)
+	checkout2 := jiri.CheckoutFromContext(ctx2)
+
+	failFetcher := func(_ context.Context, inst project.PackageCacheInstance, _ string, _ uint) error {
+		return fmt.Errorf("InstanceFetcher should not be called on warm RBE hit for %s", inst.Name)
+	}
+
+	xattrs2 := make(map[string]string)
+	recordXattr2 := func(path, attr string, data []byte) error {
+		rel, err := filepath.Rel(checkout2.Root, path)
+		if err != nil {
+			return err
+		}
+		xattrs2[rel+"#"+attr] = string(data)
+		return nil
+	}
+
+	hits2, misses2, err := project.EnsureDestinationViaRBE(ctx2, checkout2.Root, dest, rbeClient, failFetcher, recordXattr2, 5, ttlWindow)
+	if err != nil {
+		t.Fatalf("Workspace 2 EnsureDestinationViaRBE (warm RBE) failed: %v", err)
+	}
+	if hits2 != 2 || misses2 != 0 {
+		t.Errorf("Workspace 2 (warm RBE) hits=%d misses=%d, want hits=2 misses=0", hits2, misses2)
+	}
+	if _, err := os.Stat(checkout2.PackageCacheDir()); !os.IsNotExist(err) {
+		t.Errorf("expected Workspace 2 .jiri_root/packages to never be created, got err=%v", err)
+	}
+	if diff := cmp.Diff(xattrs1, xattrs2); diff != "" {
+		t.Errorf("Workspace 2 virtualized xattrs differed from Workspace 1 (-want +got):\n%s", diff)
+	}
+
+	// Sub-case 2 (Stale Stamp > 7 days, Blobs Still Alive in RBE CAS):
+	// Age Workspace 2's .jiri_cache_hash stamp to 8 days ago. EnsureDestinationViaRBE must verify blobs via
+	// FindMissingBlobs and touch the stamp's mtime to now WITHOUT invoking failFetcher!
+	stamp2 := dest.Stamp(checkout2.Root)
+	eightDaysAgo := time.Now().Add(-8 * 24 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(stamp2.Path(), eightDaysAgo, eightDaysAgo); err != nil {
+		t.Fatal(err)
+	}
+	if !stamp2.NeedsTTLRefresh(ttlWindow, time.Now()) {
+		t.Fatal("expected 8-day-old stamp to need TTL refresh under 7-day window")
+	}
+
+	beforeRefreshCalls := rbeClient.FindMissingCalls()
+	hits2Refresh, misses2Refresh, err := project.EnsureDestinationViaRBE(ctx2, checkout2.Root, dest, rbeClient, failFetcher, recordXattr2, 5, ttlWindow)
+	if err != nil {
+		t.Fatalf("Workspace 2 TTL refresh with live RBE blobs failed: %v", err)
+	}
+	if hits2Refresh != 2 || misses2Refresh != 0 {
+		t.Errorf("Workspace 2 TTL refresh hits=%d misses=%d, want hits=2 misses=0", hits2Refresh, misses2Refresh)
+	}
+	if rbeClient.FindMissingCalls() <= beforeRefreshCalls {
+		t.Errorf("expected FindMissingBlobs to be called during stale stamp TTL refresh")
+	}
+	if stamp2.NeedsTTLRefresh(ttlWindow, time.Now()) {
+		t.Errorf("expected stamp mtime to be refreshed after successful TTL refresh")
+	}
+
+	// Sub-case 3 (Stale Stamp > 7 days AND a File Blob Expired from RBE CAS):
+	// Age Workspace 1's stamp to 8 days ago and evict rustcBytes from RBE CAS while leaving abfs-maps intact.
+	stamp1 := dest.Stamp(checkout1.Root)
+	if err := os.Chtimes(stamp1.Path(), eightDaysAgo, eightDaysAgo); err != nil {
+		t.Fatal(err)
+	}
+	rustcDigest := project.DigestBytes(rustcBytes)
+	mockEnv.evictBlob(rustcDigest)
+
+	hitsEvict, missesEvict, err := project.EnsureDestinationViaRBE(ctx1, checkout1.Root, dest, rbeClient, fetchFixture, recordXattr1, 5, ttlWindow)
+	if err != nil {
+		t.Fatalf("EnsureDestinationViaRBE after partial blob eviction during TTL refresh failed: %v", err)
+	}
+	if hitsEvict != 1 || missesEvict != 1 {
+		t.Errorf("after partial eviction: hits=%d misses=%d, want hits=1 (instTarget) misses=1 (instHost)", hitsEvict, missesEvict)
+	}
+	if stamp1.NeedsTTLRefresh(ttlWindow, time.Now()) {
+		t.Errorf("expected Workspace 1 stamp mtime to be refreshed after eviction recovery")
+	}
+	// Verify rustcDigest was re-uploaded to RBE CAS during eviction recovery.
+	missingAfterRecovery, err := rbeClient.FindMissingBlobs(ctx1, []project.RBEDigest{rustcDigest})
+	if err != nil || len(missingAfterRecovery) != 0 {
+		t.Errorf("expected evicted blob %s to be restored in RBE CAS, missing=%v (err=%v)", rustcDigest, missingAfterRecovery, err)
+	}
+}
+
 func TestLiveRBEClient_ABFSMapsViaCacheman(t *testing.T) {
 	t.Parallel()
 
@@ -678,6 +868,613 @@ func TestLiveRBEClient_ABFSMapsViaCacheman(t *testing.T) {
 	}
 }
 
+func TestLiveRBEClient_REAPICASAndByteStream(t *testing.T) {
+	t.Parallel()
+
+	abfsCacheDir, err := os.MkdirTemp("", "jiri-cm-rbe-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(abfsCacheDir) })
+
+	// Set up minimal cacheman HTTP socket for abfs-maps in the same test.
+	var mu sync.Mutex
+	localMaps := make(map[string][]string)
+	casStore := make(map[project.RBEDigest][]byte)
+	bytestreamWriteCalls := 0
+	bytestreamReadCalls := 0
+
+	httpSockPath := filepath.Join(abfsCacheDir, "http.socket")
+	httpLn, err := net.Listen("unix", httpSockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = httpLn.Close() })
+
+	binSockPath := filepath.Join(abfsCacheDir, "socket")
+	binLn, err := net.Listen("unix", binSockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = binLn.Close() })
+	go func() {
+		for {
+			conn, err := binLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				var req [21]byte
+				if _, err := io.ReadFull(c, req[:]); err != nil {
+					return
+				}
+				_, _ = c.Write([]byte{0})
+			}(conn)
+		}
+	}()
+
+	var rbeSrv *httptest.Server
+	cmMux := http.NewServeMux()
+	cmMux.HandleFunc("/read-config", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(project.CachemanConfig{
+			RBEInstance: "projects/test-rbe/instances/default",
+			RBERemote:   rbeSrv.URL,
+			CacheDir:    abfsCacheDir,
+		})
+	})
+	cmMux.HandleFunc("/new-map", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			From string `json:"From"`
+			To   string `json:"To"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		localMaps[body.From] = append(localMaps[body.From], body.To)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	})
+	cmMux.HandleFunc("/sync/wait", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	cmMux.HandleFunc("/map-results", func(w http.ResponseWriter, r *http.Request) {
+		var fromHash string
+		_ = json.NewDecoder(r.Body).Decode(&fromHash)
+		mu.Lock()
+		res := localMaps[fromHash]
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(res)
+	})
+	cmMux.HandleFunc("/fetch-map", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "not found", http.StatusNotFound)
+	})
+	cmSrv := &http.Server{Handler: cmMux}
+	go func() { _ = cmSrv.Serve(httpLn) }()
+	t.Cleanup(func() { _ = cmSrv.Close() })
+
+	// Helper to read gRPC frames from request body.
+	readGRPCFrames := func(r io.Reader) ([][]byte, error) {
+		var frames [][]byte
+		for {
+			var hdr [5]byte
+			_, err := io.ReadFull(r, hdr[:])
+			if err == io.EOF {
+				return frames, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			length := binary.BigEndian.Uint32(hdr[1:5])
+			msg := make([]byte, length)
+			if _, err := io.ReadFull(r, msg); err != nil {
+				return nil, err
+			}
+			frames = append(frames, msg)
+		}
+	}
+
+	writeGRPCFrame := func(w io.Writer, msg []byte) {
+		var hdr [5]byte
+		binary.BigEndian.PutUint32(hdr[1:5], uint32(len(msg)))
+		_, _ = w.Write(hdr[:])
+		_, _ = w.Write(msg)
+	}
+
+	// Start mock RBE gRPC server.
+	rbeMux := http.NewServeMux()
+	rbeMux.HandleFunc("/build.bazel.remote.execution.v2.ContentAddressableStorage/FindMissingBlobs", func(w http.ResponseWriter, r *http.Request) {
+		if gotAuth := r.Header.Get("Authorization"); gotAuth != "Bearer mock-oauth-token" {
+			http.Error(w, "unauthorized: "+gotAuth, http.StatusUnauthorized)
+			return
+		}
+		frames, err := readGRPCFrames(r.Body)
+		if err != nil || len(frames) != 1 {
+			http.Error(w, "bad grpc frame", http.StatusBadRequest)
+			return
+		}
+		reqDigests, err := project.UnmarshalFindMissingBlobsRequest(frames[0])
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var missing []project.RBEDigest
+		mu.Lock()
+		for _, d := range reqDigests {
+			if _, ok := casStore[d]; !ok {
+				missing = append(missing, d)
+			}
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/grpc+proto")
+		w.Header().Set("Grpc-Status", "0")
+		writeGRPCFrame(w, project.MarshalFindMissingBlobsResponse(missing))
+	})
+
+	rbeMux.HandleFunc("/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchUpdateBlobs", func(w http.ResponseWriter, r *http.Request) {
+		frames, err := readGRPCFrames(r.Body)
+		if err != nil || len(frames) != 1 {
+			http.Error(w, "bad grpc frame", http.StatusBadRequest)
+			return
+		}
+		blobs, err := project.UnmarshalBatchUpdateBlobsRequest(frames[0])
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var digests []project.RBEDigest
+		mu.Lock()
+		for d, data := range blobs {
+			casStore[d] = data
+			digests = append(digests, d)
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/grpc+proto")
+		w.Header().Set("Grpc-Status", "0")
+		writeGRPCFrame(w, project.MarshalBatchUpdateBlobsResponse(digests))
+	})
+
+	rbeMux.HandleFunc("/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchReadBlobs", func(w http.ResponseWriter, r *http.Request) {
+		frames, err := readGRPCFrames(r.Body)
+		if err != nil || len(frames) != 1 {
+			http.Error(w, "bad grpc frame", http.StatusBadRequest)
+			return
+		}
+		digests, err := project.UnmarshalBatchReadBlobsRequest(frames[0])
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		found := make(map[project.RBEDigest][]byte)
+		mu.Lock()
+		for _, d := range digests {
+			if data, ok := casStore[d]; ok {
+				found[d] = data
+			}
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/grpc+proto")
+		w.Header().Set("Grpc-Status", "0")
+		writeGRPCFrame(w, project.MarshalBatchReadBlobsResponse(found))
+	})
+
+	rbeMux.HandleFunc("/google.bytestream.ByteStream/Write", func(w http.ResponseWriter, r *http.Request) {
+		frames, err := readGRPCFrames(r.Body)
+		if err != nil || len(frames) == 0 {
+			http.Error(w, "bad bytestream write", http.StatusBadRequest)
+			return
+		}
+		var buf bytes.Buffer
+		var resName string
+		for _, f := range frames {
+			rn, chunk, _, err := project.UnmarshalByteStreamWriteRequest(f)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if rn != "" {
+				resName = rn
+			}
+			buf.Write(chunk)
+		}
+		if !strings.Contains(resName, "/uploads/") {
+			http.Error(w, "invalid upload resource_name: "+resName, http.StatusBadRequest)
+			return
+		}
+		data := buf.Bytes()
+		d := project.DigestBytes(data)
+		mu.Lock()
+		bytestreamWriteCalls++
+		casStore[d] = data
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/grpc+proto")
+		w.Header().Set("Grpc-Status", "0")
+		writeGRPCFrame(w, project.MarshalByteStreamWriteResponse(int64(len(data))))
+	})
+
+	rbeMux.HandleFunc("/google.bytestream.ByteStream/Read", func(w http.ResponseWriter, r *http.Request) {
+		frames, err := readGRPCFrames(r.Body)
+		if err != nil || len(frames) != 1 {
+			http.Error(w, "bad bytestream read", http.StatusBadRequest)
+			return
+		}
+		resName, err := project.UnmarshalByteStreamReadRequest(frames[0])
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var targetDigest project.RBEDigest
+		var data []byte
+		mu.Lock()
+		bytestreamReadCalls++
+		for d, b := range casStore {
+			if strings.HasSuffix(resName, fmt.Sprintf("/blobs/%s/%d", d.Hash, d.SizeBytes)) {
+				targetDigest = d
+				data = b
+				break
+			}
+		}
+		mu.Unlock()
+		if targetDigest.Hash == "" {
+			w.Header().Set("Content-Type", "application/grpc+proto")
+			w.Header().Set("Grpc-Status", "5")
+			return
+		}
+		w.Header().Set("Content-Type", "application/grpc+proto")
+		w.Header().Set("Grpc-Status", "0")
+		// Stream back in 2 chunks to verify multi-frame ByteStream.Read reassembly!
+		mid := len(data) / 2
+		writeGRPCFrame(w, project.MarshalByteStreamReadResponse(data[:mid]))
+		writeGRPCFrame(w, project.MarshalByteStreamReadResponse(data[mid:]))
+	})
+
+	rbeSrv = httptest.NewServer(rbeMux)
+	t.Cleanup(rbeSrv.Close)
+
+	liveClient := project.NewLiveRBEClient(project.LiveRBEClientOptions{
+		InstanceName: "projects/example-rbe/instances/default",
+		BaseURL:      rbeSrv.URL,
+		ABFSCacheDir: abfsCacheDir,
+		HTTPClient:   rbeSrv.Client(),
+		TokenSource:  func(context.Context) (string, error) { return "mock-oauth-token", nil },
+	})
+
+	// Test small file (< 2 MB) + large file (> 2 MB, triggers ByteStream.Write & ByteStream.Read) end-to-end!
+	smallPayload := []byte("#!/bin/sh\necho small-tool\n")
+	largePayload := bytes.Repeat([]byte("LARGE-ELF-SECTION-"), 150000) // ~2.7 MB (> 2 MB threshold)
+
+	inst := project.PackageCacheInstance{
+		Name:       "fuchsia/third_party/clang/linux-amd64",
+		Version:    "git_revision:clang1",
+		InstanceID: "iid-clang-live-000000000000000000000001",
+	}
+	dest := project.WorkspaceDestination{
+		RelPath:   filepath.Join("prebuilt", "third_party", "clang", "linux-x64"),
+		Instances: []project.PackageCacheInstance{inst},
+	}
+
+	// Workspace 1: cold cache -> uploads smallPayload via BatchUpdateBlobs and largePayload via ByteStream.Write!
+	ctx1 := xtest.NewContext(t)
+	checkout1 := jiri.CheckoutFromContext(ctx1)
+	fetchClang := func(_ context.Context, _ project.PackageCacheInstance, destDir string, _ uint) error {
+		if err := os.MkdirAll(filepath.Join(destDir, "bin"), 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(destDir, "bin", "clang-wrap"), smallPayload, 0755); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(destDir, "bin", "clang-real"), largePayload, 0755)
+	}
+
+	hits1, misses1, err := project.EnsureDestinationViaRBE(ctx1, checkout1.Root, dest, liveClient, fetchClang, nil, 5, 7*24*time.Hour)
+	if err != nil {
+		t.Fatalf("Workspace 1 EnsureDestinationViaRBE with LiveRBEClient failed: %v", err)
+	}
+	if hits1 != 0 || misses1 != 1 {
+		t.Errorf("Workspace 1 hits=%d misses=%d, want hits=0 misses=1", hits1, misses1)
+	}
+	mu.Lock()
+	if bytestreamWriteCalls != 1 {
+		t.Errorf("bytestreamWriteCalls = %d, want 1 (for >2MB blob)", bytestreamWriteCalls)
+	}
+	mu.Unlock()
+
+	// Workspace 2: warm RBE hit -> materializes virtual casfs placeholders without invoking InstanceFetcher!
+	ctx2 := xtest.NewContext(t)
+	checkout2 := jiri.CheckoutFromContext(ctx2)
+
+	hits2, misses2, err := project.EnsureDestinationViaRBE(ctx2, checkout2.Root, dest, liveClient, func(_ context.Context, _ project.PackageCacheInstance, _ string, _ uint) error {
+		return fmt.Errorf("InstanceFetcher should not be called on warm hit")
+	}, nil, 5, 7*24*time.Hour)
+	if err != nil {
+		t.Fatalf("Workspace 2 EnsureDestinationViaRBE with LiveRBEClient failed: %v", err)
+	}
+	if hits2 != 1 || misses2 != 0 {
+		t.Errorf("Workspace 2 hits=%d misses=%d, want hits=1 misses=0", hits2, misses2)
+	}
+
+	// Verify BatchReadBlobs (for <2MB) and ByteStream.Read (for >2MB) round-trip against LiveRBEClient.
+	smallDigest := project.DigestBytes(smallPayload)
+	largeDigest := project.DigestBytes(largePayload)
+	readBlobs, err := liveClient.BatchReadBlobs(ctx2, []project.RBEDigest{smallDigest, largeDigest})
+	if err != nil {
+		t.Fatalf("liveClient.BatchReadBlobs failed: %v", err)
+	}
+	mu.Lock()
+	if bytestreamReadCalls != 1 {
+		t.Errorf("bytestreamReadCalls = %d, want 1 (for >2MB blob)", bytestreamReadCalls)
+	}
+	mu.Unlock()
+	if !bytes.Equal(readBlobs[smallDigest], smallPayload) {
+		t.Errorf("BatchReadBlobs smallPayload mismatch (len=%d)", len(readBlobs[smallDigest]))
+	}
+	if !bytes.Equal(readBlobs[largeDigest], largePayload) {
+		t.Errorf("BatchReadBlobs largePayload mismatch (len=%d, want %d)", len(readBlobs[largeDigest]), len(largePayload))
+	}
+}
+
+func TestNewRBEClientForCheckout_RequiresConfiguration(t *testing.T) {
+	t.Parallel()
+
+	if _, err := project.NewRBEClientForCheckout(nil); err == nil {
+		t.Fatal("expected error when checkout is nil")
+	}
+	if _, err := project.NewRBEClientForCheckout(&jiri.Checkout{}); err == nil {
+		t.Fatal("expected error when RBE instance, service, and ABFS cache dir are not configured")
+	}
+	if _, err := project.NewRBEClientForCheckout(&jiri.Checkout{
+		RBEInstance: "projects/p/instances/default",
+		RBEService:  "rbe.example.com:443",
+	}); err == nil {
+		t.Fatal("expected error when abfsCacheDir is missing")
+	}
+	if _, err := project.NewRBEClientForCheckout(&jiri.Checkout{
+		RBEInstance:  "projects/p/instances/default",
+		ABFSCacheDir: "/tmp/abfs",
+	}); err == nil {
+		t.Fatal("expected error when rbeService is missing")
+	}
+	if _, err := project.NewRBEClientForCheckout(&jiri.Checkout{
+		RBEService:   "rbe.example.com:443",
+		ABFSCacheDir: "/tmp/abfs",
+	}); err == nil {
+		t.Fatal("expected error when rbeInstance is missing")
+	}
+
+	client, err := project.NewRBEClientForCheckout(&jiri.Checkout{
+		RBEInstance:  "projects/p/instances/default",
+		RBEService:   "rbe.example.com:443",
+		ABFSCacheDir: "/tmp/abfs",
+	})
+	if err != nil || client == nil {
+		t.Fatalf("expected valid LiveRBEClient when all settings are provided, got err=%v", err)
+	}
+}
+
+func TestEnsureDestinationViaRBE_ColdMissSeedsLocalARICache(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	mockEnv := startMockRBECasfsEnv(t)
+	abfsCacheDir := mockEnv.abfsCacheDir
+	checkout.ABFSCacheDir = abfsCacheDir
+
+	rbeClient := mockEnv.client
+	inst := project.PackageCacheInstance{
+		Name:       "fuchsia/third_party/jq/linux-amd64",
+		InstanceID: "git_revision_jq_seed_test",
+	}
+	dest := project.WorkspaceDestination{
+		RelPath:   "prebuilt/third_party/jq/linux-x64",
+		Instances: []project.PackageCacheInstance{inst},
+	}
+
+	jqBytes := []byte("#!/bin/sh\necho jq-seeded-in-aris\n")
+	jqDigest := project.DigestBytes(jqBytes)
+
+	var unpackedDirSeen string
+	fetchFn := func(_ context.Context, _ project.PackageCacheInstance, destDir string, _ uint) error {
+		unpackedDirSeen = destDir
+		binDir := filepath.Join(destDir, "bin")
+		if err := os.MkdirAll(binDir, 0755); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(binDir, "jq"), jqBytes, 0755)
+	}
+
+	hits, misses, err := project.EnsureDestinationViaRBE(ctx, checkout.Root, dest, rbeClient, fetchFn, nil, 5, 7*24*time.Hour)
+	if err != nil {
+		t.Fatalf("EnsureDestinationViaRBE failed: %v", err)
+	}
+	if hits != 0 || misses != 1 {
+		t.Fatalf("got hits=%d misses=%d, want hits=0 misses=1", hits, misses)
+	}
+
+	// Verify the temporary unpack directory was created under <abfsCacheDir>/tmp and cleaned up.
+	if !strings.HasPrefix(unpackedDirSeen, filepath.Join(abfsCacheDir, "tmp")) {
+		t.Errorf("unpackedDirSeen = %q, want prefix %q (same filesystem as aris/)", unpackedDirSeen, filepath.Join(abfsCacheDir, "tmp"))
+	}
+	if _, err := os.Stat(unpackedDirSeen); !os.IsNotExist(err) {
+		t.Errorf("expected temporary unpack dir %q to be removed, got err=%v", unpackedDirSeen, err)
+	}
+
+	// Verify the unpacked file was moved into <abfsCacheDir>/aris/<sha1[:3]>/<sha1[3:]>
+	// so casfs can open it directly without downloading it a second time from RBE CAS.
+	wantARIPath := project.ABFSARICachePath(abfsCacheDir, jqDigest)
+	gotBytes, err := os.ReadFile(wantARIPath)
+	if err != nil {
+		t.Fatalf("expected seeded ARI file at %s, got err: %v", wantARIPath, err)
+	}
+	if !bytes.Equal(gotBytes, jqBytes) {
+		t.Errorf("seeded ARI file content = %q, want %q", gotBytes, jqBytes)
+	}
+}
+
+func TestEnsureDestinationViaRBE_MultipleMapResultsSkipsInvalidCandidate(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	mockEnv := startMockRBECasfsEnv(t)
+	rbeClient := mockEnv.client
+
+	inst := project.PackageCacheInstance{
+		Name:       "fuchsia/third_party/jq/linux-amd64",
+		InstanceID: "tN0CPJbV2YwiOaYednM1g02wDkO-rJAKRCuRfwg6UKkC",
+	}
+	dest := project.WorkspaceDestination{
+		RelPath:   "prebuilt/third_party/jq/linux-x64",
+		Instances: []project.PackageCacheInstance{inst},
+	}
+
+	// 1. Seed a valid JSON RBETree and its file blob in RBE CAS and abfs-maps.
+	jqBytes := []byte("#!/bin/sh\necho jq-valid-json\n")
+	jqDigest := project.DigestBytes(jqBytes)
+	validTree := &project.RBETree{
+		Root: project.RBEDirectory{
+			Directories: []project.RBEDirectory{
+				{
+					Name: "bin",
+					Files: []project.RBEFileNode{
+						{Name: "jq", Digest: jqDigest, IsExecutable: true},
+					},
+				},
+			},
+		},
+	}
+	validTreeBytes := validTree.MarshalJSONBytes()
+	validTreeDigest := project.DigestBytes(validTreeBytes)
+	if err := rbeClient.BatchUpdateBlobs(ctx, map[project.RBEDigest][]byte{
+		jqDigest:        jqBytes,
+		validTreeDigest: validTreeBytes,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := project.RecordTreeDigestViaABFSMaps(ctx, rbeClient, inst.Name, inst.InstanceID, validTreeDigest); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Also register a second mapping whose target blob is non-JSON (simulating an older
+	// protobuf RBETree entry that sorts after the valid JSON entry in cacheman's /map-results).
+	legacyProtoBytes := []byte{0x0a, 0x10, 0x91, 0x92, 0x93}
+	legacyDigest := project.DigestBytes(legacyProtoBytes)
+	if err := rbeClient.BatchUpdateBlobs(ctx, map[project.RBEDigest][]byte{
+		legacyDigest: legacyProtoBytes,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := project.RecordTreeDigestViaABFSMaps(ctx, rbeClient, inst.Name, inst.InstanceID, legacyDigest); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. EnsureDestinationViaRBE must skip the unparseable legacy candidate and succeed as a warm RBE hit
+	// without invoking the CIPD fallback fetcher.
+	cipdCalled := false
+	failFetcher := func(_ context.Context, _ project.PackageCacheInstance, _ string, _ uint) error {
+		cipdCalled = true
+		return fmt.Errorf("unexpected CIPD fallback when a valid JSON RBETree candidate exists in abfs-maps")
+	}
+	hits, misses, err := project.EnsureDestinationViaRBE(ctx, checkout.Root, dest, rbeClient, failFetcher, nil, 5, 7*24*time.Hour)
+	if err != nil {
+		t.Fatalf("EnsureDestinationViaRBE failed: %v", err)
+	}
+	if cipdCalled || hits != 1 || misses != 0 {
+		t.Fatalf("got cipdCalled=%v hits=%d misses=%d, want cipdCalled=false hits=1 misses=0", cipdCalled, hits, misses)
+	}
+}
+
+func TestEnsureDestinationViaRBE_EmptyFileSeedsARICache(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	mockEnv := startMockRBECasfsEnv(t)
+	checkout.ABFSCacheDir = mockEnv.abfsCacheDir
+
+	inst := project.PackageCacheInstance{
+		Name:       "fuchsia/third_party/python/linux-amd64",
+		InstanceID: "git_revision_py_empty_init",
+	}
+	dest := project.WorkspaceDestination{
+		RelPath:   "prebuilt/third_party/python/linux-x64",
+		Instances: []project.PackageCacheInstance{inst},
+	}
+
+	fetchFn := func(_ context.Context, _ project.PackageCacheInstance, destDir string, _ uint) error {
+		pkgDir := filepath.Join(destDir, "lib", "pkg")
+		if err := os.MkdirAll(pkgDir, 0755); err != nil {
+			return err
+		}
+		// 0-byte __init__.py file!
+		return os.WriteFile(filepath.Join(pkgDir, "__init__.py"), nil, 0644)
+	}
+
+	if _, _, err := project.EnsureDestinationViaRBE(ctx, checkout.Root, dest, mockEnv.client, fetchFn, nil, 5, 7*24*time.Hour); err != nil {
+		t.Fatalf("EnsureDestinationViaRBE failed: %v", err)
+	}
+
+	// casfs's cas_blob_load opens <abfsCacheDir>/aris/<sha1[:3]>/<sha1[3:]> unconditionally for every cas_type_ari file,
+	// including 0-byte files (e3b0c442...). Verify the 0-byte ARI file exists in aris/!
+	emptyARIPath := project.ABFSARICachePath(mockEnv.abfsCacheDir, project.EmptyDirectoryDigest)
+	fi, err := os.Stat(emptyARIPath)
+	if err != nil {
+		t.Fatalf("expected 0-byte ARI backing file at %s so casfs open() does not fail with ENOENT, got err: %v", emptyARIPath, err)
+	}
+	if fi.Size() != 0 {
+		t.Errorf("0-byte ARI backing file size = %d, want 0", fi.Size())
+	}
+}
+
+func TestEnsureDestinationViaRBE_ConcurrentCallersDoNotClobberEachOther(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	mockEnv := startMockRBECasfsEnv(t)
+	checkout.ABFSCacheDir = mockEnv.abfsCacheDir
+
+	inst := project.PackageCacheInstance{
+		Name:       "fuchsia/third_party/ninja/linux-amd64",
+		InstanceID: "git_revision_ninja_concurrent",
+	}
+	dest := project.WorkspaceDestination{
+		RelPath:   "prebuilt/third_party/ninja/linux-x64",
+		Instances: []project.PackageCacheInstance{inst},
+	}
+
+	var fetchCalls atomic.Int32
+	fetchFn := func(_ context.Context, _ project.PackageCacheInstance, destDir string, _ uint) error {
+		fetchCalls.Add(1)
+		time.Sleep(50 * time.Millisecond)
+		return os.WriteFile(filepath.Join(destDir, "ninja"), []byte("#!/bin/sh\necho ninja\n"), 0755)
+	}
+
+	const numCallers = 6
+	var wg sync.WaitGroup
+	errs := make([]error, numCallers)
+	for i := range numCallers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, _, errs[idx] = project.EnsureDestinationViaRBE(ctx, checkout.Root, dest, mockEnv.client, fetchFn, nil, 5, 7*24*time.Hour)
+		}(i)
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("caller %d failed: %v", i, err)
+		}
+	}
+	if got := fetchCalls.Load(); got != 1 {
+		t.Errorf("concurrent EnsureDestinationViaRBE invoked fetchInstance %d times, want 1 (serialized by destination lock)", got)
+	}
+	if _, err := os.Stat(checkout.PackageCacheDir()); !os.IsNotExist(err) {
+		t.Errorf("expected .jiri_root/packages not to be created by destination locking, got err=%v", err)
+	}
+}
+
 func TestBatchUpdateBlobs_DetectsTruncatedResponse(t *testing.T) {
 	t.Parallel()
 
@@ -753,6 +1550,117 @@ func TestBuildTreeAndFilePathsFromInstanceDir_AndNonCasfsRejection(t *testing.T)
 	nonCasfsDest := t.TempDir()
 	if err := project.MaterializeRBETreeVirtual(nonCasfsDest, tree, nil); err == nil {
 		t.Fatalf("expected MaterializeRBETreeVirtual to fail on non-casfs filesystem when fallback is disabled")
+	}
+}
+
+func TestNewRBEClientForCheckout_CachemanReadConfigAutoDiscoveryAndOverrides(t *testing.T) {
+	t.Parallel()
+
+	mockEnv := startMockRBECasfsEnv(t)
+
+	// 1. ReadCachemanConfig decodes RBEInstance, RBERemote, and CacheDir from <abfsCacheDir>/http.socket GET /read-config.
+	cmCfg, err := project.ReadCachemanConfig(context.Background(), mockEnv.abfsCacheDir)
+	if err != nil {
+		t.Fatalf("ReadCachemanConfig failed: %v", err)
+	}
+	if cmCfg.RBEInstance != "projects/test-rbe/instances/default" {
+		t.Errorf("cmCfg.RBEInstance = %q, want %q", cmCfg.RBEInstance, "projects/test-rbe/instances/default")
+	}
+	if cmCfg.RBERemote != mockEnv.rbeServiceURL {
+		t.Errorf("cmCfg.RBERemote = %q, want %q", cmCfg.RBERemote, mockEnv.rbeServiceURL)
+	}
+	if cmCfg.CacheDir != mockEnv.abfsCacheDir {
+		t.Errorf("cmCfg.CacheDir = %q, want %q", cmCfg.CacheDir, mockEnv.abfsCacheDir)
+	}
+
+	// 2. NewRBEClientForCheckout auto-discovers RBEInstance and RBEService from /read-config when checkout only sets ABFSCacheDir.
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	checkout.ABFSCacheDir = mockEnv.abfsCacheDir
+	checkout.RBEInstance = ""
+	checkout.RBEService = ""
+
+	rbeClient, err := project.NewRBEClientForCheckout(checkout)
+	if err != nil {
+		t.Fatalf("NewRBEClientForCheckout(auto-discover from /read-config) failed: %v", err)
+	}
+	liveClient, ok := rbeClient.(*project.LiveRBEClient)
+	if !ok {
+		t.Fatalf("expected *project.LiveRBEClient, got %T", rbeClient)
+	}
+	if liveClient.InstanceName() != "projects/test-rbe/instances/default" {
+		t.Errorf("liveClient.InstanceName() = %q, want %q", liveClient.InstanceName(), "projects/test-rbe/instances/default")
+	}
+	if liveClient.BaseURL() != strings.TrimRight(mockEnv.rbeServiceURL, "/") {
+		t.Errorf("liveClient.BaseURL() = %q, want %q", liveClient.BaseURL(), strings.TrimRight(mockEnv.rbeServiceURL, "/"))
+	}
+
+	// 3. Explicit checkout.RBEInstance and checkout.RBEService override /read-config values.
+	checkoutOverride := *checkout
+	checkoutOverride.RBEInstance = "projects/override-rbe/instances/custom"
+	checkoutOverride.RBEService = "custom-rbe.example.com:443"
+
+	overrideClient, err := project.NewRBEClientForCheckout(&checkoutOverride)
+	if err != nil {
+		t.Fatalf("NewRBEClientForCheckout(explicit override) failed: %v", err)
+	}
+	liveOverride := overrideClient.(*project.LiveRBEClient)
+	if liveOverride.InstanceName() != "projects/override-rbe/instances/custom" {
+		t.Errorf("liveOverride.InstanceName() = %q, want %q", liveOverride.InstanceName(), "projects/override-rbe/instances/custom")
+	}
+	if liveOverride.BaseURL() != "https://custom-rbe.example.com:443" {
+		t.Errorf("liveOverride.BaseURL() = %q, want %q", liveOverride.BaseURL(), "https://custom-rbe.example.com:443")
+	}
+
+	// Partial override: explicit RBEInstance with auto-discovered RBERemote from /read-config.
+	checkoutPartial := *checkout
+	checkoutPartial.RBEInstance = "projects/partial-override/instances/default"
+	checkoutPartial.RBEService = ""
+	partialClient, err := project.NewRBEClientForCheckout(&checkoutPartial)
+	if err != nil {
+		t.Fatalf("NewRBEClientForCheckout(partial override) failed: %v", err)
+	}
+	livePartial := partialClient.(*project.LiveRBEClient)
+	if livePartial.InstanceName() != "projects/partial-override/instances/default" {
+		t.Errorf("livePartial.InstanceName() = %q, want %q", livePartial.InstanceName(), "projects/partial-override/instances/default")
+	}
+	if livePartial.BaseURL() != strings.TrimRight(mockEnv.rbeServiceURL, "/") {
+		t.Errorf("livePartial.BaseURL() = %q, want %q", livePartial.BaseURL(), strings.TrimRight(mockEnv.rbeServiceURL, "/"))
+	}
+
+	// 4. Error cases:
+	// 4a. Missing ABFSCacheDir.
+	if _, err := project.NewRBEClientForCheckout(&jiri.Checkout{}); err == nil {
+		t.Errorf("expected error when checkout.ABFSCacheDir is empty")
+	}
+	// 4b. Unreachable http.socket when RBEInstance/RBEService are not explicitly set.
+	if _, err := project.NewRBEClientForCheckout(&jiri.Checkout{ABFSCacheDir: t.TempDir()}); err == nil {
+		t.Errorf("expected error when http.socket is unreachable and RBE flags are unset")
+	}
+	// 4c. /read-config returns empty RBEInstance and RBERemote.
+	emptyCfgDir, err := os.MkdirTemp("", "jiri-cm-empty-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(emptyCfgDir) })
+	emptyLn, err := net.Listen("unix", filepath.Join(emptyCfgDir, "http.socket"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = emptyLn.Close() })
+	emptyMux := http.NewServeMux()
+	emptyMux.HandleFunc("/read-config", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"CacheDir": "` + emptyCfgDir + `"}`))
+	})
+	emptySrv := &http.Server{Handler: emptyMux}
+	go func() { _ = emptySrv.Serve(emptyLn) }()
+	t.Cleanup(func() { _ = emptySrv.Close() })
+
+	if _, err := project.NewRBEClientForCheckout(&jiri.Checkout{ABFSCacheDir: emptyCfgDir}); err == nil {
+		t.Fatalf("expected error when /read-config has empty RBEInstance and RBERemote")
+	} else if !strings.Contains(err.Error(), "RBEInstance") || !strings.Contains(err.Error(), "RBERemote") {
+		t.Errorf("expected error message to mention RBEInstance and RBERemote configuration, got: %v", err)
 	}
 }
 
@@ -1712,5 +2620,517 @@ func TestLiveRBEClient_TokenRetryAndByteStreamBoundsAndDigestValidation(t *testi
 	}
 	if oauthCalls.Load() < 2 {
 		t.Errorf("expected short-lived ADC token (expires_in=45s) to be refreshed on second call instead of cached for 50m, oauthCalls=%d", oauthCalls.Load())
+	}
+}
+
+func TestBuildTreeAndEnsureDestinationViaRBE_DereferencesCIPDInternalSymlinksAndRejectsStaleCIPDSymlinkTrees(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	mockEnv := startMockRBECasfsEnv(t)
+
+	inst := project.PackageCacheInstance{
+		Name:       "infra/python/wheels/protobuf-py3",
+		Version:    "version:6.33.0",
+		InstanceID: "cutiHuc7faTiBiWvoTtbsp9AHAaErwYjxnmf4Gm90OAC",
+	}
+
+	// 1. Seed a stale RBETree in RBE CAS + abfs-maps that recorded a dangling .cipd/pkgs/0/_current/ symlink.
+	staleTree := &project.RBETree{
+		Root: project.RBEDirectory{
+			Symlinks: []project.RBESymlinkNode{{
+				Name:   "protobuf-6.33.0-py3-none-any.whl",
+				Target: ".cipd/pkgs/0/_current/protobuf-6.33.0-py3-none-any.whl",
+			}},
+		},
+	}
+	staleBytes := staleTree.MarshalJSONBytes()
+	staleDigest := project.DigestBytes(staleBytes)
+	if err := mockEnv.client.BatchUpdateBlobs(ctx, map[project.RBEDigest][]byte{staleDigest: staleBytes}); err != nil {
+		t.Fatalf("BatchUpdateBlobs stale tree failed: %v", err)
+	}
+	if err := project.RecordTreeDigestViaABFSMaps(ctx, mockEnv.client, inst.Name, inst.InstanceID, staleDigest); err != nil {
+		t.Fatalf("RecordTreeDigestViaABFSMaps stale tree failed: %v", err)
+	}
+
+	// 2. EnsureDestinationViaRBE must reject the stale .cipd/ symlink tree as a cache miss,
+	// invoke fetchInstance (which simulates CIPD symlink install mode into .cipd/pkgs/0/_current/),
+	// dereference the .cipd/ symlinks into real RBEFileNodes, and materialize 0-byte casfs.ari_size files.
+	wsRoot := t.TempDir()
+	dest := project.WorkspaceDestination{
+		RelPath:   "prebuilt/third_party/protobuf-py3-wheel",
+		Instances: []project.PackageCacheInstance{inst},
+	}
+	wheelContent := []byte("PK\x03\x04fake-wheel-payload")
+	wantDigest := project.DigestBytes(wheelContent)
+
+	var recordedXattrs = make(map[string]string)
+	setXattr := func(path, attr string, data []byte) error {
+		rel, _ := filepath.Rel(filepath.Join(wsRoot, dest.RelPath), path)
+		recordedXattrs[filepath.ToSlash(rel)+":"+attr] = string(data)
+		return nil
+	}
+
+	hits, misses, err := project.EnsureDestinationViaRBE(ctx, wsRoot, dest, mockEnv.client, func(_ context.Context, _ project.PackageCacheInstance, destDir string, _ uint) error {
+		pkgSlotDir := filepath.Join(destDir, ".cipd", "pkgs", "0", inst.InstanceID)
+		if err := os.MkdirAll(filepath.Join(pkgSlotDir, ".versions"), 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(pkgSlotDir, "protobuf-6.33.0-py3-none-any.whl"), wheelContent, 0644); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(pkgSlotDir, ".versions", "protobuf.cipd_version"), []byte("{}"), 0644); err != nil {
+			return err
+		}
+		if err := os.Symlink(inst.InstanceID, filepath.Join(destDir, ".cipd", "pkgs", "0", "_current")); err != nil {
+			return err
+		}
+		if err := os.Symlink(".cipd/pkgs/0/_current/protobuf-6.33.0-py3-none-any.whl", filepath.Join(destDir, "protobuf-6.33.0-py3-none-any.whl")); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Join(destDir, ".versions"), 0755); err != nil {
+			return err
+		}
+		return os.Symlink("../.cipd/pkgs/0/_current/.versions/protobuf.cipd_version", filepath.Join(destDir, ".versions", "protobuf.cipd_version"))
+	}, setXattr, 5, 7*24*time.Hour)
+	if err != nil {
+		t.Fatalf("EnsureDestinationViaRBE failed: %v", err)
+	}
+	if hits != 0 || misses != 1 {
+		t.Fatalf("EnsureDestinationViaRBE (hits, misses) = (%d, %d), want (0, 1)", hits, misses)
+	}
+
+	wheelPath := filepath.Join(wsRoot, dest.RelPath, "protobuf-6.33.0-py3-none-any.whl")
+	fi, err := os.Lstat(wheelPath)
+	if err != nil {
+		t.Fatalf("Lstat(%s) failed: %v", wheelPath, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("expected %s to be a regular virtualized file, got symlink", wheelPath)
+	}
+	wantARI := fmt.Sprintf("rbe:%s:%d:%d", wantDigest.Hash, wantDigest.SizeBytes, wantDigest.SizeBytes)
+	if got := recordedXattrs["protobuf-6.33.0-py3-none-any.whl:"+project.CasfsARISizeXattr]; got != wantARI {
+		t.Errorf("casfs.ari_size = %q, want %q", got, wantARI)
+	}
+}
+
+type faultInjectingRBEClient struct {
+	project.RBEClient
+	failGetGitObject   bool
+	failBatchReadBlobs bool
+}
+
+func (f *faultInjectingRBEClient) GetGitObject(ctx context.Context, sha1Hex string) ([]byte, bool, error) {
+	if f.failGetGitObject {
+		return nil, false, fmt.Errorf("injected GetGitObject transport failure")
+	}
+	return f.RBEClient.GetGitObject(ctx, sha1Hex)
+}
+
+func (f *faultInjectingRBEClient) BatchReadBlobs(ctx context.Context, digests []project.RBEDigest) (map[project.RBEDigest][]byte, error) {
+	if f.failBatchReadBlobs {
+		return nil, fmt.Errorf("injected BatchReadBlobs transport failure")
+	}
+	return f.RBEClient.BatchReadBlobs(ctx, digests)
+}
+
+func TestEnsureDestinationViaRBE_TransportErrorDoesNotWipeDestAndReadOnlyDirCleanup(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	mockEnv := startMockRBECasfsEnv(t)
+	wsRoot := t.TempDir()
+
+	inst := project.PackageCacheInstance{
+		Name:       "fuchsia/third_party/ro_pkg/linux-amd64",
+		Version:    "version:1",
+		InstanceID: "iid-ro-pkg-00000000000000000000000000001",
+	}
+	dest := project.WorkspaceDestination{
+		RelPath:   "prebuilt/third_party/ro_pkg",
+		Instances: []project.PackageCacheInstance{inst},
+	}
+
+	// 1. Unpack a read-only (0555) directory inside fetchInstance; verify seedLocalARICache
+	// succeeds and tmpInstDir inside <abfsCacheDir>/tmp is completely removed.
+	noopXattr := func(string, string, []byte) error { return nil }
+	_, _, err := project.EnsureDestinationViaRBE(ctx, wsRoot, dest, mockEnv.client, func(_ context.Context, _ project.PackageCacheInstance, destDir string, _ uint) error {
+		roSub := filepath.Join(destDir, "ro_subdir")
+		if err := os.MkdirAll(roSub, 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(roSub, "lib.a"), []byte("archive-bytes"), 0444); err != nil {
+			return err
+		}
+		return os.Chmod(roSub, 0555)
+	}, noopXattr, 5, 7*24*time.Hour)
+	if err != nil {
+		t.Fatalf("EnsureDestinationViaRBE with 0555 subdirectory failed: %v", err)
+	}
+
+	tmpDir := filepath.Join(mockEnv.abfsCacheDir, "tmp")
+	if entries, err := os.ReadDir(tmpDir); err == nil && len(entries) > 0 {
+		t.Errorf("expected <abfsCacheDir>/tmp to have 0 leaked directories after 0555 unpack, got %d (%v)", len(entries), entries[0].Name())
+	}
+
+	// 2. Backdate stamp to trigger 7-day TTL refresh and inject a transport error in GetGitObject.
+	// EnsureDestinationViaRBE must return the transport error and NOT wipe destDir or fall back to CIPD.
+	stamp := dest.Stamp(wsRoot)
+	oldTime := time.Now().Add(-8 * 24 * time.Hour)
+	if err := os.Chtimes(stamp.Path(), oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	faultClient := &faultInjectingRBEClient{
+		RBEClient:        mockEnv.client,
+		failGetGitObject: true,
+	}
+	cipdCalled := false
+	_, _, err = project.EnsureDestinationViaRBE(ctx, wsRoot, dest, faultClient, func(_ context.Context, _ project.PackageCacheInstance, _ string, _ uint) error {
+		cipdCalled = true
+		return fmt.Errorf("unexpected CIPD fallback on transport error")
+	}, noopXattr, 5, 7*24*time.Hour)
+	if err == nil {
+		t.Fatalf("expected EnsureDestinationViaRBE to return transport error from GetGitObject during TTL refresh")
+	}
+	if cipdCalled {
+		t.Errorf("expected EnsureDestinationViaRBE not to fall back to CIPD on GetGitObject transport error")
+	}
+	if _, statErr := os.Lstat(filepath.Join(wsRoot, dest.RelPath, "ro_subdir", "lib.a")); statErr != nil {
+		t.Errorf("expected existing destination files to remain intact on transport error, got %v", statErr)
+	}
+
+	// 3. Roll to version 2 where both RBE and CIPD fail: existing version 1 files on disk must NOT be wiped before fetch succeeds.
+	destV2 := project.WorkspaceDestination{
+		RelPath: "prebuilt/third_party/ro_pkg",
+		Instances: []project.PackageCacheInstance{{
+			Name:       inst.Name,
+			Version:    "version:2",
+			InstanceID: "iid-ro-pkg-00000000000000000000000000002",
+		}},
+	}
+	_, _, err = project.EnsureDestinationViaRBE(ctx, wsRoot, destV2, mockEnv.client, func(_ context.Context, _ project.PackageCacheInstance, _ string, _ uint) error {
+		return fmt.Errorf("offline: CIPD unreachable")
+	}, noopXattr, 5, 7*24*time.Hour)
+	if err == nil {
+		t.Fatalf("expected EnsureDestinationViaRBE(destV2) to fail when offline")
+	}
+	if _, statErr := os.Lstat(filepath.Join(wsRoot, dest.RelPath, "ro_subdir", "lib.a")); statErr != nil {
+		t.Errorf("expected existing destination directory not to be wiped when version roll fetch fails, got %v", statErr)
+	}
+}
+
+func TestEnsureDestinationViaRBE_ParentRematerializationPreservesChildAndPrunesStaleCasfsARIs(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	mockEnv := startMockRBECasfsEnv(t)
+	wsRoot := t.TempDir()
+	noopXattr := func(string, string, []byte) error { return nil }
+
+	parentDestV1 := project.WorkspaceDestination{
+		RelPath: "prebuilt/parent",
+		Instances: []project.PackageCacheInstance{{
+			Name:       "fuchsia/parent",
+			InstanceID: "iid-parent-v1-00000000000000000000000001",
+		}},
+	}
+	childDest := project.WorkspaceDestination{
+		RelPath: "prebuilt/parent/child",
+		Instances: []project.PackageCacheInstance{{
+			Name:       "fuchsia/child",
+			InstanceID: "iid-child-v1-000000000000000000000000001",
+		}},
+	}
+
+	fetcher := func(_ context.Context, inst project.PackageCacheInstance, destDir string, _ uint) error {
+		return os.WriteFile(filepath.Join(destDir, "file.txt"), []byte(inst.InstanceID), 0644)
+	}
+	if _, _, err := project.EnsureDestinationViaRBE(ctx, wsRoot, parentDestV1, mockEnv.client, fetcher, noopXattr, 5, 7*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := project.EnsureDestinationViaRBE(ctx, wsRoot, childDest, mockEnv.client, fetcher, noopXattr, 5, 7*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	// Now re-materialize only parentDest (rolling to v2). prebuilt/parent/child must remain intact!
+	parentDestV2 := project.WorkspaceDestination{
+		RelPath: "prebuilt/parent",
+		Instances: []project.PackageCacheInstance{{
+			Name:       "fuchsia/parent",
+			InstanceID: "iid-parent-v2-00000000000000000000000002",
+		}},
+	}
+	if _, _, err := project.EnsureDestinationViaRBE(ctx, wsRoot, parentDestV2, mockEnv.client, fetcher, noopXattr, 5, 7*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(wsRoot, "prebuilt", "parent", "child", "file.txt")); err != nil {
+		t.Errorf("expected nested child destination file prebuilt/parent/child/file.txt to survive parent re-materialization, got %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(wsRoot, "prebuilt", "parent", "child", project.CacheStampFileName)); err != nil {
+		t.Errorf("expected nested child destination stamp to survive parent re-materialization, got %v", err)
+	}
+
+	// Test composite destination where Package 1 creates regular file "entry" and Package 2 overwrites "entry" with a symlink.
+	compDest := project.WorkspaceDestination{
+		RelPath: "prebuilt/composite",
+		Instances: []project.PackageCacheInstance{
+			{Name: "fuchsia/comp1", InstanceID: "iid-comp1-000000000000000000000000000001"},
+			{Name: "fuchsia/comp2", InstanceID: "iid-comp2-000000000000000000000000000002"},
+		},
+	}
+	_, _, err := project.EnsureDestinationViaRBE(ctx, wsRoot, compDest, mockEnv.client, func(_ context.Context, inst project.PackageCacheInstance, destDir string, _ uint) error {
+		if strings.HasSuffix(inst.Name, "comp1") {
+			return os.WriteFile(filepath.Join(destDir, "entry"), []byte("pkg1-file"), 0644)
+		}
+		if err := os.WriteFile(filepath.Join(destDir, "real_target"), []byte("pkg2-target"), 0644); err != nil {
+			return err
+		}
+		return os.Symlink("real_target", filepath.Join(destDir, "entry"))
+	}, noopXattr, 5, 7*24*time.Hour)
+	if err != nil {
+		t.Fatalf("EnsureDestinationViaRBE(compDest) failed: %v", err)
+	}
+	stampBytes, err := os.ReadFile(compDest.Stamp(wsRoot).Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stampData struct {
+		CasfsARIs map[string]string `json:"casfs_aris"`
+	}
+	if err := json.Unmarshal(stampBytes, &stampData); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := stampData.CasfsARIs["entry"]; exists {
+		t.Errorf("expected overwritten symlink 'entry' to be pruned from casfs_aris, got %v", stampData.CasfsARIs)
+	}
+	if _, exists := stampData.CasfsARIs["real_target"]; !exists {
+		t.Errorf("expected 'real_target' in casfs_aris, got %v", stampData.CasfsARIs)
+	}
+}
+
+type orderRecordingRBEClient struct {
+	project.RBEClient
+	abfsCacheDir      string
+	batchReadErr      error
+	ariExistsAtRecord atomic.Bool
+}
+
+func (c *orderRecordingRBEClient) ABFSCacheDir() string {
+	return c.abfsCacheDir
+}
+
+func (c *orderRecordingRBEClient) BatchReadBlobs(ctx context.Context, digests []project.RBEDigest) (map[project.RBEDigest][]byte, error) {
+	if c.batchReadErr != nil {
+		return nil, c.batchReadErr
+	}
+	return c.RBEClient.BatchReadBlobs(ctx, digests)
+}
+
+func (c *orderRecordingRBEClient) AddMapResult(ctx context.Context, fromSHA1Hex, toSHA1Hex string) error {
+	// Check whether <abfsCacheDir>/aris is already populated BEFORE AddMapResult is called.
+	entries, err := os.ReadDir(filepath.Join(c.abfsCacheDir, "aris"))
+	if err == nil && len(entries) > 0 {
+		c.ariExistsAtRecord.Store(true)
+	}
+	return c.RBEClient.AddMapResult(ctx, fromSHA1Hex, toSHA1Hex)
+}
+
+func TestEnsureDestinationViaRBE_Round2ReviewFixes(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	mockEnv := startMockRBECasfsEnv(t)
+	wsRoot := t.TempDir()
+	noopXattr := func(string, string, []byte) error { return nil }
+
+	// 1. DefaultCIPDInstanceFetcher ensure file must include $VerifiedPlatform lines for cipd.DefaultPlatforms().
+	ensureContent := project.BuildDefaultCIPDInstanceEnsureContent(project.PackageCacheInstance{
+		Name:       "fuchsia/tools/jq/${platform}",
+		InstanceID: "iid-jq-plat-0000000000000000000000000001",
+	}, true)
+	if !strings.Contains(ensureContent, "$VerifiedPlatform linux-amd64\n") || !strings.Contains(ensureContent, "$VerifiedPlatform mac-amd64\n") {
+		t.Errorf("expected DefaultCIPDInstanceFetcher ensure content to include $VerifiedPlatform directives, got:\n%s", ensureContent)
+	}
+
+	// 2. populateInstanceTreeFromCIPD must seed <abfsCacheDir>/aris with mode 0444 BEFORE calling AddMapResult.
+	inst := project.PackageCacheInstance{
+		Name:       "fuchsia/tools/order_check/linux-amd64",
+		InstanceID: "iid-order-check-000000000000000000000001",
+	}
+	dest := project.WorkspaceDestination{
+		RelPath:   "prebuilt/tools/order_check",
+		Instances: []project.PackageCacheInstance{inst},
+	}
+	freshCacheDir := t.TempDir()
+	recClient := &orderRecordingRBEClient{
+		RBEClient:    mockEnv.client,
+		abfsCacheDir: freshCacheDir,
+	}
+	payload := []byte("immutable-ari-payload")
+	payloadDigest := project.DigestBytes(payload)
+	if _, _, err := project.EnsureDestinationViaRBE(ctx, wsRoot, dest, recClient, func(_ context.Context, _ project.PackageCacheInstance, destDir string, _ uint) error {
+		return os.WriteFile(filepath.Join(destDir, "tool"), payload, 0755)
+	}, noopXattr, 5, 7*24*time.Hour); err != nil {
+		t.Fatalf("EnsureDestinationViaRBE failed: %v", err)
+	}
+	if !recClient.ariExistsAtRecord.Load() {
+		t.Errorf("expected seedLocalARICache to populate <abfsCacheDir>/aris BEFORE RecordTreeDigestViaABFSMaps (AddMapResult)")
+	}
+	ariPath := project.ABFSARICachePath(freshCacheDir, payloadDigest)
+	if fi, err := os.Stat(ariPath); err != nil {
+		t.Fatalf("expected ARI file %s to exist: %v", ariPath, err)
+	} else if fi.Mode().Perm() != 0444 {
+		t.Errorf("ARI file mode = %04o, want 0444", fi.Mode().Perm())
+	}
+
+	// 3. Warm fast-path must recreate missing 0-byte empty ARI file in <abfsCacheDir>/aris.
+	emptyARIPath := project.ABFSARICachePath(freshCacheDir, project.EmptyDirectoryDigest)
+	_ = os.Remove(emptyARIPath)
+	if _, _, err := project.EnsureDestinationViaRBE(ctx, wsRoot, dest, recClient, nil, noopXattr, 5, 7*24*time.Hour); err != nil {
+		t.Fatalf("warm fast-path EnsureDestinationViaRBE failed: %v", err)
+	}
+	if fi, err := os.Stat(emptyARIPath); err != nil {
+		t.Errorf("expected warm fast-path to recreate missing 0-byte empty ARI file %s, got err: %v", emptyARIPath, err)
+	} else if fi.Mode().Perm() != 0444 {
+		t.Errorf("empty ARI file mode = %04o, want 0444", fi.Mode().Perm())
+	}
+
+	// 4. isRBEBlobNotFoundError must recognize "gRPC status 5:" and "BatchReadBlobs response missing blob "
+	// and oversize tree digests (> 32 MiB) in abfs-maps must be skipped without calling BatchReadBlobs.
+	oversizeDigest := project.RBEDigest{
+		Hash:      payloadDigest.Hash,
+		SizeBytes: 64 * 1024 * 1024, // 64 MiB > 32 MiB limit
+	}
+	if err := project.RecordTreeDigestViaABFSMaps(ctx, mockEnv.client, inst.Name, inst.InstanceID, oversizeDigest); err != nil {
+		t.Fatal(err)
+	}
+	for _, notFoundErr := range []error{
+		fmt.Errorf("/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchReadBlobs failed with gRPC status 5: blob evicted"),
+		fmt.Errorf("BatchReadBlobs response missing blob %s", payloadDigest),
+	} {
+		_ = os.RemoveAll(dest.AbsDir(wsRoot))
+		nfClient := &orderRecordingRBEClient{
+			RBEClient:    mockEnv.client,
+			abfsCacheDir: freshCacheDir,
+			batchReadErr: notFoundErr,
+		}
+		fetched := false
+		_, misses, err := project.EnsureDestinationViaRBE(ctx, wsRoot, dest, nfClient, func(_ context.Context, _ project.PackageCacheInstance, destDir string, _ uint) error {
+			fetched = true
+			return os.WriteFile(filepath.Join(destDir, "tool"), payload, 0755)
+		}, noopXattr, 5, 7*24*time.Hour)
+		if err != nil {
+			t.Fatalf("expected %q to be treated as RBE blob NOT_FOUND cache miss, got error: %v", notFoundErr, err)
+		}
+		if !fetched || misses != 1 {
+			t.Errorf("expected cache miss fallback for %q, got fetched=%v misses=%d", notFoundErr, fetched, misses)
+		}
+	}
+
+	// 5. Stale jiri-rbe-cipd-* temp directories in <abfsCacheDir>/tmp must be swept.
+	staleTmpDir := filepath.Join(mockEnv.abfsCacheDir, "tmp", "jiri-rbe-cipd-stale999")
+	if err := os.MkdirAll(filepath.Join(staleTmpDir, "ro"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(staleTmpDir, "ro"), 0555); err != nil {
+		t.Fatal(err)
+	}
+	oldMtime := time.Now().Add(-24 * time.Hour)
+	if err := os.Chtimes(staleTmpDir, oldMtime, oldMtime); err != nil {
+		t.Fatal(err)
+	}
+	checkout := jiri.CheckoutFromContext(ctx)
+	checkout.PrebuiltProvider = "rbe-casfs"
+	checkout.RBEInstance = "projects/test-rbe/instances/default"
+	checkout.RBEService = mockEnv.rbeServiceURL
+	checkout.ABFSCacheDir = mockEnv.abfsCacheDir
+	provider, err := project.NewPrebuiltProvider(checkout, project.PrebuiltProviderOptions{
+		RBEClient: mockEnv.client,
+		SetXattr:  noopXattr,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.EnsureDestinations(ctx, wsRoot, []project.WorkspaceDestination{dest}, 5); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(staleTmpDir); !os.IsNotExist(err) {
+		t.Errorf("expected stale temp directory %s to be swept, got err=%v", staleTmpDir, err)
+	}
+
+	// 6. Preserved child destination must not have its permissions mutated or be overwritten when parent has a colliding path,
+	// and composite destination where Package 1 has symlink/dir "collide" and Package 2 overwrites "collide" with a file must retain Package 2's file ARI.
+	parentDest := project.WorkspaceDestination{
+		RelPath: "prebuilt/parent_collide",
+		Instances: []project.PackageCacheInstance{{
+			Name:       "fuchsia/parent_collide",
+			InstanceID: "iid-parent-collide-0000000000000000000001",
+		}},
+	}
+	childDest := project.WorkspaceDestination{
+		RelPath: "prebuilt/parent_collide/child",
+		Instances: []project.PackageCacheInstance{{
+			Name:       "fuchsia/child_collide",
+			InstanceID: "iid-child-collide-00000000000000000000001",
+		}},
+	}
+	if _, _, err := project.EnsureDestinationViaRBE(ctx, wsRoot, childDest, mockEnv.client, func(_ context.Context, _ project.PackageCacheInstance, destDir string, _ uint) error {
+		roDir := filepath.Join(destDir, "ro_inside_child")
+		if err := os.MkdirAll(roDir, 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(roDir, "keep.txt"), []byte("keep"), 0644); err != nil {
+			return err
+		}
+		return nil
+	}, noopXattr, 5, 7*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	childRoDir := filepath.Join(wsRoot, "prebuilt", "parent_collide", "child", "ro_inside_child")
+	if err := os.Chmod(childRoDir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(childRoDir, 0755) })
+
+	// Parent package contains a regular file named "child" that collides with the preserved nested child destination!
+	if _, _, err := project.EnsureDestinationViaRBE(ctx, wsRoot, parentDest, mockEnv.client, func(_ context.Context, _ project.PackageCacheInstance, destDir string, _ uint) error {
+		return os.WriteFile(filepath.Join(destDir, "child"), []byte("parent-file-colliding-with-child-dir"), 0644)
+	}, noopXattr, 5, 7*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(childRoDir); err != nil {
+		t.Fatalf("expected preserved child directory %s to survive parent colliding file materialization, got %v", childRoDir, err)
+	} else if fi.Mode().Perm() != 0555 {
+		t.Errorf("preserved child directory permissions were mutated: got %04o, want 0555", fi.Mode().Perm())
+	}
+
+	// Composite destination where Package 1 has directory "dir_to_file/old" and Package 2 replaces "dir_to_file" with a regular file.
+	compDirToFile := project.WorkspaceDestination{
+		RelPath: "prebuilt/comp_dir_to_file",
+		Instances: []project.PackageCacheInstance{
+			{Name: "fuchsia/c_dir", InstanceID: "iid-c-dir-0000000000000000000000000000001"},
+			{Name: "fuchsia/c_file", InstanceID: "iid-c-file-000000000000000000000000000002"},
+		},
+	}
+	if _, _, err := project.EnsureDestinationViaRBE(ctx, wsRoot, compDirToFile, mockEnv.client, func(_ context.Context, inst project.PackageCacheInstance, destDir string, _ uint) error {
+		if strings.HasSuffix(inst.Name, "c_dir") {
+			if err := os.MkdirAll(filepath.Join(destDir, "dir_to_file"), 0755); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(destDir, "dir_to_file", "old"), []byte("old"), 0644)
+		}
+		return os.WriteFile(filepath.Join(destDir, "dir_to_file"), []byte("new-file"), 0644)
+	}, noopXattr, 5, 7*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	compStamp, err := compDirToFile.Stamp(wsRoot).ReadData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, hasOld := compStamp.CasfsARIs[filepath.Join("dir_to_file", "old")]; hasOld {
+		t.Errorf("expected overwritten 'dir_to_file/old' to be pruned from CasfsARIs, got %v", compStamp.CasfsARIs)
+	}
+	if _, hasNew := compStamp.CasfsARIs["dir_to_file"]; !hasNew {
+		t.Errorf("expected 'dir_to_file' file ARI to be retained in CasfsARIs, got %v", compStamp.CasfsARIs)
 	}
 }

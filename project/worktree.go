@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
@@ -335,6 +336,41 @@ func getWorkspaceContext(ctx context.Context, root string) (*jiri.Checkout, erro
 		}
 		wsCheckout.WorktreeParentRoot = cfg.WorktreeParentRoot
 		wsCheckout.WorktreeCurrentUpdateID = cfg.WorktreeCurrentUpdateID
+		if wsCheckout.WorktreeParentRoot != "" {
+			parentCfgPath := filepath.Join(wsCheckout.WorktreeParentRoot, jiri.RootMetaDir, jiri.ConfigFile)
+			if parentCfg, pErr := jiri.ConfigFromFile(parentCfgPath); pErr == nil && parentCfg != nil {
+				if parentCfg.PrebuiltProvider != "" {
+					cfg.PrebuiltProvider = parentCfg.PrebuiltProvider
+				}
+				if parentCfg.PrebuiltTTLRefresh != "" {
+					cfg.PrebuiltTTLRefresh = parentCfg.PrebuiltTTLRefresh
+				}
+				if parentCfg.RBEInstance != "" {
+					cfg.RBEInstance = parentCfg.RBEInstance
+				}
+				if parentCfg.RBEService != "" {
+					cfg.RBEService = parentCfg.RBEService
+				}
+				if parentCfg.ABFSCacheDir != "" {
+					cfg.ABFSCacheDir = parentCfg.ABFSCacheDir
+				}
+			}
+		}
+		wsCheckout.PrebuiltProvider = cfg.PrebuiltProvider
+		if wsCheckout.PrebuiltProvider == "" {
+			wsCheckout.PrebuiltProvider = jiri.DefaultPrebuiltProvider
+		}
+		wsCheckout.PrebuiltTTLRefresh = jiri.DefaultPrebuiltTTLRefresh
+		if cfg.PrebuiltTTLRefresh != "" {
+			ttl, err := time.ParseDuration(cfg.PrebuiltTTLRefresh)
+			if err != nil || ttl <= 0 {
+				return nil, fmt.Errorf("'config>prebuilt_ttl_refresh' should be a positive duration: %v", err)
+			}
+			wsCheckout.PrebuiltTTLRefresh = ttl
+		}
+		wsCheckout.RBEInstance = cfg.RBEInstance
+		wsCheckout.RBEService = cfg.RBEService
+		wsCheckout.ABFSCacheDir = cfg.ABFSCacheDir
 	}
 	return &wsCheckout, nil
 }
@@ -374,10 +410,17 @@ func WorktreeSync(ctx context.Context, wtRoot string, convertMismatched bool) er
 		return fmt.Errorf("not in a worktree")
 	}
 
-	parentCheckout := *checkout
-	parentCheckout.Root = checkout.WorktreeParentRoot
-	parentCheckout.Cwd = checkout.WorktreeParentRoot
+	parentCheckoutPtr, err := getWorkspaceContext(ctx, checkout.WorktreeParentRoot)
+	if err != nil {
+		return err
+	}
+	parentCheckout := *parentCheckoutPtr
 	parentCheckout.WorktreeParentRoot = ""
+	checkout.PrebuiltProvider = parentCheckout.PrebuiltProvider
+	checkout.PrebuiltTTLRefresh = parentCheckout.PrebuiltTTLRefresh
+	checkout.RBEInstance = parentCheckout.RBEInstance
+	checkout.RBEService = parentCheckout.RBEService
+	checkout.ABFSCacheDir = parentCheckout.ABFSCacheDir
 
 	parentLocalProjects, err := LocalProjects(jiri.WithCheckout(ctx, &parentCheckout), FullScan)
 	if err != nil {
@@ -469,20 +512,39 @@ func WorktreeSync(ctx context.Context, wtRoot string, convertMismatched bool) er
 		SkipStatus:           true,
 	}
 
+	cfgPath := filepath.Join(checkout.Root, jiri.RootMetaDir, jiri.ConfigFile)
+	parentCfgPath := filepath.Join(checkout.WorktreeParentRoot, jiri.RootMetaDir, jiri.ConfigFile)
+	if cfg, err := jiri.ConfigFromFile(cfgPath); err == nil {
+		if parentCfg, pErr := jiri.ConfigFromFile(parentCfgPath); pErr == nil {
+			cfg.PrebuiltProvider = parentCfg.PrebuiltProvider
+			cfg.PrebuiltTTLRefresh = parentCfg.PrebuiltTTLRefresh
+			cfg.RBEInstance = parentCfg.RBEInstance
+			cfg.RBEService = parentCfg.RBEService
+			cfg.ABFSCacheDir = parentCfg.ABFSCacheDir
+		}
+		_ = cfg.Write(cfgPath)
+	}
+
 	if err := updateProjects(ctx, worktreeProjects, parentProjects, hooks, pkgs, false /*snapshot*/, params); err != nil {
 		return err
 	}
 
-	cfgPath := filepath.Join(checkout.Root, jiri.RootMetaDir, jiri.ConfigFile)
 	cfg, err := jiri.ConfigFromFile(cfgPath)
 	if err == nil {
+		if parentCfg, pErr := jiri.ConfigFromFile(parentCfgPath); pErr == nil {
+			cfg.PrebuiltProvider = parentCfg.PrebuiltProvider
+			cfg.PrebuiltTTLRefresh = parentCfg.PrebuiltTTLRefresh
+			cfg.RBEInstance = parentCfg.RBEInstance
+			cfg.RBEService = parentCfg.RBEService
+			cfg.ABFSCacheDir = parentCfg.ABFSCacheDir
+		}
 		if parentID, err := jiri.GetParentUpdateID(checkout.WorktreeParentRoot); err == nil {
 			cfg.WorktreeCurrentUpdateID = parentID
-			if err := cfg.Write(cfgPath); err != nil {
-				log.Warningf(ctx, "Failed to write config: %v", err)
-			} else {
-				checkout.WorktreeCurrentUpdateID = parentID
-			}
+		}
+		if err := cfg.Write(cfgPath); err != nil {
+			log.Warningf(ctx, "Failed to write config: %v", err)
+		} else {
+			checkout.WorktreeCurrentUpdateID = cfg.WorktreeCurrentUpdateID
 		}
 	}
 	return nil

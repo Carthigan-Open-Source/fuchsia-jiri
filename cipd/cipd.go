@@ -49,7 +49,8 @@ var (
 	CurrentPlatform Platform
 	cipdOS          string
 	cipdArch        string
-	selfUpdateOnce  sync.Once
+	bootstrapMu     sync.Mutex
+	selfUpdated     bool
 	templateRE      = regexp.MustCompile(`\${[^}]*}`)
 
 	// ErrSkipTemplate may be returned from Resolver.Resolve to indicate that
@@ -130,6 +131,9 @@ func fetchBinaryImpl(ctx context.Context, binaryPath, platform, version, digest 
 // remote if a valid cipd binary is not found. It will update cipd if there
 // is a new version.
 func Bootstrap(ctx context.Context) error {
+	bootstrapMu.Lock()
+	defer bootstrapMu.Unlock()
+
 	checkout := jiri.CheckoutFromContext(ctx)
 	checkValidity := func() error {
 		fileInfo, err := os.Stat(checkout.CIPDPath())
@@ -152,18 +156,27 @@ func Bootstrap(ctx context.Context) error {
 		return FetchBinary(ctx, checkout.CIPDPath())
 	}
 	// cipd is found, do self update (skip in tests to avoid flakiness and races)
-	var e error
 	if flag.Lookup("test.v") == nil {
-		selfUpdateOnce.Do(func() {
-			e = selfUpdate(ctx, checkout.CIPDPath(), cipdVersion)
-		})
+		return runSelfUpdateOncePerProcess(
+			&selfUpdated,
+			func() error { return selfUpdate(ctx, checkout.CIPDPath(), cipdVersion) },
+			func() error { return FetchBinary(ctx, checkout.CIPDPath()) },
+		)
 	}
-	if e != nil {
-		// Self update is unsuccessful, redo bootstrap
-		if err := FetchBinary(ctx, checkout.CIPDPath()); err != nil {
-			return err
+	return nil
+}
+
+func runSelfUpdateOncePerProcess(updated *bool, selfUpdateFn, fetchBinaryFn func() error) error {
+	if *updated {
+		return nil
+	}
+	if err := selfUpdateFn(); err != nil {
+		// Self update is unsuccessful, redo bootstrap.
+		if fetchErr := fetchBinaryFn(); fetchErr != nil {
+			return fetchErr
 		}
 	}
+	*updated = true
 	return nil
 }
 

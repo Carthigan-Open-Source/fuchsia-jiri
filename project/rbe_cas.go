@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -30,6 +31,9 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/cipd"
 )
 
 // CasfsARISizeXattr is the extended attribute name recognized by casfs to bind
@@ -652,6 +656,27 @@ func defaultSetCasfsXattr(path, attr string, data []byte) error {
 	return err
 }
 
+func containsNestedCacheStamp(dir string, includeSelf bool) bool {
+	if includeSelf {
+		if _, err := os.Lstat(filepath.Join(dir, CacheStampFileName)); err == nil {
+			return true
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if containsNestedCacheStamp(filepath.Join(dir, entry.Name()), true) {
+			return true
+		}
+	}
+	return false
+}
+
 func MaterializeRBETreeVirtual(destDir string, tree *RBETree, setXattr func(path, attr string, data []byte) error) error {
 	if err := tree.Validate(); err != nil {
 		return err
@@ -660,8 +685,14 @@ func MaterializeRBETreeVirtual(destDir string, tree *RBETree, setXattr func(path
 		setXattr = defaultSetCasfsXattr
 	}
 
-	var materializeDir func(curDir string, dir RBEDirectory) error
-	materializeDir = func(curDir string, dir RBEDirectory) error {
+	var materializeDir func(curDir string, dir RBEDirectory, isRoot bool) error
+	materializeDir = func(curDir string, dir RBEDirectory, isRoot bool) error {
+		if !isRoot {
+			if _, err := os.Lstat(filepath.Join(curDir, CacheStampFileName)); err == nil {
+				// curDir is a preserved nested child destination; never overwrite its contents.
+				return nil
+			}
+		}
 		if fi, err := os.Lstat(curDir); err == nil && (!fi.IsDir() || fi.Mode()&os.ModeSymlink != 0) {
 			if err := os.RemoveAll(curDir); err != nil {
 				return err
@@ -672,6 +703,9 @@ func MaterializeRBETreeVirtual(destDir string, tree *RBETree, setXattr func(path
 		}
 		for _, f := range dir.Files {
 			filePath := filepath.Join(curDir, f.Name)
+			if fi, err := os.Lstat(filePath); err == nil && fi.IsDir() && containsNestedCacheStamp(filePath, true) {
+				continue
+			}
 			if err := os.RemoveAll(filePath); err != nil {
 				return err
 			}
@@ -699,6 +733,9 @@ func MaterializeRBETreeVirtual(destDir string, tree *RBETree, setXattr func(path
 		}
 		for _, sym := range dir.Symlinks {
 			symPath := filepath.Join(curDir, sym.Name)
+			if fi, err := os.Lstat(symPath); err == nil && fi.IsDir() && containsNestedCacheStamp(symPath, true) {
+				continue
+			}
 			if err := os.RemoveAll(symPath); err != nil {
 				return err
 			}
@@ -707,14 +744,14 @@ func MaterializeRBETreeVirtual(destDir string, tree *RBETree, setXattr func(path
 			}
 		}
 		for _, sub := range dir.Directories {
-			if err := materializeDir(filepath.Join(curDir, sub.Name), sub); err != nil {
+			if err := materializeDir(filepath.Join(curDir, sub.Name), sub, false); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 
-	return materializeDir(destDir, tree.Root)
+	return materializeDir(destDir, tree.Root, true)
 }
 
 // ABFSMapClient defines the 20-byte SHA-1 Git object and abfs-maps operations
@@ -933,6 +970,38 @@ func ReadCachemanConfig(ctx context.Context, abfsCacheDir string) (*CachemanConf
 		return nil, fmt.Errorf("failed to decode cacheman /read-config JSON: %w", err)
 	}
 	return &cfg, nil
+}
+
+// NewRBEClientForCheckout returns a LiveRBEClient configured from checkout.
+// It requires ABFSCacheDir to be configured via 'jiri init', and auto-discovers
+// RBEInstance and RBEService from cacheman's /read-config endpoint on
+// <abfsCacheDir>/http.socket whenever they are not explicitly overridden in .jiri_root/config.
+func NewRBEClientForCheckout(checkout *jiri.Checkout) (RBEClient, error) {
+	if checkout == nil || checkout.ABFSCacheDir == "" {
+		return nil, fmt.Errorf("RBE prebuilt provider requires -abfs-cache-dir to be configured via 'jiri init'")
+	}
+	rbeInstance := strings.TrimSpace(checkout.RBEInstance)
+	rbeService := strings.TrimSpace(checkout.RBEService)
+	if rbeInstance == "" || rbeService == "" {
+		cmCfg, err := ReadCachemanConfig(context.Background(), checkout.ABFSCacheDir)
+		if err != nil {
+			return nil, fmt.Errorf("failed to auto-discover RBE configuration from cacheman (%w); ensure RBEInstance and RBERemote are configured in your ABFS instance ('abfs init --rbe-instance=... --rbe-remote=...') or pass 'jiri init -rbe-instance=... -rbe-service=...'", err)
+		}
+		if rbeInstance == "" {
+			rbeInstance = strings.TrimSpace(cmCfg.RBEInstance)
+		}
+		if rbeService == "" {
+			rbeService = strings.TrimSpace(cmCfg.RBERemote)
+		}
+	}
+	if rbeInstance == "" || rbeService == "" {
+		return nil, fmt.Errorf("cacheman /read-config returned empty RBEInstance (%q) or RBERemote (%q); configure them in your ABFS instance ('abfs init --rbe-instance=... --rbe-remote=...') or pass 'jiri init -rbe-instance=... -rbe-service=...'", rbeInstance, rbeService)
+	}
+	return NewLiveRBEClient(LiveRBEClientOptions{
+		InstanceName: rbeInstance,
+		ServiceAddr:  rbeService,
+		ABFSCacheDir: checkout.ABFSCacheDir,
+	}), nil
 }
 
 func (c *LiveRBEClient) abfsBlobPath(sha1Hex string) string {
@@ -2204,6 +2273,832 @@ func UnmarshalByteStreamReadResponse(data []byte) ([]byte, error) {
 		return nil
 	})
 	return chunk, err
+}
+
+func treeHasCIPDInternalSymlink(tree *RBETree) bool {
+	if tree == nil {
+		return false
+	}
+	var checkDir func(relDir string, dir RBEDirectory) bool
+	checkDir = func(relDir string, dir RBEDirectory) bool {
+		for _, sym := range dir.Symlinks {
+			if filepath.IsAbs(sym.Target) {
+				continue
+			}
+			cleaned := filepath.ToSlash(filepath.Clean(filepath.Join(relDir, sym.Target)))
+			if cleaned == ".cipd" || strings.HasPrefix(cleaned, ".cipd/") {
+				return true
+			}
+		}
+		for _, sub := range dir.Directories {
+			subRel := sub.Name
+			if relDir != "" {
+				subRel = filepath.Join(relDir, sub.Name)
+			}
+			if checkDir(subRel, sub) {
+				return true
+			}
+		}
+		return false
+	}
+	return checkDir("", tree.Root)
+}
+
+const (
+	maxRBETreeJSONBytes       = 32 << 20 // 32 MiB
+	staleRBECIPDTempDirMaxAge = 6 * time.Hour
+)
+
+func isRBEBlobNotFoundError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var statusErr *grpcStatusError
+	if errors.As(err, &statusErr) && statusErr.code == "5" {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, ": code 5 (") ||
+		strings.Contains(msg, "with status 5:") ||
+		strings.Contains(msg, "gRPC status 5:") ||
+		strings.Contains(msg, "BatchReadBlobs response missing blob ")
+}
+
+func resolveAndVerifyInstanceTree(ctx context.Context, rbeClient RBEClient, inst PackageCacheInstance) (*RBETree, error) {
+	_, fromHash := SynthesizeABFSMapKey(inst.Name, inst.InstanceID)
+	toHashes, err := rbeClient.MapResults(ctx, fromHash)
+	if err != nil || len(toHashes) == 0 {
+		return nil, err
+	}
+
+	// Iterate backwards through all candidate mappings (since cacheman's /map-results
+	// may return multiple entries sorted lexicographically by SHA-1 hex, e.g. when an
+	// earlier mapping predated the JSON RBETree format).
+	for _, toHash := range slices.Backward(toHashes) {
+		toObj, ok, err := rbeClient.GetGitObject(ctx, toHash)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		treeDigest, err := DecodeRBEResultGitBlob(toObj)
+		if err != nil || treeDigest.Hash == "" || treeDigest.SizeBytes <= 0 || treeDigest.SizeBytes > maxRBETreeJSONBytes {
+			continue
+		}
+		treeBlobMap, readErr := rbeClient.BatchReadBlobs(ctx, []RBEDigest{treeDigest})
+		if readErr != nil {
+			if isRBEBlobNotFoundError(readErr) {
+				continue
+			}
+			return nil, readErr
+		}
+		treeBytes, ok := treeBlobMap[treeDigest]
+		if !ok {
+			continue
+		}
+		parsedTree, parseErr := UnmarshalRBETree(treeBytes)
+		if parseErr != nil || treeHasCIPDInternalSymlink(parsedTree) {
+			continue
+		}
+		allDigests := append(parsedTree.FileDigests(), treeDigest)
+		missing, missErr := rbeClient.FindMissingBlobs(ctx, allDigests)
+		if missErr != nil {
+			return nil, missErr
+		}
+		if len(missing) > 0 {
+			continue
+		}
+		return parsedTree, nil
+	}
+	return nil, nil
+}
+
+// InstanceFetcher downloads and unpacks a single CIPD package instance into destDir.
+type InstanceFetcher func(ctx context.Context, inst PackageCacheInstance, destDir string, fetchTimeout uint) error
+
+// BuildDefaultCIPDInstanceEnsureContent constructs the ephemeral CIPD ensure file
+// content used by DefaultCIPDInstanceFetcher.
+func BuildDefaultCIPDInstanceEnsureContent(inst PackageCacheInstance, paranoidMode bool) string {
+	var content strings.Builder
+	for _, plat := range cipd.DefaultPlatforms() {
+		fmt.Fprintf(&content, "$VerifiedPlatform %s\n", plat)
+	}
+	content.WriteString("$OverrideInstallMode copy\n")
+	if paranoidMode {
+		content.WriteString("$ParanoidMode CheckPresence\n")
+	}
+	content.WriteString("\n")
+	fmt.Fprintf(&content, "%s %s\n", inst.Name, inst.InstanceID)
+	return content.String()
+}
+
+// DefaultCIPDInstanceFetcher extracts a single CIPD package instance directly into destDir
+// using an ephemeral ensure file without touching .jiri_root/packages.
+func DefaultCIPDInstanceFetcher(ctx context.Context, inst PackageCacheInstance, destDir string, fetchTimeout uint) error {
+	checkout := jiri.CheckoutFromContext(ctx)
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		return err
+	}
+	ensureFile, err := os.CreateTemp("", "jiri-rbe-ensure-*.ensure")
+	if err != nil {
+		return err
+	}
+	ensurePath := ensureFile.Name()
+	defer os.Remove(ensurePath)
+
+	paranoidMode := checkout == nil || checkout.CipdParanoidMode
+	if _, err := ensureFile.WriteString(BuildDefaultCIPDInstanceEnsureContent(inst, paranoidMode)); err != nil {
+		_ = ensureFile.Close()
+		return err
+	}
+	if err := ensureFile.Close(); err != nil {
+		return err
+	}
+	return cipd.Ensure(ctx, ensurePath, destDir, fetchTimeout)
+}
+
+func resolveABFSCacheDir(ctx context.Context, rbeClient RBEClient) string {
+	if seeder, ok := rbeClient.(interface{ ABFSCacheDir() string }); ok {
+		if dir := seeder.ABFSCacheDir(); dir != "" {
+			return dir
+		}
+	}
+	if checkout := jiri.CheckoutFromContext(ctx); checkout != nil {
+		return checkout.ABFSCacheDir
+	}
+	return ""
+}
+
+func sweepStaleRBECIPDTempDirs(abfsCacheDir string, maxAge time.Duration) {
+	if abfsCacheDir == "" || maxAge <= 0 {
+		return
+	}
+	tmpDir := filepath.Join(abfsCacheDir, "tmp")
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "jiri-rbe-cipd-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		dirPath := filepath.Join(tmpDir, entry.Name())
+		makeDirectoriesWritable(dirPath)
+		_ = os.RemoveAll(dirPath)
+	}
+}
+
+func ensureEmptyARIFile(abfsCacheDir string) error {
+	if abfsCacheDir == "" {
+		return nil
+	}
+	dstPath := ABFSARICachePath(abfsCacheDir, EmptyDirectoryDigest)
+	if fi, err := os.Stat(dstPath); err == nil && fi.Size() == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp(filepath.Dir(dstPath), ".ari-empty-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmpFile.Name()
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, 0444); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dstPath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+func makeDirectoriesWritable(rootDir string) {
+	_ = filepath.WalkDir(rootDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if info, err := d.Info(); err == nil && info.Mode().Perm()&0200 == 0 {
+				_ = os.Chmod(p, info.Mode().Perm()|0700)
+			}
+		}
+		return nil
+	})
+}
+
+func seedLocalARICache(abfsCacheDir string, filePaths map[RBEDigest]string) error {
+	if abfsCacheDir == "" || len(filePaths) == 0 {
+		return nil
+	}
+	for d, srcPath := range filePaths {
+		if d.SizeBytes == 0 {
+			if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
+				return err
+			}
+			continue
+		}
+		dstPath := ABFSARICachePath(abfsCacheDir, d)
+		if fi, err := os.Stat(dstPath); err == nil && fi.Size() == d.SizeBytes {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
+			return err
+		}
+		if err := os.Chmod(srcPath, 0444); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.Rename(srcPath, dstPath); err == nil {
+			continue
+		}
+		// Fallback if srcPath was on a different filesystem from abfsCacheDir: stream-copy without loading into memory.
+		srcFile, err := os.Open(srcPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+		tmpFile, err := os.CreateTemp(filepath.Dir(dstPath), ".ari-tmp-*")
+		if err != nil {
+			_ = srcFile.Close()
+			return err
+		}
+		tmpName := tmpFile.Name()
+		_, copyErr := io.Copy(tmpFile, srcFile)
+		_ = srcFile.Close()
+		closeErr := tmpFile.Close()
+		if copyErr != nil {
+			_ = os.Remove(tmpName)
+			return copyErr
+		}
+		if closeErr != nil {
+			_ = os.Remove(tmpName)
+			return closeErr
+		}
+		if err := os.Chmod(tmpName, 0444); err != nil {
+			_ = os.Remove(tmpName)
+			return err
+		}
+		if err := os.Rename(tmpName, dstPath); err != nil {
+			_ = os.Remove(tmpName)
+			return err
+		}
+	}
+	return nil
+}
+
+func uploadMissingBlobsFromPaths(
+	ctx context.Context,
+	rbeClient RBEClient,
+	missingDigests []RBEDigest,
+	filePaths map[RBEDigest]string,
+	treeDigest RBEDigest,
+	treeBytes []byte,
+) error {
+	if len(missingDigests) == 0 {
+		return nil
+	}
+	liveClient, isLive := rbeClient.(*LiveRBEClient)
+	batchMap := make(map[RBEDigest][]byte)
+	var batchBytes int64
+	flushBatch := func() error {
+		if len(batchMap) == 0 {
+			return nil
+		}
+		if err := rbeClient.BatchUpdateBlobs(ctx, batchMap); err != nil {
+			return err
+		}
+		batchMap = make(map[RBEDigest][]byte)
+		batchBytes = 0
+		return nil
+	}
+
+	for _, d := range missingDigests {
+		if d == treeDigest {
+			if int64(len(treeBytes)) > rbeBatchMaxSingleBlobBytes {
+				if err := flushBatch(); err != nil {
+					return err
+				}
+				if err := rbeClient.BatchUpdateBlobs(ctx, map[RBEDigest][]byte{d: treeBytes}); err != nil {
+					return err
+				}
+				continue
+			}
+			entryWireBytes := int64(len(treeBytes)) + rbePerBlobWireOverhead
+			if (batchBytes+entryWireBytes > rbeBatchMaxTotalBytes || len(batchMap) >= rbeBatchMaxCount) && len(batchMap) > 0 {
+				if err := flushBatch(); err != nil {
+					return err
+				}
+			}
+			batchMap[d] = treeBytes
+			batchBytes += entryWireBytes
+			continue
+		}
+
+		srcPath, ok := filePaths[d]
+		if !ok {
+			if d.SizeBytes == 0 && d == EmptyDirectoryDigest {
+				continue
+			}
+			return fmt.Errorf("missing file path for digest %s", d)
+		}
+		if d.SizeBytes > rbeBatchMaxSingleBlobBytes {
+			if err := flushBatch(); err != nil {
+				return err
+			}
+			if isLive {
+				if err := liveClient.byteStreamWriteFile(ctx, d, srcPath); err != nil {
+					return err
+				}
+			} else {
+				data, err := os.ReadFile(srcPath)
+				if err != nil {
+					return err
+				}
+				if err := rbeClient.BatchUpdateBlobs(ctx, map[RBEDigest][]byte{d: data}); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		entryWireBytes := d.SizeBytes + rbePerBlobWireOverhead
+		if (batchBytes+entryWireBytes > rbeBatchMaxTotalBytes || len(batchMap) >= rbeBatchMaxCount) && len(batchMap) > 0 {
+			if err := flushBatch(); err != nil {
+				return err
+			}
+		}
+		data, err := os.ReadFile(srcPath)
+		if err != nil {
+			return err
+		}
+		batchMap[d] = data
+		batchBytes += entryWireBytes
+	}
+	return flushBatch()
+}
+
+func populateInstanceTreeFromCIPD(
+	ctx context.Context,
+	rbeClient RBEClient,
+	inst PackageCacheInstance,
+	fetchInstance InstanceFetcher,
+	fetchTimeout uint,
+) (*RBETree, error) {
+	abfsCacheDir := resolveABFSCacheDir(ctx, rbeClient)
+	tmpBaseDir := ""
+	if abfsCacheDir != "" {
+		candidateTmp := filepath.Join(abfsCacheDir, "tmp")
+		if err := os.MkdirAll(candidateTmp, 0755); err == nil {
+			tmpBaseDir = candidateTmp
+		}
+	}
+	tmpInstDir, err := os.MkdirTemp(tmpBaseDir, "jiri-rbe-cipd-*")
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		makeDirectoriesWritable(tmpInstDir)
+		_ = os.RemoveAll(tmpInstDir)
+	}()
+
+	if err := fetchInstance(ctx, inst, tmpInstDir, fetchTimeout); err != nil {
+		return nil, fmt.Errorf("failed to sync CIPD instance %s (%s): %w", inst.Name, inst.InstanceID, err)
+	}
+
+	tree, filePaths, err := BuildTreeAndFilePathsFromInstanceDir(tmpInstDir)
+	if err != nil {
+		return nil, err
+	}
+	treeBytes := tree.MarshalJSONBytes()
+	treeDigest := DigestBytes(treeBytes)
+
+	allUploadDigests := make([]RBEDigest, 0, len(filePaths)+1)
+	for d := range filePaths {
+		allUploadDigests = append(allUploadDigests, d)
+	}
+	if _, exists := filePaths[treeDigest]; !exists {
+		allUploadDigests = append(allUploadDigests, treeDigest)
+	}
+	slices.SortFunc(allUploadDigests, compareDigests)
+
+	missingDigests, err := rbeClient.FindMissingBlobs(ctx, allUploadDigests)
+	if err != nil {
+		return nil, err
+	}
+	if err := uploadMissingBlobsFromPaths(ctx, rbeClient, missingDigests, filePaths, treeDigest, treeBytes); err != nil {
+		return nil, err
+	}
+
+	// Ensure any read-only (0555) directories unpacked by CIPD are writable before
+	// moving files out of tmpInstDir into <abfsCacheDir>/aris.
+	makeDirectoriesWritable(tmpInstDir)
+
+	// Move unpacked files into <abfsCacheDir>/aris/<sha1[:3]>/<sha1[3:]> BEFORE publishing
+	// the pointer in abfs-maps so casfs can open them immediately on the same host.
+	if err := seedLocalARICache(abfsCacheDir, filePaths); err != nil {
+		return nil, err
+	}
+
+	// Record the (pkgName, instanceID) -> treeDigest pointer in abfs-maps.
+	if err := RecordTreeDigestViaABFSMaps(ctx, rbeClient, inst.Name, inst.InstanceID, treeDigest); err != nil {
+		return nil, err
+	}
+	return tree, nil
+}
+
+var (
+	destLocksMu sync.Mutex
+	destLocks   = make(map[string]*sync.RWMutex)
+)
+
+func getInProcDestLock(cleanKey string) *sync.RWMutex {
+	destLocksMu.Lock()
+	defer destLocksMu.Unlock()
+	inProcMu, ok := destLocks[cleanKey]
+	if !ok {
+		inProcMu = &sync.RWMutex{}
+		destLocks[cleanKey] = inProcMu
+	}
+	return inProcMu
+}
+
+func destinationPrefixChain(relPath string) []string {
+	cleanRel := filepath.Clean(relPath)
+	parts := strings.Split(cleanRel, string(filepath.Separator))
+	chain := make([]string, 0, len(parts))
+	cur := ""
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		if cur == "" {
+			cur = part
+		} else {
+			cur = filepath.Join(cur, part)
+		}
+		chain = append(chain, cur)
+	}
+	if len(chain) == 0 {
+		return []string{cleanRel}
+	}
+	return chain
+}
+
+func acquireSinglePathLock(ctx context.Context, wsRoot, locksDir, relPrefix string, exclusive bool) (func(), error) {
+	cleanKey := filepath.Clean(filepath.Join(wsRoot, relPrefix))
+	inProcMu := getInProcDestLock(cleanKey)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var ok bool
+		if exclusive {
+			ok = inProcMu.TryLock()
+		} else {
+			ok = inProcMu.TryRLock()
+		}
+		if ok {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	unlockInProc := func() {
+		if exclusive {
+			inProcMu.Unlock()
+		} else {
+			inProcMu.RUnlock()
+		}
+	}
+
+	sum := sha1.Sum([]byte(filepath.Clean(relPrefix)))
+	lockPath := filepath.Join(locksDir, hex.EncodeToString(sum[:])+".lock")
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0644)
+	if err != nil {
+		unlockInProc()
+		return nil, err
+	}
+	flockHow := syscall.LOCK_SH | syscall.LOCK_NB
+	if exclusive {
+		flockHow = syscall.LOCK_EX | syscall.LOCK_NB
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = f.Close()
+			unlockInProc()
+			return nil, err
+		}
+		flockErr := syscall.Flock(int(f.Fd()), flockHow)
+		if flockErr == nil {
+			break
+		}
+		if !errors.Is(flockErr, syscall.EWOULDBLOCK) && !errors.Is(flockErr, syscall.EAGAIN) && !errors.Is(flockErr, syscall.EINTR) {
+			_ = f.Close()
+			unlockInProc()
+			return nil, flockErr
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			unlockInProc()
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+		unlockInProc()
+	}, nil
+}
+
+func acquireDestinationLock(ctx context.Context, wsRoot, relPath string) (unlock func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	locksDir := filepath.Join(wsRoot, jiri.RootMetaDir, "locks")
+	if err := os.MkdirAll(locksDir, 0755); err != nil {
+		return nil, err
+	}
+	chain := destinationPrefixChain(relPath)
+	unlockFns := make([]func(), 0, len(chain))
+	releaseAll := func() {
+		for _, fn := range slices.Backward(unlockFns) {
+			fn()
+		}
+	}
+	for i, prefix := range chain {
+		exclusive := i == len(chain)-1
+		u, err := acquireSinglePathLock(ctx, wsRoot, locksDir, prefix, exclusive)
+		if err != nil {
+			releaseAll()
+			return nil, err
+		}
+		unlockFns = append(unlockFns, u)
+	}
+	return releaseAll, nil
+}
+
+func cleanDirPreservingNestedStamps(dir string, isRoot bool) (hasPreservedChild bool, err error) {
+	if !isRoot {
+		if _, err := os.Lstat(filepath.Join(dir, CacheStampFileName)); err == nil {
+			return true, nil
+		}
+	}
+	if info, statErr := os.Lstat(dir); statErr == nil && info.IsDir() && info.Mode().Perm()&0200 == 0 {
+		_ = os.Chmod(dir, info.Mode().Perm()|0700)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, entry := range entries {
+		entryPath := filepath.Join(dir, entry.Name())
+		if entry.IsDir() {
+			childPreserved, err := cleanDirPreservingNestedStamps(entryPath, false)
+			if err != nil {
+				return false, err
+			}
+			if childPreserved {
+				hasPreservedChild = true
+				continue
+			}
+			if err := os.RemoveAll(entryPath); err != nil {
+				return false, err
+			}
+		} else {
+			if err := os.Remove(entryPath); err != nil && !os.IsNotExist(err) {
+				return false, err
+			}
+		}
+	}
+	return hasPreservedChild, nil
+}
+
+func cleanDestinationPreservingNestedDestinations(destDir string) error {
+	fi, err := os.Lstat(destDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return os.MkdirAll(destDir, 0755)
+		}
+		return err
+	}
+	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		if err := os.Remove(destDir); err != nil {
+			return err
+		}
+		return os.MkdirAll(destDir, 0755)
+	}
+	if _, err := cleanDirPreservingNestedStamps(destDir, true); err != nil {
+		return err
+	}
+	return os.MkdirAll(destDir, 0755)
+}
+
+func deleteCasfsARIPrefix(casfsARIs map[string]string, relPrefix string) {
+	prefix := relPrefix + string(filepath.Separator)
+	for k := range casfsARIs {
+		if strings.HasPrefix(k, prefix) {
+			delete(casfsARIs, k)
+		}
+	}
+}
+
+func pruneOverwrittenCasfsARIs(casfsARIs map[string]string, tree *RBETree) {
+	if tree == nil || len(casfsARIs) == 0 {
+		return
+	}
+	var walk func(relDir string, dir RBEDirectory)
+	walk = func(relDir string, dir RBEDirectory) {
+		if relDir != "" {
+			delete(casfsARIs, relDir)
+		}
+		for _, f := range dir.Files {
+			relPath := f.Name
+			if relDir != "" {
+				relPath = filepath.Join(relDir, f.Name)
+			}
+			delete(casfsARIs, relPath)
+			deleteCasfsARIPrefix(casfsARIs, relPath)
+		}
+		for _, s := range dir.Symlinks {
+			relPath := s.Name
+			if relDir != "" {
+				relPath = filepath.Join(relDir, s.Name)
+			}
+			delete(casfsARIs, relPath)
+			deleteCasfsARIPrefix(casfsARIs, relPath)
+		}
+		for _, sub := range dir.Directories {
+			subRel := sub.Name
+			if relDir != "" {
+				subRel = filepath.Join(relDir, sub.Name)
+			}
+			walk(subRel, sub)
+		}
+	}
+	walk("", tree.Root)
+}
+
+func treeContainsEmptyFile(tree *RBETree) bool {
+	if tree == nil {
+		return false
+	}
+	for _, d := range tree.FileDigests() {
+		if d.SizeBytes == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// EnsureDestinationViaRBE ensures that a WorkspaceDestination is materialized using
+// the Option 1 hybrid abfs-maps pointer ("cipd-rbe-req:v1:..." -> "cipd-rbe-tree:v1:...")
+// and RBE CAS blobs as a read-through / write-back cache, with casfs.ari_size
+// virtualization and periodic stamp TTL refresh.
+//
+// On a cold RBE miss (or partial blob eviction during TTL refresh), each missing
+// CIPD instance is unpacked into an ephemeral temporary directory and cleaned up
+// immediately after uploading its blobs to RBE CAS, never touching .jiri_root/packages.
+func EnsureDestinationViaRBE(
+	ctx context.Context,
+	wsRoot string,
+	dest WorkspaceDestination,
+	rbeClient RBEClient,
+	fetchInstance InstanceFetcher,
+	setXattr func(path, attr string, data []byte) error,
+	fetchTimeout uint,
+	ttlRefresh time.Duration,
+) (cacheHits, cacheMisses int, err error) {
+	if len(dest.Instances) == 0 {
+		return 0, 0, nil
+	}
+	if err := dest.validatePath(wsRoot); err != nil {
+		return 0, 0, err
+	}
+	if fetchInstance == nil {
+		fetchInstance = DefaultCIPDInstanceFetcher
+	}
+
+	abfsCacheDir := resolveABFSCacheDir(ctx, rbeClient)
+	destDir := dest.AbsDir(wsRoot)
+	stamp := dest.Stamp(wsRoot)
+	if fi, err := os.Lstat(destDir); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 && stamp.MatchesDestinationMode(dest, true) {
+		if !stamp.NeedsTTLRefresh(ttlRefresh, time.Now()) {
+			if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
+				return 0, 0, err
+			}
+			return 0, 0, nil
+		}
+	}
+
+	unlock, err := acquireDestinationLock(ctx, wsRoot, dest.RelPath)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer unlock()
+
+	// Re-check the destination stamp after acquiring the exclusive destination lock
+	// so concurrent callers that waited for the first caller to materialize or refresh
+	// destDir return immediately without wiping it.
+	fi, fiErr := os.Lstat(destDir)
+	stampValid := fiErr == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 && stamp.MatchesDestinationMode(dest, true)
+	now := time.Now()
+	if stampValid && !stamp.NeedsTTLRefresh(ttlRefresh, now) {
+		if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
+			return 0, 0, err
+		}
+		return 0, 0, nil
+	}
+
+	resolvedTrees := make([]*RBETree, len(dest.Instances))
+	allAlive := true
+	for i, inst := range dest.Instances {
+		hitTree, err := resolveAndVerifyInstanceTree(ctx, rbeClient, inst)
+		if err != nil {
+			return 0, 0, err
+		}
+		resolvedTrees[i] = hitTree
+		if hitTree == nil {
+			allAlive = false
+		}
+	}
+	if stampValid && allAlive {
+		if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
+			return 0, 0, err
+		}
+		if err := stamp.Touch(now); err != nil {
+			return 0, 0, err
+		}
+		return len(dest.Instances), 0, nil
+	}
+
+	for i, inst := range dest.Instances {
+		if resolvedTrees[i] != nil {
+			if treeContainsEmptyFile(resolvedTrees[i]) {
+				if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
+					return cacheHits, cacheMisses, err
+				}
+			}
+			cacheHits++
+			continue
+		}
+		tree, err := populateInstanceTreeFromCIPD(ctx, rbeClient, inst, fetchInstance, fetchTimeout)
+		if err != nil {
+			return cacheHits, cacheMisses, err
+		}
+		resolvedTrees[i] = tree
+		cacheMisses++
+	}
+
+	if err := cleanDestinationPreservingNestedDestinations(destDir); err != nil {
+		return cacheHits, cacheMisses, err
+	}
+
+	casfsARIs := make(map[string]string)
+	baseSetXattr := setXattr
+	if baseSetXattr == nil {
+		baseSetXattr = defaultSetCasfsXattr
+	}
+	effectiveSetXattr := func(path, attr string, data []byte) error {
+		if attr == CasfsARISizeXattr {
+			if rel, relErr := filepath.Rel(destDir, path); relErr == nil {
+				casfsARIs[filepath.Clean(rel)] = string(data)
+			}
+		}
+		return baseSetXattr(path, attr, data)
+	}
+
+	for _, tree := range resolvedTrees {
+		pruneOverwrittenCasfsARIs(casfsARIs, tree)
+		if err := MaterializeRBETreeVirtual(destDir, tree, effectiveSetXattr); err != nil {
+			return cacheHits, cacheMisses, err
+		}
+	}
+
+	if err := stamp.WriteWithMode(dest, true, casfsARIs); err != nil {
+		return cacheHits, cacheMisses, err
+	}
+	return cacheHits, cacheMisses, nil
 }
 
 // Low-level zero-dependency protobuf wire format helpers.

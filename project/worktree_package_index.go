@@ -201,6 +201,9 @@ func collectWorkspaceDestinations(ctx context.Context, pkgs Packages) ([]Workspa
 
 	for _, relPath := range paths {
 		groupPkgs := groups[relPath]
+		slices.SortFunc(groupPkgs, func(a, b Package) int {
+			return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Version, b.Version))
+		})
 		var cacheInstances []PackageCacheInstance
 		for _, pkg := range groupPkgs {
 			if len(pkg.Instances) > 0 {

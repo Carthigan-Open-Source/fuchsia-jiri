@@ -39,6 +39,14 @@ const (
 	// non-empty value, causes jiri tools to use the existing PATH variable,
 	// rather than mutating it.
 	PreservePathEnv = "JIRI_PRESERVE_PATH"
+
+	// DefaultPrebuiltProvider is the default backend provider for prebuilt packages.
+	DefaultPrebuiltProvider = "cipd"
+
+	// DefaultPrebuiltTTLRefresh is the default maximum age of a workspace prebuilt
+	// .jiri_cache_hash stamp before jiri re-verifies and refreshes blob TTLs in
+	// RBE CAS (7 days, safely inside RBE's 14-30 day blob retention).
+	DefaultPrebuiltTTLRefresh = 7 * 24 * time.Hour
 )
 
 // Config represents jiri global config
@@ -71,6 +79,19 @@ type Config struct {
 	// worktrees of this checkout. A relative path is relative to the checkout
 	// root. Empty means .jiri_root/worktrees.
 	WorktreesDir string `xml:"worktrees_dir,omitempty"`
+	// PrebuiltProvider selects the backend provider for prebuilt packages
+	// ("cipd" or "rbe-casfs").
+	PrebuiltProvider string `xml:"prebuilt_provider,omitempty"`
+	// PrebuiltTTLRefresh is the duration string (e.g. "168h") after which a cached
+	// RBE prebuilt stamp triggers a FindMissingBlobs TTL refresh check.
+	PrebuiltTTLRefresh string `xml:"prebuilt_ttl_refresh,omitempty"`
+	// RBEInstance is the REAPI v2 instance name used when prebuilt_provider is "rbe-casfs".
+	RBEInstance string `xml:"rbe_instance,omitempty"`
+	// RBEService is the REAPI v2 gRPC service address used when prebuilt_provider is "rbe-casfs".
+	RBEService string `xml:"rbe_service,omitempty"`
+	// ABFSCacheDir is the path to the local ABFS cacheman directory containing
+	// http.socket, socket, and blobs/.
+	ABFSCacheDir string `xml:"abfs_cache_dir,omitempty"`
 
 	XMLName struct{} `xml:"config"`
 }
@@ -151,6 +172,11 @@ type Checkout struct {
 	ExcludeDirs             []string
 	WorktreeParentRoot      string
 	WorktreeCurrentUpdateID string
+	PrebuiltProvider        string
+	PrebuiltTTLRefresh      time.Duration
+	RBEInstance             string
+	RBEService              string
+	ABFSCacheDir            string
 }
 
 func (c *Checkout) PartialCloneFilter(remote string) string {
@@ -238,11 +264,13 @@ func newCheckout(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*
 	}
 
 	c := &Checkout{
-		Cwd:      cwd,
-		Root:     root,
-		Jobs:     flags.Jobs,
-		Attempts: 1,
-		config:   &Config{},
+		Cwd:                cwd,
+		Root:               root,
+		Jobs:               flags.Jobs,
+		Attempts:           1,
+		PrebuiltProvider:   DefaultPrebuiltProvider,
+		PrebuiltTTLRefresh: DefaultPrebuiltTTLRefresh,
+		config:             &Config{},
 	}
 
 	if root != "" {
@@ -309,6 +337,41 @@ func newCheckout(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*
 			}
 			c.WorktreeParentRoot = c.config.WorktreeParentRoot
 			c.WorktreeCurrentUpdateID = c.config.WorktreeCurrentUpdateID
+			if c.WorktreeParentRoot != "" {
+				parentCfgPath := filepath.Join(c.WorktreeParentRoot, RootMetaDir, ConfigFile)
+				if parentCfg, pErr := ConfigFromFile(parentCfgPath); pErr == nil && parentCfg != nil {
+					if parentCfg.PrebuiltProvider != "" {
+						c.config.PrebuiltProvider = parentCfg.PrebuiltProvider
+					}
+					if parentCfg.PrebuiltTTLRefresh != "" {
+						c.config.PrebuiltTTLRefresh = parentCfg.PrebuiltTTLRefresh
+					}
+					if parentCfg.RBEInstance != "" {
+						c.config.RBEInstance = parentCfg.RBEInstance
+					}
+					if parentCfg.RBEService != "" {
+						c.config.RBEService = parentCfg.RBEService
+					}
+					if parentCfg.ABFSCacheDir != "" {
+						c.config.ABFSCacheDir = parentCfg.ABFSCacheDir
+					}
+				}
+			}
+			c.PrebuiltProvider = c.config.PrebuiltProvider
+			if c.PrebuiltProvider == "" {
+				c.PrebuiltProvider = DefaultPrebuiltProvider
+			}
+			c.PrebuiltTTLRefresh = DefaultPrebuiltTTLRefresh
+			if c.config.PrebuiltTTLRefresh != "" {
+				ttl, err := time.ParseDuration(c.config.PrebuiltTTLRefresh)
+				if err != nil || ttl <= 0 {
+					return nil, fmt.Errorf("'config>prebuilt_ttl_refresh' should be a positive duration: %v", err)
+				}
+				c.PrebuiltTTLRefresh = ttl
+			}
+			c.RBEInstance = c.config.RBEInstance
+			c.RBEService = c.config.RBEService
+			c.ABFSCacheDir = c.config.ABFSCacheDir
 		}
 		c.Cache, err = findCache(c.config)
 		if err != nil {

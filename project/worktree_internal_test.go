@@ -7,10 +7,13 @@ package project
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/jiritest/xtest"
@@ -274,5 +277,54 @@ func TestRunProjectsParallelStopsWhenCanceled(t *testing.T) {
 	}
 	if called.Load() {
 		t.Errorf("runProjectsParallel() ran a task after ctx was canceled")
+	}
+}
+
+func TestGetWorkspaceContext_InheritsParentPrebuiltConfig(t *testing.T) {
+	t.Parallel()
+	ctx := xtest.NewContext(t)
+	parentRoot := t.TempDir()
+	wtRoot := t.TempDir()
+
+	if err := os.MkdirAll(filepath.Join(parentRoot, jiri.RootMetaDir), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wtRoot, jiri.RootMetaDir), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a worktree created when parent was using "cipd", after which parent was reconfigured to "rbe-casfs".
+	parentCfg := &jiri.Config{
+		PrebuiltProvider:   "rbe-casfs",
+		PrebuiltTTLRefresh: "48h",
+		RBEInstance:        "projects/fuchsia/instances/default",
+		RBEService:         "remotebuildexecution.googleapis.com:443",
+		ABFSCacheDir:       "/var/cache/abfs",
+	}
+	if err := parentCfg.Write(filepath.Join(parentRoot, jiri.RootMetaDir, jiri.ConfigFile)); err != nil {
+		t.Fatal(err)
+	}
+	wtCfg := &jiri.Config{
+		WorktreeParentRoot: parentRoot,
+		PrebuiltProvider:   "cipd",
+	}
+	if err := wtCfg.Write(filepath.Join(wtRoot, jiri.RootMetaDir, jiri.ConfigFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	wtCheckout, err := getWorkspaceContext(ctx, wtRoot)
+	if err != nil {
+		t.Fatalf("getWorkspaceContext failed: %v", err)
+	}
+	if wtCheckout.PrebuiltProvider != "rbe-casfs" {
+		t.Errorf("wtCheckout.PrebuiltProvider = %q, want %q", wtCheckout.PrebuiltProvider, "rbe-casfs")
+	}
+	if wtCheckout.PrebuiltTTLRefresh != 48*time.Hour {
+		t.Errorf("wtCheckout.PrebuiltTTLRefresh = %v, want 48h", wtCheckout.PrebuiltTTLRefresh)
+	}
+	if wtCheckout.RBEInstance != parentCfg.RBEInstance || wtCheckout.RBEService != parentCfg.RBEService || wtCheckout.ABFSCacheDir != parentCfg.ABFSCacheDir {
+		t.Errorf("wtCheckout RBE/ABFS fields = (%q, %q, %q), want (%q, %q, %q)",
+			wtCheckout.RBEInstance, wtCheckout.RBEService, wtCheckout.ABFSCacheDir,
+			parentCfg.RBEInstance, parentCfg.RBEService, parentCfg.ABFSCacheDir)
 	}
 }

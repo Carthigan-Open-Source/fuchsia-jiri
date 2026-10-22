@@ -606,3 +606,43 @@ func TestIsInstanceID(t *testing.T) {
 		}
 	}
 }
+
+func TestBootstrapSelfUpdateRetriesAfterTransientFailure(t *testing.T) {
+	t.Parallel()
+	var selfUpdateCalls int
+	var fetchCalls int
+	var updated bool
+
+	runOnce := func() error {
+		return runSelfUpdateOncePerProcess(&updated, func() error {
+			selfUpdateCalls++
+			return fmt.Errorf("selfupdate failed")
+		}, func() error {
+			fetchCalls++
+			if fetchCalls == 1 {
+				return fmt.Errorf("transient network failure")
+			}
+			return nil
+		})
+	}
+
+	if err := runOnce(); err == nil {
+		t.Fatalf("expected first call to fail when both selfUpdate and FetchBinary fail")
+	}
+	if updated {
+		t.Fatalf("expected updated to remain false after failure")
+	}
+	if err := runOnce(); err != nil {
+		t.Fatalf("expected second call to retry and succeed, got %v", err)
+	}
+	if !updated {
+		t.Fatalf("expected updated to be true after successful retry")
+	}
+	// Third call must be a no-op since updated is now true.
+	if err := runOnce(); err != nil {
+		t.Fatalf("expected third call to succeed without re-running, got %v", err)
+	}
+	if selfUpdateCalls != 2 || fetchCalls != 2 {
+		t.Errorf("selfUpdateCalls=%d, fetchCalls=%d; want 2, 2", selfUpdateCalls, fetchCalls)
+	}
+}
