@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // CacheStampFileName is the standard filename for the workspace cache verification stamp.
@@ -31,6 +32,12 @@ type CacheStampData struct {
 	TargetPath string `json:"target_path,omitempty"`
 	// Instances lists the package instances linked into this destination.
 	Instances []PackageCacheInstance `json:"instances,omitempty"`
+	// Virtualized indicates whether the destination was materialized as 0-byte casfs
+	// placeholder files with casfs.ari_size metadata ("rbe-casfs") rather than physical files.
+	Virtualized bool `json:"virtualized,omitempty"`
+	// CasfsARIs maps destination-relative file paths to their "rbe:<sha256>:<size>:<size>"
+	// casfs.ari_size descriptors when Virtualized is true.
+	CasfsARIs map[string]string `json:"casfs_aris,omitempty"`
 }
 
 // CacheStamp encapsulates reading, writing, and matching the workspace cache stamp.
@@ -82,11 +89,36 @@ func (s CacheStamp) ReadData() (*CacheStampData, error) {
 // zero instances indicates a corrupted stamp or an unpopulated destination, so it is
 // never treated as up-to-date or safely matching.
 func (s CacheStamp) MatchesDestination(dest WorkspaceDestination) bool {
+	return s.MatchesDestinationMode(dest, false)
+}
+
+// cacheStampMatchHeader contains only the fields needed to verify whether a stamp
+// matches a WorkspaceDestination, avoiding unmarshaling CasfsARIs on warm stamp checks.
+type cacheStampMatchHeader struct {
+	FormatVersion int                    `json:"format_version,omitempty"`
+	TargetPath    string                 `json:"target_path,omitempty"`
+	Instances     []PackageCacheInstance `json:"instances,omitempty"`
+	Virtualized   bool                   `json:"virtualized,omitempty"`
+}
+
+// MatchesDestinationMode checks if the stamp file on disk matches the expected
+// WorkspaceDestination, format version, and virtualization mode (physical vs rbe-casfs).
+func (s CacheStamp) MatchesDestinationMode(dest WorkspaceDestination, virtualized bool) bool {
 	if len(dest.Instances) == 0 {
 		return false
 	}
-	data, err := s.ReadData()
+	bytes, err := os.ReadFile(s.Path())
 	if err != nil {
+		return false
+	}
+	var data cacheStampMatchHeader
+	if err := json.Unmarshal(bytes, &data); err != nil {
+		return false
+	}
+	if data.FormatVersion < CurrentCacheStampFormatVersion {
+		return false
+	}
+	if data.Virtualized != virtualized {
 		return false
 	}
 	if len(data.Instances) != len(dest.Instances) {
@@ -115,6 +147,12 @@ func (s CacheStamp) MatchesDestination(dest WorkspaceDestination) bool {
 
 // Write writes the destination metadata atomically to disk using the structured JSON format.
 func (s CacheStamp) Write(dest WorkspaceDestination) error {
+	return s.WriteWithMode(dest, false, nil)
+}
+
+// WriteWithMode writes the destination metadata (including virtualization mode and optional
+// casfs.ari_size descriptors) atomically to disk using the structured JSON format.
+func (s CacheStamp) WriteWithMode(dest WorkspaceDestination, virtualized bool, casfsARIs map[string]string) error {
 	// Capturing and restoring the directory's modification time (mtime) prevents
 	// build systems from detecting directory timestamp changes when stamps are written.
 	dirFi, statErr := os.Stat(s.dir)
@@ -122,6 +160,8 @@ func (s CacheStamp) Write(dest WorkspaceDestination) error {
 		FormatVersion: CurrentCacheStampFormatVersion,
 		TargetPath:    dest.RelPath,
 		Instances:     dest.Instances,
+		Virtualized:   virtualized,
+		CasfsARIs:     casfsARIs,
 	}
 	bytes, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {
@@ -141,4 +181,22 @@ func (s CacheStamp) Write(dest WorkspaceDestination) error {
 		_ = os.Chtimes(s.dir, dirFi.ModTime(), dirFi.ModTime())
 	}
 	return nil
+}
+
+// NeedsTTLRefresh reports whether the stamp file's modification time is at least
+// maxAge older than now (or if maxAge <= 0 or the stamp file cannot be stat'd).
+func (s CacheStamp) NeedsTTLRefresh(maxAge time.Duration, now time.Time) bool {
+	if maxAge <= 0 {
+		return true
+	}
+	fi, err := os.Stat(s.Path())
+	if err != nil {
+		return true
+	}
+	return now.Sub(fi.ModTime()) >= maxAge
+}
+
+// Touch updates the access and modification time of the stamp file to now.
+func (s CacheStamp) Touch(now time.Time) error {
+	return os.Chtimes(s.Path(), now, now)
 }
