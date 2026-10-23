@@ -275,106 +275,21 @@ func newCheckout(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*
 
 	if root != "" {
 		configPath := filepath.Join(c.RootMetaDir(), ConfigFile)
+		var cfg *Config
 		if _, err := os.Stat(configPath); err == nil {
-			c.config, err = ConfigFromFile(configPath)
+			cfg, err = ConfigFromFile(configPath)
 			if err != nil {
 				return nil, err
 			}
 		} else if os.IsNotExist(err) {
-			c.config = &Config{}
+			cfg = &Config{}
 		} else {
 			return nil, err
 		}
-		if c.config != nil {
-			c.KeepGitHooks = c.config.KeepGitHooks
-			c.RewriteSsoToHttps = c.config.RewriteSsoToHttps
-
-			if c.config.LockfileEnabled == "" {
-				c.LockfileEnabled = true
-			} else {
-				if val, err := strconv.ParseBool(c.config.LockfileEnabled); err != nil {
-					return nil, fmt.Errorf("'config>lockfile>enable' flag should be true or false")
-				} else {
-					c.LockfileEnabled = val
-				}
-			}
-			if c.config.CipdParanoidMode == "" {
-				c.CipdParanoidMode = true
-			} else {
-				if val, err := strconv.ParseBool(c.config.CipdParanoidMode); err != nil {
-					return nil, fmt.Errorf("'config>cipd_paranoid_mode' flag should be true or false")
-				} else {
-					c.CipdParanoidMode = val
-				}
-			}
-			c.CipdMaxThreads = c.config.CipdMaxThreads
-			c.LockfileName = c.config.LockfileName
-			c.PrebuiltJSON = c.config.PrebuiltJSON
-			c.FetchingAttrs = c.config.FetchingAttrs
-			if c.LockfileName == "" {
-				c.LockfileName = "jiri.lock"
-			}
-			if c.PrebuiltJSON == "" {
-				c.PrebuiltJSON = "prebuilt.json"
-			}
-			c.Shared = c.config.Shared
-			if c.config.Partial {
-				if c.config.PartialFilter == "" || c.config.PartialFilter == "blob:none" {
-					c.PartialFilter = "blob:none"
-				} else {
-					return nil, fmt.Errorf("'config>partial' flag has been deprecated, use 'config>partialFilter' instead")
-				}
-			} else {
-				c.PartialFilter = c.config.PartialFilter
-			}
-			c.PartialSkip = c.config.PartialSkip
-			c.OffloadPackfiles = c.config.OffloadPackfiles
-			c.Dissociate = c.config.Dissociate
-			c.ExcludeDirs = c.config.ExcludeDirs
-			if len(c.ExcludeDirs) == 0 && c.ExcludeDirs == nil {
-				c.ExcludeDirs = append(c.ExcludeDirs, "out")
-				c.ExcludeDirs = append(c.ExcludeDirs, "prebuilt")
-			}
-			c.WorktreeParentRoot = c.config.WorktreeParentRoot
-			c.WorktreeCurrentUpdateID = c.config.WorktreeCurrentUpdateID
-			if c.WorktreeParentRoot != "" {
-				parentCfgPath := filepath.Join(c.WorktreeParentRoot, RootMetaDir, ConfigFile)
-				if parentCfg, pErr := ConfigFromFile(parentCfgPath); pErr == nil && parentCfg != nil {
-					if parentCfg.PrebuiltProvider != "" {
-						c.config.PrebuiltProvider = parentCfg.PrebuiltProvider
-					}
-					if parentCfg.PrebuiltTTLRefresh != "" {
-						c.config.PrebuiltTTLRefresh = parentCfg.PrebuiltTTLRefresh
-					}
-					if parentCfg.RBEInstance != "" {
-						c.config.RBEInstance = parentCfg.RBEInstance
-					}
-					if parentCfg.RBEService != "" {
-						c.config.RBEService = parentCfg.RBEService
-					}
-					if parentCfg.ABFSCacheDir != "" {
-						c.config.ABFSCacheDir = parentCfg.ABFSCacheDir
-					}
-				}
-			}
-			c.PrebuiltProvider = c.config.PrebuiltProvider
-			if c.PrebuiltProvider == "" {
-				c.PrebuiltProvider = DefaultPrebuiltProvider
-			}
-			c.PrebuiltTTLRefresh = DefaultPrebuiltTTLRefresh
-			if c.config.PrebuiltTTLRefresh != "" {
-				ttl, err := time.ParseDuration(c.config.PrebuiltTTLRefresh)
-				if err != nil || ttl <= 0 {
-					return nil, fmt.Errorf("'config>prebuilt_ttl_refresh' should be a positive duration: %v", err)
-				}
-				c.PrebuiltTTLRefresh = ttl
-			}
-			c.RBEInstance = c.config.RBEInstance
-			c.RBEService = c.config.RBEService
-			c.ABFSCacheDir = c.config.ABFSCacheDir
-		}
-		c.Cache, err = findCache(c.config)
-		if err != nil {
+		c.WorktreeParentRoot = cfg.WorktreeParentRoot
+		c.WorktreeCurrentUpdateID = cfg.WorktreeCurrentUpdateID
+		cfg.InheritParentPrebuilt(c.WorktreeParentRoot)
+		if err := c.ApplyConfig(cfg); err != nil {
 			return nil, err
 		}
 	}
@@ -384,6 +299,120 @@ func newCheckout(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*
 		log.FromContext(ctx).DisableProgress()
 	})
 	return c, nil
+}
+
+// InheritParentPrebuilt overlays non-empty prebuilt provider settings from
+// <parentRoot>/.jiri_root/config so worktrees track parent provider changes
+// even before WorktreeSync runs.
+func (c *Config) InheritParentPrebuilt(parentRoot string) {
+	if c == nil || parentRoot == "" {
+		return
+	}
+	parentCfgPath := filepath.Join(parentRoot, RootMetaDir, ConfigFile)
+	parentCfg, err := ConfigFromFile(parentCfgPath)
+	if err != nil || parentCfg == nil {
+		return
+	}
+	if parentCfg.PrebuiltProvider != "" {
+		c.PrebuiltProvider = parentCfg.PrebuiltProvider
+	}
+	if parentCfg.PrebuiltTTLRefresh != "" {
+		c.PrebuiltTTLRefresh = parentCfg.PrebuiltTTLRefresh
+	}
+	if parentCfg.RBEInstance != "" {
+		c.RBEInstance = parentCfg.RBEInstance
+	}
+	if parentCfg.RBEService != "" {
+		c.RBEService = parentCfg.RBEService
+	}
+	if parentCfg.ABFSCacheDir != "" {
+		c.ABFSCacheDir = parentCfg.ABFSCacheDir
+	}
+}
+
+// ApplyConfig applies global checkout settings from cfg onto c without
+// modifying c's worktree identity fields.
+func (c *Checkout) ApplyConfig(cfg *Config) error {
+	if cfg == nil {
+		return nil
+	}
+	lockfileEnabled := true
+	if cfg.LockfileEnabled != "" {
+		val, err := strconv.ParseBool(cfg.LockfileEnabled)
+		if err != nil {
+			return fmt.Errorf("'config>lockfile>enable' flag should be true or false")
+		}
+		lockfileEnabled = val
+	}
+	cipdParanoidMode := true
+	if cfg.CipdParanoidMode != "" {
+		val, err := strconv.ParseBool(cfg.CipdParanoidMode)
+		if err != nil {
+			return fmt.Errorf("'config>cipd_paranoid_mode' flag should be true or false")
+		}
+		cipdParanoidMode = val
+	}
+	partialFilter := cfg.PartialFilter
+	if cfg.Partial {
+		if cfg.PartialFilter == "" || cfg.PartialFilter == "blob:none" {
+			partialFilter = "blob:none"
+		} else {
+			return fmt.Errorf("'config>partial' flag has been deprecated, use 'config>partialFilter' instead")
+		}
+	}
+	prebuiltTTLRefresh := DefaultPrebuiltTTLRefresh
+	if cfg.PrebuiltTTLRefresh != "" {
+		ttl, err := time.ParseDuration(cfg.PrebuiltTTLRefresh)
+		if err != nil || ttl <= 0 {
+			return fmt.Errorf("'config>prebuilt_ttl_refresh' should be a positive duration: %v", err)
+		}
+		prebuiltTTLRefresh = ttl
+	}
+	cache, err := findCache(cfg)
+	if err != nil {
+		return err
+	}
+
+	cfgCopy := *cfg
+	cfgCopy.PartialSkip = slices.Clone(cfg.PartialSkip)
+	cfgCopy.ExcludeDirs = slices.Clone(cfg.ExcludeDirs)
+	cfgCopy.WorktreeParentRoot = c.WorktreeParentRoot
+	cfgCopy.WorktreeCurrentUpdateID = c.WorktreeCurrentUpdateID
+	c.config = &cfgCopy
+
+	c.KeepGitHooks = cfg.KeepGitHooks
+	c.RewriteSsoToHttps = cfg.RewriteSsoToHttps
+	c.LockfileEnabled = lockfileEnabled
+	c.CipdParanoidMode = cipdParanoidMode
+	c.CipdMaxThreads = cfg.CipdMaxThreads
+	c.LockfileName = cfg.LockfileName
+	if c.LockfileName == "" {
+		c.LockfileName = "jiri.lock"
+	}
+	c.PrebuiltJSON = cfg.PrebuiltJSON
+	if c.PrebuiltJSON == "" {
+		c.PrebuiltJSON = "prebuilt.json"
+	}
+	c.FetchingAttrs = cfg.FetchingAttrs
+	c.Shared = cfg.Shared
+	c.PartialFilter = partialFilter
+	c.PartialSkip = slices.Clone(cfg.PartialSkip)
+	c.OffloadPackfiles = cfg.OffloadPackfiles
+	c.Dissociate = cfg.Dissociate
+	c.ExcludeDirs = slices.Clone(cfg.ExcludeDirs)
+	if len(c.ExcludeDirs) == 0 && cfg.ExcludeDirs == nil {
+		c.ExcludeDirs = []string{"out", "prebuilt"}
+	}
+	c.PrebuiltProvider = cfg.PrebuiltProvider
+	if c.PrebuiltProvider == "" {
+		c.PrebuiltProvider = DefaultPrebuiltProvider
+	}
+	c.PrebuiltTTLRefresh = prebuiltTTLRefresh
+	c.RBEInstance = cfg.RBEInstance
+	c.RBEService = cfg.RBEService
+	c.ABFSCacheDir = cfg.ABFSCacheDir
+	c.Cache = cache
+	return nil
 }
 
 func cleanPath(path string) (string, error) {

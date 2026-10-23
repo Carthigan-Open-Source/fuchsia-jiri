@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
@@ -329,48 +328,23 @@ func getWorkspaceContext(ctx context.Context, root string) (*jiri.Checkout, erro
 	}
 
 	cfgPath := filepath.Join(root, jiri.RootMetaDir, jiri.ConfigFile)
-	if _, err := os.Stat(cfgPath); err == nil {
-		cfg, err := jiri.ConfigFromFile(cfgPath)
-		if err != nil {
+	cfg, err := jiri.ConfigFromFile(cfgPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
-		wsCheckout.WorktreeParentRoot = cfg.WorktreeParentRoot
-		wsCheckout.WorktreeCurrentUpdateID = cfg.WorktreeCurrentUpdateID
-		if wsCheckout.WorktreeParentRoot != "" {
-			parentCfgPath := filepath.Join(wsCheckout.WorktreeParentRoot, jiri.RootMetaDir, jiri.ConfigFile)
-			if parentCfg, pErr := jiri.ConfigFromFile(parentCfgPath); pErr == nil && parentCfg != nil {
-				if parentCfg.PrebuiltProvider != "" {
-					cfg.PrebuiltProvider = parentCfg.PrebuiltProvider
-				}
-				if parentCfg.PrebuiltTTLRefresh != "" {
-					cfg.PrebuiltTTLRefresh = parentCfg.PrebuiltTTLRefresh
-				}
-				if parentCfg.RBEInstance != "" {
-					cfg.RBEInstance = parentCfg.RBEInstance
-				}
-				if parentCfg.RBEService != "" {
-					cfg.RBEService = parentCfg.RBEService
-				}
-				if parentCfg.ABFSCacheDir != "" {
-					cfg.ABFSCacheDir = parentCfg.ABFSCacheDir
-				}
+		if root != checkout.Root {
+			if err := wsCheckout.ApplyConfig(&jiri.Config{}); err != nil {
+				return nil, err
 			}
 		}
-		wsCheckout.PrebuiltProvider = cfg.PrebuiltProvider
-		if wsCheckout.PrebuiltProvider == "" {
-			wsCheckout.PrebuiltProvider = jiri.DefaultPrebuiltProvider
-		}
-		wsCheckout.PrebuiltTTLRefresh = jiri.DefaultPrebuiltTTLRefresh
-		if cfg.PrebuiltTTLRefresh != "" {
-			ttl, err := time.ParseDuration(cfg.PrebuiltTTLRefresh)
-			if err != nil || ttl <= 0 {
-				return nil, fmt.Errorf("'config>prebuilt_ttl_refresh' should be a positive duration: %v", err)
-			}
-			wsCheckout.PrebuiltTTLRefresh = ttl
-		}
-		wsCheckout.RBEInstance = cfg.RBEInstance
-		wsCheckout.RBEService = cfg.RBEService
-		wsCheckout.ABFSCacheDir = cfg.ABFSCacheDir
+		return &wsCheckout, nil
+	}
+	wsCheckout.WorktreeParentRoot = cfg.WorktreeParentRoot
+	wsCheckout.WorktreeCurrentUpdateID = cfg.WorktreeCurrentUpdateID
+	cfg.InheritParentPrebuilt(wsCheckout.WorktreeParentRoot)
+	if err := wsCheckout.ApplyConfig(cfg); err != nil {
+		return nil, err
 	}
 	return &wsCheckout, nil
 }

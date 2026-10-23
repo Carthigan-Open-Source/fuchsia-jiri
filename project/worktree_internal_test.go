@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -327,4 +328,69 @@ func TestGetWorkspaceContext_InheritsParentPrebuiltConfig(t *testing.T) {
 			wtCheckout.RBEInstance, wtCheckout.RBEService, wtCheckout.ABFSCacheDir,
 			parentCfg.RBEInstance, parentCfg.RBEService, parentCfg.ABFSCacheDir)
 	}
+}
+
+func TestGetWorkspaceContext(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	srcCheckout := jiri.CheckoutFromContext(ctx)
+	customPkgCache, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcCheckout.WorktreeParentRoot = "/some/parent"
+	srcCheckout.WorktreeCurrentUpdateID = "snap-1"
+	if err := srcCheckout.ApplyConfig(&jiri.Config{
+		KeepGitHooks:      true,
+		RewriteSsoToHttps: true,
+		FetchingAttrs:     "internal",
+		ExcludeDirs:       []string{"custom_out"},
+		PackageCachePath:  customPkgCache,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("resets config fields when target workspace has no config file", func(t *testing.T) {
+		t.Parallel()
+		otherRoot := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(otherRoot, jiri.RootMetaDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		wsCheckout, err := getWorkspaceContext(ctx, otherRoot)
+		if err != nil {
+			t.Fatalf("getWorkspaceContext() failed: %v", err)
+		}
+		if wsCheckout.Root != otherRoot {
+			t.Errorf("Root = %q, want %q", wsCheckout.Root, otherRoot)
+		}
+		if wsCheckout.WorktreeParentRoot != "" || wsCheckout.WorktreeCurrentUpdateID != "" {
+			t.Errorf("worktree identity leaked: parent=%q, updateID=%q", wsCheckout.WorktreeParentRoot, wsCheckout.WorktreeCurrentUpdateID)
+		}
+		if wsCheckout.KeepGitHooks || wsCheckout.RewriteSsoToHttps || wsCheckout.FetchingAttrs != "" {
+			t.Errorf("config fields leaked onto wsCheckout: %+v", wsCheckout)
+		}
+		if !slices.Equal(wsCheckout.ExcludeDirs, []string{"out", "prebuilt"}) {
+			t.Errorf("ExcludeDirs = %v, want [out prebuilt]", wsCheckout.ExcludeDirs)
+		}
+		wantPkgCache := filepath.Join(otherRoot, jiri.RootMetaDir, "packages")
+		if got := wsCheckout.PackageCacheDir(); got != wantPkgCache {
+			t.Errorf("PackageCacheDir() = %q, want %q", got, wantPkgCache)
+		}
+	})
+
+	t.Run("propagates non-ENOENT config read error", func(t *testing.T) {
+		t.Parallel()
+		badRoot := t.TempDir()
+		cfgPath := filepath.Join(badRoot, jiri.RootMetaDir, jiri.ConfigFile)
+		if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, []byte("<<<invalid xml"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := getWorkspaceContext(ctx, badRoot); err == nil {
+			t.Fatal("expected error for malformed config XML, got nil")
+		}
+	})
 }

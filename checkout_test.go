@@ -9,8 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.fuchsia.dev/jiri/cmdline"
 	"go.fuchsia.dev/jiri/color"
@@ -369,4 +371,263 @@ func TestNewContextWithoutRoot(t *testing.T) {
 	if checkout.Cwd == "" {
 		t.Errorf("expected non-empty Cwd")
 	}
+}
+
+func TestApplyConfig(t *testing.T) {
+	t.Parallel()
+
+	cacheDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	testCases := []struct {
+		name                   string
+		cfg                    *Config
+		wantErr                bool
+		wantKeepGitHooks       bool
+		wantRewriteSsoToHttps  bool
+		wantLockfileEnabled    bool
+		wantCipdParanoidMode   bool
+		wantCipdMaxThreads     int
+		wantLockfileName       string
+		wantPrebuiltJSON       string
+		wantFetchingAttrs      string
+		wantShared             bool
+		wantPartialFilter      string
+		wantPartialSkip        []string
+		wantOffloadPackfiles   bool
+		wantDissociate         bool
+		wantExcludeDirs        []string
+		wantPrebuiltProvider   string
+		wantPrebuiltTTLRefresh time.Duration
+		wantRBEInstance        string
+		wantRBEService         string
+		wantABFSCacheDir       string
+		wantCache              string
+	}{
+		{
+			name:                   "empty config applies defaults and preserves worktree identity",
+			cfg:                    &Config{},
+			wantLockfileEnabled:    true,
+			wantCipdParanoidMode:   true,
+			wantLockfileName:       "jiri.lock",
+			wantPrebuiltJSON:       "prebuilt.json",
+			wantExcludeDirs:        []string{"out", "prebuilt"},
+			wantPrebuiltProvider:   DefaultPrebuiltProvider,
+			wantPrebuiltTTLRefresh: DefaultPrebuiltTTLRefresh,
+		},
+		{
+			name: "custom settings clone slices without pointer aliasing",
+			cfg: &Config{
+				CachePath:               cacheDir,
+				KeepGitHooks:            true,
+				RewriteSsoToHttps:       true,
+				LockfileEnabled:         "false",
+				CipdParanoidMode:        "false",
+				CipdMaxThreads:          8,
+				LockfileName:            "custom.lock",
+				PrebuiltJSON:            "custom_prebuilt.json",
+				FetchingAttrs:           "internal,extra",
+				Shared:                  true,
+				PartialFilter:           "blob:none",
+				PartialSkip:             []string{"https://example.com/a", "https://example.com/b"},
+				OffloadPackfiles:        true,
+				Dissociate:              true,
+				ExcludeDirs:             []string{"custom_out"},
+				PrebuiltProvider:        "rbe-casfs",
+				PrebuiltTTLRefresh:      "48h",
+				RBEInstance:             "projects/fuchsia/instances/default",
+				RBEService:              "remotebuildexecution.googleapis.com:443",
+				ABFSCacheDir:            "/var/cache/abfs",
+				WorktreeParentRoot:      "/other/parent",
+				WorktreeCurrentUpdateID: "other-id",
+			},
+			wantKeepGitHooks:       true,
+			wantRewriteSsoToHttps:  true,
+			wantLockfileEnabled:    false,
+			wantCipdParanoidMode:   false,
+			wantCipdMaxThreads:     8,
+			wantLockfileName:       "custom.lock",
+			wantPrebuiltJSON:       "custom_prebuilt.json",
+			wantFetchingAttrs:      "internal,extra",
+			wantShared:             true,
+			wantPartialFilter:      "blob:none",
+			wantPartialSkip:        []string{"https://example.com/a", "https://example.com/b"},
+			wantOffloadPackfiles:   true,
+			wantDissociate:         true,
+			wantExcludeDirs:        []string{"custom_out"},
+			wantPrebuiltProvider:   "rbe-casfs",
+			wantPrebuiltTTLRefresh: 48 * time.Hour,
+			wantRBEInstance:        "projects/fuchsia/instances/default",
+			wantRBEService:         "remotebuildexecution.googleapis.com:443",
+			wantABFSCacheDir:       "/var/cache/abfs",
+			wantCache:              cacheDir,
+		},
+		{
+			name:                   "deprecated partial true defaults to blob:none",
+			cfg:                    &Config{Partial: true},
+			wantLockfileEnabled:    true,
+			wantCipdParanoidMode:   true,
+			wantLockfileName:       "jiri.lock",
+			wantPrebuiltJSON:       "prebuilt.json",
+			wantPartialFilter:      "blob:none",
+			wantExcludeDirs:        []string{"out", "prebuilt"},
+			wantPrebuiltProvider:   DefaultPrebuiltProvider,
+			wantPrebuiltTTLRefresh: DefaultPrebuiltTTLRefresh,
+		},
+		{
+			name:    "deprecated partial true with conflicting partialFilter fails",
+			cfg:     &Config{Partial: true, PartialFilter: "tree:0"},
+			wantErr: true,
+		},
+		{
+			name:    "invalid lockfile enabled bool fails",
+			cfg:     &Config{LockfileEnabled: "invalid"},
+			wantErr: true,
+		},
+		{
+			name:    "invalid cipd paranoid mode bool fails",
+			cfg:     &Config{CipdParanoidMode: "invalid"},
+			wantErr: true,
+		},
+		{
+			name:    "invalid prebuilt ttl refresh duration fails",
+			cfg:     &Config{PrebuiltTTLRefresh: "not-a-duration"},
+			wantErr: true,
+		},
+		{
+			name:    "non-positive prebuilt ttl refresh duration fails",
+			cfg:     &Config{PrebuiltTTLRefresh: "0s"},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const (
+				parentRoot = "/parent/checkout"
+				updateID   = "snapshot-123"
+			)
+			initialCfg := &Config{
+				WorktreeParentRoot:      parentRoot,
+				WorktreeCurrentUpdateID: updateID,
+			}
+			c := &Checkout{
+				Root:                    "/wt/checkout",
+				config:                  initialCfg,
+				WorktreeParentRoot:      parentRoot,
+				WorktreeCurrentUpdateID: updateID,
+			}
+
+			inputCfg := *tc.cfg
+			inputCfg.PartialSkip = slices.Clone(tc.cfg.PartialSkip)
+			inputCfg.ExcludeDirs = slices.Clone(tc.cfg.ExcludeDirs)
+
+			err := c.ApplyConfig(&inputCfg)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("ApplyConfig() succeeded, want error")
+				}
+				if c.config != initialCfg {
+					t.Errorf("failed ApplyConfig() mutated c.config")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ApplyConfig() failed: %v", err)
+			}
+
+			if c.config == &inputCfg {
+				t.Error("ApplyConfig() aliased caller *Config pointer")
+			}
+
+			// Mutating caller slices after ApplyConfig must not mutate c or c.config.
+			if len(inputCfg.PartialSkip) > 0 {
+				inputCfg.PartialSkip[0] = "mutated"
+			}
+			if len(inputCfg.ExcludeDirs) > 0 {
+				inputCfg.ExcludeDirs[0] = "mutated"
+			}
+
+			if c.WorktreeParentRoot != parentRoot || c.config.WorktreeParentRoot != parentRoot {
+				t.Errorf("WorktreeParentRoot = (%q, %q), want %q", c.WorktreeParentRoot, c.config.WorktreeParentRoot, parentRoot)
+			}
+			if c.WorktreeCurrentUpdateID != updateID || c.config.WorktreeCurrentUpdateID != updateID {
+				t.Errorf("WorktreeCurrentUpdateID = (%q, %q), want %q", c.WorktreeCurrentUpdateID, c.config.WorktreeCurrentUpdateID, updateID)
+			}
+			if c.KeepGitHooks != tc.wantKeepGitHooks {
+				t.Errorf("KeepGitHooks = %v, want %v", c.KeepGitHooks, tc.wantKeepGitHooks)
+			}
+			if c.RewriteSsoToHttps != tc.wantRewriteSsoToHttps {
+				t.Errorf("RewriteSsoToHttps = %v, want %v", c.RewriteSsoToHttps, tc.wantRewriteSsoToHttps)
+			}
+			if c.LockfileEnabled != tc.wantLockfileEnabled {
+				t.Errorf("LockfileEnabled = %v, want %v", c.LockfileEnabled, tc.wantLockfileEnabled)
+			}
+			if c.CipdParanoidMode != tc.wantCipdParanoidMode {
+				t.Errorf("CipdParanoidMode = %v, want %v", c.CipdParanoidMode, tc.wantCipdParanoidMode)
+			}
+			if c.CipdMaxThreads != tc.wantCipdMaxThreads {
+				t.Errorf("CipdMaxThreads = %d, want %d", c.CipdMaxThreads, tc.wantCipdMaxThreads)
+			}
+			if c.LockfileName != tc.wantLockfileName {
+				t.Errorf("LockfileName = %q, want %q", c.LockfileName, tc.wantLockfileName)
+			}
+			if c.PrebuiltJSON != tc.wantPrebuiltJSON {
+				t.Errorf("PrebuiltJSON = %q, want %q", c.PrebuiltJSON, tc.wantPrebuiltJSON)
+			}
+			if c.FetchingAttrs != tc.wantFetchingAttrs {
+				t.Errorf("FetchingAttrs = %q, want %q", c.FetchingAttrs, tc.wantFetchingAttrs)
+			}
+			if c.Shared != tc.wantShared {
+				t.Errorf("Shared = %v, want %v", c.Shared, tc.wantShared)
+			}
+			if c.PartialFilter != tc.wantPartialFilter {
+				t.Errorf("PartialFilter = %q, want %q", c.PartialFilter, tc.wantPartialFilter)
+			}
+			if !slices.Equal(c.PartialSkip, tc.wantPartialSkip) || !slices.Equal(c.config.PartialSkip, tc.wantPartialSkip) {
+				t.Errorf("PartialSkip = (%v, %v), want %v", c.PartialSkip, c.config.PartialSkip, tc.wantPartialSkip)
+			}
+			if c.OffloadPackfiles != tc.wantOffloadPackfiles {
+				t.Errorf("OffloadPackfiles = %v, want %v", c.OffloadPackfiles, tc.wantOffloadPackfiles)
+			}
+			if c.Dissociate != tc.wantDissociate {
+				t.Errorf("Dissociate = %v, want %v", c.Dissociate, tc.wantDissociate)
+			}
+			if !slices.Equal(c.ExcludeDirs, tc.wantExcludeDirs) {
+				t.Errorf("ExcludeDirs = %v, want %v", c.ExcludeDirs, tc.wantExcludeDirs)
+			}
+			if c.PrebuiltProvider != tc.wantPrebuiltProvider {
+				t.Errorf("PrebuiltProvider = %q, want %q", c.PrebuiltProvider, tc.wantPrebuiltProvider)
+			}
+			if c.PrebuiltTTLRefresh != tc.wantPrebuiltTTLRefresh {
+				t.Errorf("PrebuiltTTLRefresh = %v, want %v", c.PrebuiltTTLRefresh, tc.wantPrebuiltTTLRefresh)
+			}
+			if c.RBEInstance != tc.wantRBEInstance || c.RBEService != tc.wantRBEService || c.ABFSCacheDir != tc.wantABFSCacheDir {
+				t.Errorf("RBE/ABFS = (%q, %q, %q), want (%q, %q, %q)",
+					c.RBEInstance, c.RBEService, c.ABFSCacheDir,
+					tc.wantRBEInstance, tc.wantRBEService, tc.wantABFSCacheDir)
+			}
+			if c.Cache != tc.wantCache {
+				t.Errorf("Cache = %q, want %q", c.Cache, tc.wantCache)
+			}
+		})
+	}
+
+	t.Run("nil config is a no-op", func(t *testing.T) {
+		t.Parallel()
+		c := &Checkout{
+			KeepGitHooks:            true,
+			WorktreeParentRoot:      "/parent",
+			WorktreeCurrentUpdateID: "u1",
+		}
+		if err := c.ApplyConfig(nil); err != nil {
+			t.Fatalf("ApplyConfig(nil) failed: %v", err)
+		}
+		if !c.KeepGitHooks || c.WorktreeParentRoot != "/parent" || c.WorktreeCurrentUpdateID != "u1" {
+			t.Errorf("ApplyConfig(nil) unexpectedly mutated Checkout: %+v", c)
+		}
+	})
 }
