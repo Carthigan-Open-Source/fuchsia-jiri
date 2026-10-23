@@ -647,8 +647,6 @@ func loadManifestFile(ctx context.Context, file string, localProjects Projects, 
 			return nil, nil, nil, err
 		}
 	}
-	if !jiri.OverridesWarned(ctx) {
-		ld.warnOverrides(ctx)
-	}
+	ld.warnOverrides(ctx)
 	return ld.Projects, ld.Hooks, ld.Packages, nil
 }

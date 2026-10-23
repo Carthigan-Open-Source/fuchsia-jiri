@@ -167,6 +167,16 @@ func TimerPop(ctx context.Context) {
 	cmdlineEnv(ctx).TimerPop()
 }
 
+// WithoutTimer returns a copy of ctx whose TimerPush and TimerPop calls are
+// no-ops. Pass it to code that runs on concurrent goroutines: the command's
+// timer tracks a single stack of nested operations, so it isn't safe for
+// concurrent use.
+func WithoutTimer(ctx context.Context) context.Context {
+	env := *cmdlineEnv(ctx)
+	env.Timer = nil
+	return cmdline.AddEnvToContext(ctx, &env)
+}
+
 // UsageErrorf prints the message built from format and args, followed by the
 // current command's usage, to the command's stderr. It always returns
 // cmdline.ErrUsage so that the command exits with the usage-error code.

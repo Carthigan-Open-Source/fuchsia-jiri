@@ -696,26 +696,25 @@ func LoadManifest(ctx context.Context) (Projects, Hooks, Packages, error) {
 	return LoadManifestFile(ctx, file, localProjects, nil)
 }
 
+// warnOverrides warns about the overrides in the loaded manifest, unless the
+// user has already been warned about overrides in this command.
 func (ld *loader) warnOverrides(ctx context.Context) {
-	if len(ld.ProjectOverrides) != 0 {
-		for _, v := range ld.ProjectOverrides {
-			revision := v.Revision
-			if revision == "" {
-				revision = "HEAD"
-			}
-			log.Warningf(ctx, "Project %s(remote: %s) is pinned to revision %s, if that is not what you want, please run \"jiri override --delete %s %s\" to unpin it.", v.Name, v.Remote, revision, v.Name, v.Remote)
-			jiri.MarkOverridesWarned(ctx)
-		}
+	if len(ld.ProjectOverrides)+len(ld.ImportOverrides) == 0 || !jiri.MarkOverridesWarned(ctx) {
+		return
 	}
-	if len(ld.ImportOverrides) != 0 {
-		for _, v := range ld.ImportOverrides {
-			revision := v.Revision
-			if revision == "" {
-				revision = "HEAD"
-			}
-			log.Warningf(ctx, "Import %s(remote: %s) is pinned to revision %s, if that is not what you want, please run \"jiri override --import-manifest=%s --delete %s %s\" to unpin it.", v.Name, v.Remote, revision, v.Manifest, v.Name, v.Remote)
-			jiri.MarkOverridesWarned(ctx)
+	for _, v := range ld.ProjectOverrides {
+		revision := v.Revision
+		if revision == "" {
+			revision = "HEAD"
 		}
+		log.Warningf(ctx, "Project %s(remote: %s) is pinned to revision %s, if that is not what you want, please run \"jiri override --delete %s %s\" to unpin it.", v.Name, v.Remote, revision, v.Name, v.Remote)
+	}
+	for _, v := range ld.ImportOverrides {
+		revision := v.Revision
+		if revision == "" {
+			revision = "HEAD"
+		}
+		log.Warningf(ctx, "Import %s(remote: %s) is pinned to revision %s, if that is not what you want, please run \"jiri override --import-manifest=%s --delete %s %s\" to unpin it.", v.Name, v.Remote, revision, v.Manifest, v.Name, v.Remote)
 	}
 }
 
@@ -796,7 +795,11 @@ func (ld *loader) enforceLocks(ctx context.Context) error {
 // WARNING: LoadManifestFile cannot be run multiple times in parallel!  It
 // invokes git operations which require a lock on the filesystem.  If you see
 // errors about ".git/index.lock exists", you are likely calling
-// LoadManifestFile in parallel.
+// LoadManifestFile in parallel.  The exception is loading the manifests of
+// several checkouts concurrently: unlike LoadUpdatedManifest,
+// LoadManifestFile only reads local projects, clones missing manifest
+// projects into a private temporary directory, and relies on
+// updateOrCreateCache serializing updates per git cache directory.
 func LoadManifestFile(ctx context.Context, file string, localProjects Projects, localManifestProjects []string) (Projects, Hooks, Packages, error) {
 	return loadManifestFile(ctx, file, localProjects, localManifestProjects, false)
 }
@@ -817,9 +820,7 @@ func LoadUpdatedManifest(ctx context.Context, localProjects Projects, localManif
 			return nil, nil, nil, err
 		}
 	}
-	if !jiri.OverridesWarned(ctx) {
-		ld.warnOverrides(ctx)
-	}
+	ld.warnOverrides(ctx)
 	return ld.Projects, ld.Hooks, ld.Packages, nil
 }
 

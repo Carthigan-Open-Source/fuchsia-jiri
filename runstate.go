@@ -78,17 +78,12 @@ func RunCleanup(ctx context.Context) {
 	}
 }
 
-// OverridesWarned reports whether the user has already been warned about
-// manifest overrides, so that loading several manifests in one command
-// doesn't repeat the warning.
-func OverridesWarned(ctx context.Context) bool {
-	return runStateFromContext(ctx).overridesWarned.Load()
-}
-
 // MarkOverridesWarned records that the user has been warned about manifest
-// overrides.
-func MarkOverridesWarned(ctx context.Context) {
-	runStateFromContext(ctx).overridesWarned.Store(true)
+// overrides, so that loading several manifests in one command (possibly
+// concurrently) doesn't repeat the warning. It reports whether this was the
+// first call, i.e. whether the caller should print the warning.
+func MarkOverridesWarned(ctx context.Context) bool {
+	return !runStateFromContext(ctx).overridesWarned.Swap(true)
 }
 
 // CIPDReadAccess reports the cached CIPD read-access result for pkg in the

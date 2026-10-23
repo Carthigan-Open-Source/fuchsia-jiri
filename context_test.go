@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"go.fuchsia.dev/jiri/cmdline"
+	"go.fuchsia.dev/jiri/timing"
 )
 
 func TestFromContext(t *testing.T) {
@@ -60,6 +61,27 @@ func TestWithStdoutAndStderr(t *testing.T) {
 	}
 	if got := EnvVars(derived)["FOO"]; got != "bar" {
 		t.Errorf("EnvVars(derived)[FOO] = %q, want %q", got, "bar")
+	}
+}
+
+func TestWithoutTimer(t *testing.T) {
+	timer := timing.NewTimer("root")
+	ctx := cmdline.AddEnvToContext(t.Context(), &cmdline.Env{Stdout: io.Discard, Timer: timer})
+
+	derived := WithoutTimer(ctx)
+	TimerPush(derived, "untimed")
+	TimerPop(derived)
+	if got := len(timer.Intervals); got != 1 {
+		t.Errorf("len(timer.Intervals) after timing derived ctx = %d, want 1", got)
+	}
+	if Stdout(derived) != io.Discard {
+		t.Errorf("WithoutTimer() didn't preserve the rest of the env")
+	}
+
+	TimerPush(ctx, "timed")
+	TimerPop(ctx)
+	if got := len(timer.Intervals); got != 2 {
+		t.Errorf("len(timer.Intervals) after timing original ctx = %d, want 2", got)
 	}
 }
 

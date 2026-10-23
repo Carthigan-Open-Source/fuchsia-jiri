@@ -19,15 +19,17 @@ func TestRunStateSharedByDerivedContexts(t *testing.T) {
 	derived := WithCheckout(ctx, &Checkout{Root: "/other"})
 	IncrementFailures(derived)
 	AddCleanup(derived, func() { ran = append(ran, "derived") })
-	MarkOverridesWarned(derived)
+	if !MarkOverridesWarned(derived) {
+		t.Errorf("first MarkOverridesWarned() = false, want true")
+	}
 	RecordCIPDReadAccess(derived, "fuchsia/internal/allowed", true)
 	RecordCIPDReadAccess(derived, "fuchsia/internal/denied", false)
 
 	if got := Failures(ctx); got != 1 {
 		t.Errorf("Failures() = %d, want 1", got)
 	}
-	if !OverridesWarned(ctx) {
-		t.Errorf("OverridesWarned() = false, want true")
+	if MarkOverridesWarned(ctx) {
+		t.Errorf("second MarkOverridesWarned() = true, want false")
 	}
 	if access, ok := CIPDReadAccess(ctx, "fuchsia/internal/allowed"); !ok || !access {
 		t.Errorf("CIPDReadAccess(allowed) = (%v, %v), want (true, true)", access, ok)

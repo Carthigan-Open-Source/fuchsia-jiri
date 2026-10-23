@@ -2226,7 +2226,20 @@ func setRemoteHeadRevisions(ctx context.Context, remoteProjects Projects, localP
 	return errFromChannel(errs)
 }
 
+// cacheDirLocks maps each git cache directory to the *sync.Mutex that
+// serializes updateOrCreateCache calls for it within this process.
+var cacheDirLocks sync.Map
+
+// updateOrCreateCache creates the git cache at dir, or updates it so that it
+// contains revision. It's safe to call concurrently: calls for the same dir
+// are serialized, since concurrent git config and fetch commands in one
+// repository can fail or corrupt it.
 func updateOrCreateCache(ctx context.Context, dir, remote, revision string, depth int) error {
+	v, _ := cacheDirLocks.LoadOrStore(dir, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
+
 	checkout := jiri.CheckoutFromContext(ctx)
 	refspec := "+refs/heads/*:refs/heads/*"
 	if depth > 0 {
@@ -2389,13 +2402,9 @@ func updateCache(ctx context.Context, remoteProjects Projects) error {
 
 	errs := make(chan error, len(remoteProjects))
 	var wg sync.WaitGroup
-	processingPath := make(map[string]*sync.Mutex)
 	fetchLimit := make(chan struct{}, checkout.Jobs)
 	for _, project := range remoteProjects {
 		if cacheDirPath, err := project.CacheDirPath(ctx); err == nil {
-			if processingPath[cacheDirPath] == nil {
-				processingPath[cacheDirPath] = &sync.Mutex{}
-			}
 			if err := project.fillDefaults(); err != nil {
 				errs <- err
 				continue
@@ -2409,17 +2418,15 @@ func updateCache(ctx context.Context, remoteProjects Projects) error {
 				break
 			}
 			wg.Add(1)
-			go func(dir, remote string, depth int, revision string, cacheMutex *sync.Mutex) {
-				cacheMutex.Lock()
+			go func(dir, remote string, depth int, revision string) {
 				defer func() { <-fetchLimit }()
 				defer wg.Done()
-				defer cacheMutex.Unlock()
 				remote = rewriteRemote(ctx, remote)
 				if err := updateOrCreateCache(ctx, dir, remote, revision, depth); err != nil {
 					errs <- err
 					return
 				}
-			}(cacheDirPath, project.Remote, project.HistoryDepth, project.Revision, processingPath[cacheDirPath])
+			}(cacheDirPath, project.Remote, project.HistoryDepth, project.Revision)
 		} else {
 			errs <- err
 		}
