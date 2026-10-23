@@ -173,7 +173,8 @@ func convertWorktreeProject(ctx context.Context, wtProj, parentProj Project, wsN
 // If convert is set, it converts them; otherwise it returns an error.
 func convertMismatchedWorktreeProjects(ctx context.Context, worktreeProjects, parentProjects Projects, convert bool, wsName string) error {
 	var errs []error
-	for key, wp := range worktreeProjects {
+	for _, key := range sortedProjectKeys(worktreeProjects) {
+		wp := worktreeProjects[key]
 		pp, ok := parentProjects[key]
 		if !ok {
 			continue

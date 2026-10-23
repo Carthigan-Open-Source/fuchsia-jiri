@@ -330,6 +330,64 @@ func TestGetWorkspaceContext_InheritsParentPrebuiltConfig(t *testing.T) {
 	}
 }
 
+func TestProjectKeyStrictWeakOrdering(t *testing.T) {
+	t.Parallel()
+
+	a := ProjectKey{name: "proj2", remote: "remote1"}
+	b := ProjectKey{name: "proj1", remote: "remote2"}
+	if a.Less(b) && b.Less(a) {
+		t.Errorf("Strict weak ordering asymmetry violated for %v and %v: both Less(a,b) and Less(b,a) are true", a, b)
+	}
+	if !b.Less(a) || a.Less(b) {
+		t.Errorf("Expected %v < %v, got b.Less(a)=%v, a.Less(b)=%v", b, a, b.Less(a), a.Less(b))
+	}
+
+	keys := []ProjectKey{
+		{name: "a", remote: "b"},
+		{name: "b", remote: "a"},
+		{name: "a", remote: "a"},
+		{name: "b", remote: "b"},
+		{name: "", remote: "a"},
+		{name: "a", remote: ""},
+	}
+
+	for _, k1 := range keys {
+		for _, k2 := range keys {
+			if k1 == k2 {
+				if k1.Less(k2) {
+					t.Errorf("Reflexivity violated: %v Less %v", k1, k2)
+				}
+				continue
+			}
+			if k1.Less(k2) && k2.Less(k1) {
+				t.Errorf("Asymmetry violated: %v Less %v AND %v Less %v", k1, k2, k2, k1)
+			}
+			for _, k3 := range keys {
+				if k1.Less(k2) && k2.Less(k3) && !k1.Less(k3) {
+					t.Errorf("Transitivity violated: %v Less %v AND %v Less %v BUT NOT %v Less %v", k1, k2, k2, k3, k1, k3)
+				}
+			}
+		}
+	}
+
+	projs := make(Projects, len(keys))
+	for _, k := range keys {
+		projs[k] = Project{Name: k.name, Remote: k.remote, ComputedKey: k}
+	}
+	gotSorted := sortedProjectKeys(projs)
+	wantSorted := []ProjectKey{
+		{name: "", remote: "a"},
+		{name: "a", remote: ""},
+		{name: "a", remote: "a"},
+		{name: "a", remote: "b"},
+		{name: "b", remote: "a"},
+		{name: "b", remote: "b"},
+	}
+	if !slices.Equal(gotSorted, wantSorted) {
+		t.Errorf("sortedProjectKeys() = %v, want %v", gotSorted, wantSorted)
+	}
+}
+
 func TestGetWorkspaceContext(t *testing.T) {
 	t.Parallel()
 

@@ -64,37 +64,43 @@ func LoadWorktreePackageIndex(ctx context.Context, activePkgs Packages) (*Worktr
 	instanceMap := make(map[string]PackageCacheInstance)
 
 	for _, rt := range roots {
-		wsCheckout, err := getWorkspaceContext(ctx, rt)
-		if err != nil {
-			log.Warningf(ctx, "Failed to get workspace context for worktree %s: %v", rt, err)
-			continue
-		}
-
-		manifestFile := filepath.Join(rt, jiri.JiriManifestFile)
-		if _, err := os.Stat(manifestFile); err != nil {
-			log.Warningf(ctx, "Failed to access manifest file %s for worktree %s: %v", manifestFile, rt, err)
-			continue
-		}
-
-		projects, err := LocalProjects(jiri.WithCheckout(ctx, wsCheckout), FastScan)
-		if err != nil {
-			log.Warningf(ctx, "Failed to scan local projects for worktree %s: %v", rt, err)
-			continue
-		}
-		localManifestProjects, _ := getDefaultLocalManifestProjects(jiri.WithCheckout(ctx, wsCheckout))
-		manifestProjects, _, pkgs, err := LoadManifestFile(jiri.WithCheckout(ctx, wsCheckout), manifestFile, projects, localManifestProjects)
-		if err != nil {
-			log.Warningf(ctx, "Failed to load manifest %s for worktree %s: %v", manifestFile, rt, err)
-			continue
-		}
-		if len(pkgs) == 0 {
-			continue
-		}
-
+		var wsCheckout *jiri.Checkout
 		var pkgsToUse Packages
 		if rt == checkout.Root {
+			if len(activePkgs) == 0 {
+				continue
+			}
+			wsCheckout = checkout
 			pkgsToUse = activePkgs
 		} else {
+			var err error
+			wsCheckout, err = getWorkspaceContext(ctx, rt)
+			if err != nil {
+				log.Warningf(ctx, "Failed to get workspace context for worktree %s: %v", rt, err)
+				continue
+			}
+
+			manifestFile := filepath.Join(rt, jiri.JiriManifestFile)
+			if _, err := os.Stat(manifestFile); err != nil {
+				log.Warningf(ctx, "Failed to access manifest file %s for worktree %s: %v", manifestFile, rt, err)
+				continue
+			}
+
+			projects, err := LocalProjects(jiri.WithCheckout(ctx, wsCheckout), FastScan)
+			if err != nil {
+				log.Warningf(ctx, "Failed to scan local projects for worktree %s: %v", rt, err)
+				continue
+			}
+			localManifestProjects, _ := getDefaultLocalManifestProjects(jiri.WithCheckout(ctx, wsCheckout))
+			manifestProjects, _, pkgs, err := LoadManifestFile(jiri.WithCheckout(ctx, wsCheckout), manifestFile, projects, localManifestProjects)
+			if err != nil {
+				log.Warningf(ctx, "Failed to load manifest %s for worktree %s: %v", manifestFile, rt, err)
+				continue
+			}
+			if len(pkgs) == 0 {
+				continue
+			}
+
 			_ = FilterOptionalProjectsPackages(jiri.WithCheckout(ctx, wsCheckout), wsCheckout.FetchingAttrs, manifestProjects, pkgs)
 			pkgsToUse, _, err = pkgs.FilterACL(ctx)
 			if err != nil {

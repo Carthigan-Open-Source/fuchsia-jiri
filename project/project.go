@@ -128,13 +128,10 @@ type ProjectKey struct {
 }
 
 func (k ProjectKey) Less(other ProjectKey) bool {
-	if k.name < other.name {
-		return true
+	if k.name != other.name {
+		return k.name < other.name
 	}
-	if k.remote < other.remote {
-		return true
-	}
-	return false
+	return k.remote < other.remote
 }
 
 func (k ProjectKey) String() string {

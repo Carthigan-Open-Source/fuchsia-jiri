@@ -5,9 +5,11 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1244,4 +1246,11 @@ func repairWorktreeGitLink(wtProjPath, parentProjPath string) error {
 	}
 
 	return nil
+}
+
+// sortedProjectKeys returns keys from projects in deterministic ProjectKey order.
+func sortedProjectKeys(projects Projects) []ProjectKey {
+	return slices.SortedFunc(maps.Keys(projects), func(a, b ProjectKey) int {
+		return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.remote, b.remote))
+	})
 }
