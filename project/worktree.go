@@ -5,6 +5,7 @@
 package project
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -12,10 +13,12 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gitutil"
@@ -118,43 +121,19 @@ func WorktreeAdd(ctx context.Context, wtRoot string) error {
 	parentConfigPath := filepath.Join(checkout.RootMetaDir(), jiri.ConfigFile)
 	wtConfigPath := filepath.Join(wtJiriRoot, jiri.ConfigFile)
 
-	cfg := &jiri.Config{}
-	if _, err := os.Stat(parentConfigPath); err == nil {
-		cfg, err = jiri.ConfigFromFile(parentConfigPath)
-		if err != nil {
+	cfg, err := jiri.ConfigFromFile(parentConfigPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		cfg = &jiri.Config{}
 	}
-	// Write parent_root to config.
+	// Write parent_root to config; WorktreeSync persists WorktreeCurrentUpdateID
+	// after syncing projects, packages, and hooks.
 	cfg.WorktreeParentRoot = checkout.Root
-	if parentID, err := jiri.GetParentUpdateID(checkout.Root); err == nil {
-		cfg.WorktreeCurrentUpdateID = parentID
-	}
+	cfg.WorktreeCurrentUpdateID = ""
 	if err := cfg.Write(wtConfigPath); err != nil {
 		return err
-	}
-
-	// Symlink or copy .jiri_manifest from parent.
-	parentManifest := filepath.Join(checkout.Root, jiri.JiriManifestFile)
-	wtManifest := filepath.Join(wtRoot, jiri.JiriManifestFile)
-	if fi, err := os.Lstat(parentManifest); err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 {
-			target, err := os.Readlink(parentManifest)
-			if err != nil {
-				return err
-			}
-			if err := os.Symlink(target, wtManifest); err != nil {
-				return err
-			}
-		} else {
-			content, err := os.ReadFile(parentManifest)
-			if err != nil {
-				return err
-			}
-			if err := os.WriteFile(wtManifest, content, fi.Mode().Perm()); err != nil {
-				return err
-			}
-		}
 	}
 
 	// Copy update_history/latest from parent.
@@ -386,193 +365,753 @@ func WorktreeSync(ctx context.Context, wtRoot string, convertMismatched bool) er
 		return fmt.Errorf("not in a worktree")
 	}
 
-	parentCheckoutPtr, err := getWorkspaceContext(ctx, checkout.WorktreeParentRoot)
+	wasSynced := checkout.WorktreeSynced()
+
+	parentConfigPath := filepath.Join(checkout.WorktreeParentRoot, jiri.RootMetaDir, jiri.ConfigFile)
+	parentCfg, err := jiri.ConfigFromFile(parentConfigPath)
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		parentCfg = &jiri.Config{}
+	}
+	if err := checkout.ApplyConfig(parentCfg); err != nil {
 		return err
 	}
-	parentCheckout := *parentCheckoutPtr
+
+	parentCheckout := *checkout
+	parentCheckout.Root = checkout.WorktreeParentRoot
+	parentCheckout.Cwd = checkout.WorktreeParentRoot
 	parentCheckout.WorktreeParentRoot = ""
-	checkout.PrebuiltProvider = parentCheckout.PrebuiltProvider
-	checkout.PrebuiltTTLRefresh = parentCheckout.PrebuiltTTLRefresh
-	checkout.RBEInstance = parentCheckout.RBEInstance
-	checkout.RBEService = parentCheckout.RBEService
-	checkout.ABFSCacheDir = parentCheckout.ABFSCacheDir
+	parentCheckout.WorktreeCurrentUpdateID = ""
+	parentCtx := jiri.WithCheckout(ctx, &parentCheckout)
 
-	parentLocalProjects, err := LocalProjects(jiri.WithCheckout(ctx, &parentCheckout), FullScan)
+	jiri.TimerPush(ctx, "load parent projects")
+	parentLocalProjects, targetRevisions, err := loadParentProjectsForWorktreeSync(parentCtx)
+	jiri.TimerPop(ctx)
 	if err != nil {
 		return err
 	}
 
-	// If project paths changed in the parent repository (e.g. via manifest updates),
-	// repair broken gitlinks and rename directories in the worktree before scanning.
-	if err := relocateMovedWorktreeProjects(ctx, &parentCheckout, parentLocalProjects); err != nil {
-		return err
-	}
-
-	worktreeProjects, err := LocalProjects(ctx, FullScan)
+	jiri.TimerPush(ctx, "load worktree projects")
+	worktreeProjects, relocated, err := loadAndRelocateWorktreeProjects(ctx, &parentCheckout, parentLocalProjects)
+	jiri.TimerPop(ctx)
 	if err != nil {
 		return err
 	}
+
+	localManifestProjects, err := getDefaultLocalManifestProjects(parentCtx)
+	if err != nil {
+		return err
+	}
+	jiri.TimerPush(ctx, "load manifest")
+	targetProjects, hooks, pkgs, err := loadManifestFile(parentCtx, parentCheckout.JiriManifestFile(), maps.Clone(parentLocalProjects), localManifestProjects, true /*disallowClone*/)
+	jiri.TimerPop(ctx)
+	if err != nil {
+		return err
+	}
+	alignedHookPaths := make(map[HookKey]string, len(hooks))
+	for _, key := range sortedProjectKeys(targetProjects) {
+		tp := targetProjects[key]
+		origManifestPath := filepath.Clean(tp.Path)
+		if err := tp.relativizePaths(parentCheckout.Root); err != nil {
+			return err
+		}
+		tp.absolutizePaths(checkout.Root)
+		if parentProj, ok := parentLocalProjects[key]; ok {
+			relParentPath, err := filepath.Rel(parentCheckout.Root, parentProj.Path)
+			if err != nil {
+				return err
+			}
+			tp.Path = filepath.Join(checkout.Root, relParentPath)
+		}
+		targetProjects[key] = tp
+		for hKey, hook := range hooks {
+			cleanHookProj := filepath.Clean(hook.ProjectName)
+			if filepath.Clean(hook.ActionPath) == origManifestPath &&
+				(tp.Name == cleanHookProj || strings.HasSuffix(tp.Name, string(filepath.Separator)+cleanHookProj)) {
+				alignedHookPaths[hKey] = tp.Path
+			}
+		}
+	}
+	for _, key := range slices.SortedFunc(maps.Keys(hooks), func(a, b HookKey) int {
+		return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.projectName, b.projectName))
+	}) {
+		hook := hooks[key]
+		if alignedPath, ok := alignedHookPaths[key]; ok {
+			hook.ActionPath = alignedPath
+		} else {
+			relActionPath, err := filepath.Rel(parentCheckout.Root, hook.ActionPath)
+			if err != nil {
+				return err
+			}
+			hook.ActionPath = filepath.Join(checkout.Root, relActionPath)
+		}
+		hooks[key] = hook
+	}
+	if err := FilterOptionalProjectsPackages(ctx, checkout.FetchingAttrs, targetProjects, pkgs); err != nil {
+		return err
+	}
+
+	if err := probeUnrepresentedTargetPaths(ctx, worktreeProjects, targetProjects); err != nil {
+		return err
+	}
+	MatchLocalWithRemote(worktreeProjects, targetProjects)
 
 	// Convert worktree projects that are git worktrees while the main checkout
 	// uses jj, or vice versa (or fail, unless convertMismatched is set). Any jj
 	// workspace created by the conversion is named after the worktree directory,
 	// matching the name WorktreeAdd gives new workspaces.
-	if err := convertMismatchedWorktreeProjects(ctx, worktreeProjects, parentLocalProjects, convertMismatched, filepath.Base(checkout.Root)); err != nil {
-		return err
-	}
-
-	parentManifestFile := filepath.Join(checkout.WorktreeParentRoot, jiri.JiriManifestFile)
-	localManifestProjects, err := getDefaultLocalManifestProjects(ctx)
+	converted, err := convertMismatchedWorktreeProjects(ctx, worktreeProjects, parentLocalProjects, convertMismatched, filepath.Base(checkout.Root))
 	if err != nil {
 		return err
 	}
-	parentProjects, hooks, pkgs, err := LoadManifestFile(ctx, parentManifestFile, parentLocalProjects, localManifestProjects)
+
+	for key, tp := range targetProjects {
+		if rev, ok := targetRevisions[key]; ok {
+			tp.Revision = rev
+			targetProjects[key] = tp
+		}
+	}
+
+	jiri.TimerPush(ctx, "sync worktree projects")
+	projectsChanged, err := syncWorktreeProjects(ctx, &parentCheckout, parentLocalProjects, worktreeProjects, targetProjects)
+	jiri.TimerPop(ctx)
 	if err != nil {
 		return err
 	}
-	if err := FilterOptionalProjectsPackages(ctx, checkout.FetchingAttrs, parentProjects, pkgs); err != nil {
+	projectsChanged = projectsChanged || relocated || converted
+
+	jiri.TimerPush(ctx, "sync worktree packages")
+	packagesChanged, err := syncWorktreePackages(ctx, pkgs)
+	jiri.TimerPop(ctx)
+	if err != nil {
 		return err
 	}
 
-	MatchLocalWithRemote(worktreeProjects, parentProjects)
+	manifestChanged, err := syncWorktreeManifest(checkout.WorktreeParentRoot, checkout.Root)
+	if err != nil {
+		return err
+	}
 
-	var targetRevisions map[ProjectKey]string
+	if err := writeUpdateHistorySnapshotFromProjects(ctx, worktreeProjects, hooks, pkgs); err != nil {
+		return err
+	}
 
-	parentLatestSnapshot := filepath.Join(checkout.WorktreeParentRoot, jiri.RootMetaDir, "update_history", "latest")
+	if (!wasSynced || projectsChanged || packagesChanged || manifestChanged) && len(hooks) > 0 {
+		if err := RunHooks(ctx, hooks, DefaultHookTimeout); err != nil {
+			return err
+		}
+	}
+
+	syncWorktreeConfigFile(ctx, checkout, parentCfg)
+	return nil
+}
+
+// syncWorktreeManifest synchronizes .jiri_manifest from parentRoot into wtRoot,
+// preserving valid in-checkout relative symlinks, rewriting external or
+// parent-only relative symlinks to parentRoot, and avoiding unnecessary writes.
+func syncWorktreeManifest(parentRoot, wtRoot string) (bool, error) {
+	parentManifest := filepath.Join(parentRoot, jiri.JiriManifestFile)
+	wtManifest := filepath.Join(wtRoot, jiri.JiriManifestFile)
+
+	fi, err := os.Lstat(parentManifest)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+
+	if fi.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(parentManifest)
+		if err != nil {
+			return false, err
+		}
+		if !filepath.IsAbs(target) {
+			parentTarget := filepath.Join(parentRoot, target)
+			rel, relErr := filepath.Rel(parentRoot, parentTarget)
+			if relErr != nil || !filepath.IsLocal(rel) || !filepath.IsLocal(target) {
+				target = parentTarget
+			} else if _, statErr := os.Stat(filepath.Join(wtRoot, target)); statErr != nil {
+				target = parentTarget
+			}
+		}
+		if wtFi, err := os.Lstat(wtManifest); err == nil {
+			if wtFi.Mode()&os.ModeSymlink != 0 {
+				if wtTarget, err := os.Readlink(wtManifest); err == nil && wtTarget == target {
+					return false, nil
+				}
+			}
+			if err := os.Remove(wtManifest); err != nil {
+				return false, err
+			}
+		} else if !os.IsNotExist(err) {
+			return false, err
+		}
+		if err := os.Symlink(target, wtManifest); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
+	content, err := os.ReadFile(parentManifest)
+	if err != nil {
+		return false, err
+	}
+	if wtFi, err := os.Lstat(wtManifest); err == nil {
+		if wtFi.Mode().IsRegular() {
+			if existing, err := os.ReadFile(wtManifest); err == nil && bytes.Equal(existing, content) {
+				return false, nil
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+
+	tmpFile, err := os.CreateTemp(wtRoot, ".jiri_manifest.tmp*")
+	if err != nil {
+		return false, err
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.Write(content); err != nil {
+		tmpFile.Close()
+		return false, err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return false, err
+	}
+	if err := os.Chmod(tmpPath, fi.Mode().Perm()); err != nil {
+		return false, err
+	}
+	if err := os.Rename(tmpPath, wtManifest); err != nil {
+		return false, err
+	}
+	cleanupTmp = false
+	return true, nil
+}
+
+// syncWorktreeConfigFile persists parent config settings and the current parent
+// update ID into <wt>/.jiri_root/config when changed.
+func syncWorktreeConfigFile(ctx context.Context, checkout *jiri.Checkout, parentCfg *jiri.Config) {
+	cfgPath := filepath.Join(checkout.Root, jiri.RootMetaDir, jiri.ConfigFile)
+	existingCfg, err := jiri.ConfigFromFile(cfgPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Warningf(ctx, "Failed to read config %s: %v", cfgPath, err)
+		return
+	}
+
+	newCfg := *parentCfg
+	newCfg.PartialSkip = slices.Clone(parentCfg.PartialSkip)
+	newCfg.ExcludeDirs = slices.Clone(parentCfg.ExcludeDirs)
+	newCfg.WorktreeParentRoot = checkout.WorktreeParentRoot
+	newCfg.WorktreeCurrentUpdateID = checkout.WorktreeCurrentUpdateID
+	if parentID, err := jiri.GetParentUpdateID(checkout.WorktreeParentRoot); err == nil {
+		newCfg.WorktreeCurrentUpdateID = parentID
+		checkout.WorktreeCurrentUpdateID = parentID
+	}
+
+	if existingCfg != nil && reflect.DeepEqual(existingCfg, &newCfg) {
+		return
+	}
+	if err := newCfg.Write(cfgPath); err != nil {
+		log.Warningf(ctx, "Failed to write config: %v", err)
+	}
+}
+
+// sortedProjectKeys returns keys from projects in deterministic ProjectKey order.
+func sortedProjectKeys(projects Projects) []ProjectKey {
+	return slices.SortedFunc(maps.Keys(projects), func(a, b ProjectKey) int {
+		return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.remote, b.remote))
+	})
+}
+
+// resolveProjectGitDirs resolves a project's per-worktree git directory and
+// shared common git directory directly from <projPath>/.git without spawning git.
+func resolveProjectGitDirs(projPath string) (gitDir, commonGitDir string, ok bool) {
+	if evaluated, err := filepath.EvalSymlinks(projPath); err == nil {
+		projPath = evaluated
+	}
+	dotGit := filepath.Join(projPath, ".git")
+	fi, err := os.Stat(dotGit)
+	if err != nil {
+		return "", "", false
+	}
+	if fi.IsDir() {
+		gitDir = dotGit
+	} else {
+		data, err := os.ReadFile(dotGit)
+		if err != nil {
+			return "", "", false
+		}
+		line := strings.TrimSpace(string(data))
+		after, found := strings.CutPrefix(line, "gitdir:")
+		if !found {
+			return "", "", false
+		}
+		gitDir = strings.TrimSpace(after)
+		if !filepath.IsAbs(gitDir) {
+			gitDir = filepath.Join(projPath, gitDir)
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(gitDir, "HEAD")); err != nil {
+		return "", "", false
+	}
+
+	commonGitDir = gitDir
+	if commonBytes, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
+		relCommon := strings.TrimSpace(string(commonBytes))
+		if relCommon != "" {
+			if filepath.IsAbs(relCommon) {
+				commonGitDir = filepath.Clean(relCommon)
+			} else {
+				commonGitDir = filepath.Join(gitDir, relCommon)
+			}
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(commonGitDir, jiri.ProjectMetaDir, jiri.ProjectMetaFile)); err != nil {
+		return "", "", false
+	}
+	return gitDir, commonGitDir, true
+}
+
+// readHeadRevision returns the commit SHA checked out at projPath, reading
+// detached HEAD directly from <gitDir>/HEAD when possible and falling back to git.
+func readHeadRevision(ctx context.Context, projPath, gitDir string) (string, error) {
+	if headBytes, err := os.ReadFile(filepath.Join(gitDir, "HEAD")); err == nil {
+		head := strings.TrimSpace(string(headBytes))
+		if sha1Re.MatchString(head) {
+			return head, nil
+		}
+	}
+	return gitutil.New(gitutil.RootDirOpt(projPath)).CurrentRevision(ctx)
+}
+
+// readLooseOrPackedRef reads an exact ref's SHA from a loose file under baseDir
+// or from <commonGitDir>/packed-refs without spawning git.
+func readLooseOrPackedRef(baseDir, commonGitDir, ref string) (string, bool) {
+	if data, err := os.ReadFile(filepath.Join(baseDir, filepath.FromSlash(ref))); err == nil {
+		val := strings.TrimSpace(string(data))
+		if sha1Re.MatchString(val) {
+			return val, true
+		}
+		return "", false
+	}
+	if packedData, err := os.ReadFile(filepath.Join(commonGitDir, "packed-refs")); err == nil {
+		suffix := " " + ref
+		for line := range strings.SplitSeq(string(packedData), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "#") || strings.HasPrefix(line, "^") {
+				continue
+			}
+			if before, found := strings.CutSuffix(line, suffix); found && sha1Re.MatchString(before) {
+				return before, true
+			}
+		}
+	}
+	return "", false
+}
+
+// jiriRevisionFilesUpToDate reports whether JIRI_HEAD and refs/remotes/jiri/head
+// already point to expectedRev and legacy JIRI_LAST_BASE is absent.
+func jiriRevisionFilesUpToDate(ctx context.Context, projPath, gitDir, commonGitDir, expectedRev string) bool {
+	if !sha1Re.MatchString(expectedRev) {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(gitDir, "JIRI_LAST_BASE")); err == nil {
+		return false
+	}
+	if jh, ok := readLooseOrPackedRef(gitDir, commonGitDir, "JIRI_HEAD"); ok && jh == expectedRev {
+		if rjh, ok := readLooseOrPackedRef(commonGitDir, commonGitDir, "refs/remotes/jiri/head"); ok && rjh == expectedRev {
+			return true
+		}
+	}
+	if isPathDir(filepath.Join(gitDir, "reftable")) || isPathDir(filepath.Join(commonGitDir, "reftable")) {
+		scm := gitutil.New(gitutil.RootDirOpt(projPath))
+		jh, err1 := scm.CurrentRevisionForRef(ctx, "JIRI_HEAD")
+		rjh, err2 := scm.CurrentRevisionForRef(ctx, "refs/remotes/jiri/head")
+		return err1 == nil && jh == expectedRev && err2 == nil && rjh == expectedRev
+	}
+	return false
+}
+
+// tryLoadProjectAtPath loads Jiri project metadata and current HEAD revision
+// for path if path is a valid Jiri git repository or worktree.
+func tryLoadProjectAtPath(ctx context.Context, projPath string) (Project, bool, error) {
+	gitDir, commonGitDir, ok := resolveProjectGitDirs(projPath)
+	if !ok {
+		return Project{}, false, nil
+	}
+	metadataFile := filepath.Join(commonGitDir, jiri.ProjectMetaDir, jiri.ProjectMetaFile)
+	proj, err := ProjectFromFile(ctx, metadataFile)
+	if err != nil {
+		return Project{}, false, err
+	}
+	proj.Path = projPath
+	localConfigFile := filepath.Join(commonGitDir, jiri.ProjectMetaDir, jiri.ProjectConfigFile)
+	proj.LocalConfig, err = LocalConfigFromFile(ctx, localConfigFile)
+	if err != nil {
+		return Project{}, false, fmt.Errorf("Error while reading config for project %s(%s): %s", proj.Name, projPath, err)
+	}
+	rev, err := readHeadRevision(ctx, projPath, gitDir)
+	if err != nil {
+		return Project{}, false, err
+	}
+	proj.Revision = rev
+	return *proj, true, nil
+}
+
+// loadParentProjectsForWorktreeSync loads the parent checkout's local projects
+// and target sync-point revisions, reading update_history/latest directly in
+// pure Go when all snapshot projects exist on disk and falling back to FullScan.
+func loadParentProjectsForWorktreeSync(parentCtx context.Context) (Projects, map[ProjectKey]string, error) {
+	parentCheckout := jiri.CheckoutFromContext(parentCtx)
+	parentLatestSnapshot := parentCheckout.UpdateHistoryLatestLink()
 	latestSnapshotExists, err := isFile(parentLatestSnapshot)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	if latestSnapshotExists {
-		snapshotProjects, _, _, err := LoadSnapshotFile(ctx, parentLatestSnapshot)
+		snapshotProjects, _, _, err := LoadSnapshotFile(parentCtx, parentLatestSnapshot)
+		if err != nil && err != errVersionMismatch {
+			return nil, nil, err
+		}
+		if err == nil {
+			targetRevisions := make(map[ProjectKey]string, len(snapshotProjects))
+			allExist := true
+			for _, key := range sortedProjectKeys(snapshotProjects) {
+				p := snapshotProjects[key]
+				targetRevisions[key] = p.Revision
+				_, commonGitDir, ok := resolveProjectGitDirs(p.Path)
+				if !ok {
+					allExist = false
+					continue
+				}
+				localConfigFile := filepath.Join(commonGitDir, jiri.ProjectMetaDir, jiri.ProjectConfigFile)
+				p.LocalConfig, err = LocalConfigFromFile(parentCtx, localConfigFile)
+				if err != nil {
+					return nil, nil, fmt.Errorf("Error while reading config for project %s(%s): %s", p.Name, p.Path, err)
+				}
+				snapshotProjects[key] = p
+			}
+			if allExist {
+				return snapshotProjects, targetRevisions, nil
+			}
+			parentLocalProjects, err := LocalProjects(parentCtx, FullScan)
+			if err != nil {
+				return nil, nil, err
+			}
+			for key, p := range parentLocalProjects {
+				if _, ok := targetRevisions[key]; !ok {
+					targetRevisions[key] = p.Revision
+				}
+			}
+			return parentLocalProjects, targetRevisions, nil
+		}
+	}
+
+	parentLocalProjects, err := LocalProjects(parentCtx, FullScan)
+	if err != nil {
+		return nil, nil, err
+	}
+	targetRevisions := make(map[ProjectKey]string, len(parentLocalProjects))
+	for key, p := range parentLocalProjects {
+		targetRevisions[key] = p.Revision
+	}
+	return parentLocalProjects, targetRevisions, nil
+}
+
+// loadAndRelocateWorktreeProjects relocates any worktree projects whose paths
+// moved in the parent checkout and loads the worktree's local projects without
+// scanning the full directory tree when update_history/latest is available.
+func loadAndRelocateWorktreeProjects(ctx context.Context, parentCheckout *jiri.Checkout, parentLocalProjects Projects) (Projects, bool, error) {
+	checkout := jiri.CheckoutFromContext(ctx)
+	wtLatestSnapshot := checkout.UpdateHistoryLatestLink()
+	ok, err := isFile(wtLatestSnapshot)
+	if err != nil {
+		return nil, false, fmt.Errorf("checking worktree snapshot %s: %w", wtLatestSnapshot, err)
+	}
+	if !ok {
+		projs, err := LocalProjects(ctx, FullScan)
+		return projs, false, err
+	}
+
+	wtSnapshotProjects, _, _, err := LoadSnapshotFile(ctx, wtLatestSnapshot)
+	if err != nil {
+		if err == errVersionMismatch {
+			projs, scanErr := LocalProjects(ctx, FullScan)
+			return projs, false, scanErr
+		}
+		return nil, false, fmt.Errorf("loading worktree snapshot %s: %w", wtLatestSnapshot, err)
+	}
+
+	relocated, err := relocateSnapshotWorktreeProjects(ctx, parentCheckout, parentLocalProjects, wtSnapshotProjects)
+	if err != nil {
+		return nil, false, err
+	}
+
+	worktreeProjects := make(Projects, len(wtSnapshotProjects))
+	for _, key := range sortedProjectKeys(wtSnapshotProjects) {
+		p := wtSnapshotProjects[key]
+		gitDir, commonGitDir, dirsOK := resolveProjectGitDirs(p.Path)
+		if !dirsOK {
+			if _, statErr := os.Stat(filepath.Join(p.Path, ".git")); os.IsNotExist(statErr) {
+				// Project directory is missing in the worktree; omit so
+				// syncWorktreeProjects can re-provision it if still in manifest.
+				continue
+			}
+			projs, scanErr := LocalProjects(ctx, FullScan)
+			return projs, relocated, scanErr
+		}
+		localConfigFile := filepath.Join(commonGitDir, jiri.ProjectMetaDir, jiri.ProjectConfigFile)
+		p.LocalConfig, err = LocalConfigFromFile(ctx, localConfigFile)
+		if err != nil {
+			return nil, relocated, fmt.Errorf("Error while reading config for project %s(%s): %s", p.Name, p.Path, err)
+		}
+		p.Revision, err = readHeadRevision(ctx, p.Path, gitDir)
+		if err != nil {
+			return nil, relocated, fmt.Errorf("Can't get revision for project %q: %v", p.Name, err)
+		}
+		worktreeProjects[key] = p
+	}
+	return worktreeProjects, relocated, nil
+}
+
+// probeUnrepresentedTargetPaths checks target project paths not yet present in
+// worktreeProjects and loads any existing Jiri project on disk under its own
+// ProjectKey so MatchLocalWithRemote can validate Name/Remote identity.
+func probeUnrepresentedTargetPaths(ctx context.Context, worktreeProjects, targetProjects Projects) error {
+	occupiedPaths := make(map[string]bool, len(worktreeProjects))
+	for _, wp := range worktreeProjects {
+		occupiedPaths[filepath.Clean(wp.Path)] = true
+	}
+	for _, key := range sortedProjectKeys(targetProjects) {
+		tp := targetProjects[key]
+		cleanPath := filepath.Clean(tp.Path)
+		if occupiedPaths[cleanPath] {
+			continue
+		}
+		existing, ok, err := tryLoadProjectAtPath(ctx, tp.Path)
 		if err != nil {
 			return err
 		}
-		targetRevisions = make(map[ProjectKey]string)
-		for key, p := range snapshotProjects {
-			targetRevisions[key] = p.Revision
-		}
-	} else {
-		targetRevisions = make(map[ProjectKey]string)
-		for key, p := range parentLocalProjects {
-			targetRevisions[key] = p.Revision
-		}
-	}
-
-	for key, pp := range parentProjects {
-		if rev, ok := targetRevisions[key]; ok {
-			pp.Revision = rev
-			parentProjects[key] = pp
-		}
-	}
-
-	// Checkout projects in parallel.
-	if err := checkoutProjects(ctx, worktreeProjects, parentProjects); err != nil {
-		return err
-	}
-
-	// Reload local projects after checkout to ensure correct revisions in memory.
-	worktreeProjects, err = LocalProjects(ctx, FullScan)
-	if err != nil {
-		return err
-	}
-	MatchLocalWithRemote(worktreeProjects, parentProjects)
-
-	params := UpdateUniverseParams{
-		RunHooks:             true,
-		FetchPackages:        true,
-		RunHookTimeout:       DefaultHookTimeout,
-		FetchPackagesTimeout: DefaultPackageTimeout,
-		SkipStatus:           true,
-	}
-
-	cfgPath := filepath.Join(checkout.Root, jiri.RootMetaDir, jiri.ConfigFile)
-	parentCfgPath := filepath.Join(checkout.WorktreeParentRoot, jiri.RootMetaDir, jiri.ConfigFile)
-	if cfg, err := jiri.ConfigFromFile(cfgPath); err == nil {
-		if parentCfg, pErr := jiri.ConfigFromFile(parentCfgPath); pErr == nil {
-			cfg.PrebuiltProvider = parentCfg.PrebuiltProvider
-			cfg.PrebuiltTTLRefresh = parentCfg.PrebuiltTTLRefresh
-			cfg.RBEInstance = parentCfg.RBEInstance
-			cfg.RBEService = parentCfg.RBEService
-			cfg.ABFSCacheDir = parentCfg.ABFSCacheDir
-		}
-		_ = cfg.Write(cfgPath)
-	}
-
-	if err := updateProjects(ctx, worktreeProjects, parentProjects, hooks, pkgs, false /*snapshot*/, params); err != nil {
-		return err
-	}
-
-	cfg, err := jiri.ConfigFromFile(cfgPath)
-	if err == nil {
-		if parentCfg, pErr := jiri.ConfigFromFile(parentCfgPath); pErr == nil {
-			cfg.PrebuiltProvider = parentCfg.PrebuiltProvider
-			cfg.PrebuiltTTLRefresh = parentCfg.PrebuiltTTLRefresh
-			cfg.RBEInstance = parentCfg.RBEInstance
-			cfg.RBEService = parentCfg.RBEService
-			cfg.ABFSCacheDir = parentCfg.ABFSCacheDir
-		}
-		if parentID, err := jiri.GetParentUpdateID(checkout.WorktreeParentRoot); err == nil {
-			cfg.WorktreeCurrentUpdateID = parentID
-		}
-		if err := cfg.Write(cfgPath); err != nil {
-			log.Warningf(ctx, "Failed to write config: %v", err)
-		} else {
-			checkout.WorktreeCurrentUpdateID = cfg.WorktreeCurrentUpdateID
+		if ok {
+			if _, exists := worktreeProjects[existing.Key()]; !exists {
+				worktreeProjects[existing.Key()] = existing
+			}
+			occupiedPaths[cleanPath] = true
 		}
 	}
 	return nil
 }
 
-func checkoutProjects(ctx context.Context, worktreeProjects, parentProjects Projects) error {
-	var projs []Project
-	for key, wtProj := range worktreeProjects {
-		if _, ok := parentProjects[key]; ok {
-			projs = append(projs, wtProj)
+// checkNewWorktreeProjectPath verifies that tp.Path is not already occupied by
+// an unrelated project, repository, or non-empty directory before provisioning.
+func checkNewWorktreeProjectPath(tp Project, isRootProject bool, worktreeProjects Projects) error {
+	cleanTarget := filepath.Clean(tp.Path)
+	for _, wk := range sortedProjectKeys(worktreeProjects) {
+		wp := worktreeProjects[wk]
+		if filepath.Clean(wp.Path) == cleanTarget {
+			return fmt.Errorf("cannot provision project %q at %s: path is already occupied by project %q (%s)", tp.Name, tp.Path, wp.Name, wp.Remote)
+		}
+	}
+	if isRootProject {
+		for _, vcsEntry := range []string{".git", ".jj"} {
+			if _, err := os.Lstat(filepath.Join(tp.Path, vcsEntry)); err == nil {
+				return fmt.Errorf("cannot provision project %q at %s: path is already occupied by an existing repository", tp.Name, tp.Path)
+			}
+		}
+		return nil
+	}
+	fi, err := os.Lstat(tp.Path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("cannot provision project %q at %s: path already exists and is not a directory", tp.Name, tp.Path)
+	}
+	empty, err := isEmpty(tp.Path)
+	if err != nil {
+		return err
+	}
+	if !empty {
+		return fmt.Errorf("cannot provision project %q at %s: directory already exists and is not empty", tp.Name, tp.Path)
+	}
+	return nil
+}
+
+// syncWorktreeProjects provisions missing manifest projects as git worktrees
+// (or jj workspaces), checks out target revisions in parallel, and keeps
+// JIRI_HEAD and refs/remotes/jiri/head synchronized.
+func syncWorktreeProjects(ctx context.Context, parentCheckout *jiri.Checkout, parentLocalProjects, worktreeProjects, targetProjects Projects) (bool, error) {
+	checkout := jiri.CheckoutFromContext(ctx)
+	var changed atomic.Bool
+
+	var missingRootProj *Project
+	var missingSubProjs []Project
+	for _, key := range sortedProjectKeys(targetProjects) {
+		tp := targetProjects[key]
+		if _, exists := worktreeProjects[key]; exists {
+			continue
+		}
+		parentProj, ok := parentLocalProjects[key]
+		if !ok {
+			return false, fmt.Errorf("project %q (%s) is missing in parent checkout %s; run 'jiri update' first", tp.Name, tp.Path, parentCheckout.Root)
+		}
+		relPath, err := filepath.Rel(parentCheckout.Root, parentProj.Path)
+		if err != nil {
+			return false, err
+		}
+		isRootProject := relPath == "."
+		if err := checkNewWorktreeProjectPath(tp, isRootProject, worktreeProjects); err != nil {
+			return false, err
+		}
+		if isRootProject {
+			p := parentProj
+			missingRootProj = &p
+		} else {
+			missingSubProjs = append(missingSubProjs, parentProj)
 		}
 	}
 
-	return runProjectsParallel(ctx, projs, func(wp Project) error {
-		parentProj := parentProjects[wp.Key()]
-		scm := gitutil.New(gitutil.RootDirOpt(wp.Path))
-		currentRev, err := scm.CurrentRevision(ctx)
-		if err != nil {
-			return err
+	parentCtx := jiri.WithCheckout(ctx, parentCheckout)
+	if missingRootProj != nil {
+		if err := createWorktree(parentCtx, *missingRootProj, parentCheckout.Root, checkout.Root); err != nil {
+			return false, err
+		}
+		changed.Store(true)
+	}
+	if len(missingSubProjs) > 0 {
+		if err := createWorktrees(parentCtx, missingSubProjs, parentCheckout.Root, checkout.Root); err != nil {
+			return false, err
+		}
+		changed.Store(true)
+	}
+	if missingRootProj != nil || len(missingSubProjs) > 0 {
+		created := missingSubProjs
+		if missingRootProj != nil {
+			created = append([]Project{*missingRootProj}, created...)
+		}
+		for _, parentProj := range created {
+			key := parentProj.Key()
+			tp := targetProjects[key]
+			wp, ok, err := tryLoadProjectAtPath(ctx, tp.Path)
+			if err != nil {
+				return false, err
+			}
+			if !ok {
+				return false, fmt.Errorf("newly provisioned worktree project %q missing git metadata at %s", tp.Name, tp.Path)
+			}
+			wp.ComputedKey = key
+			worktreeProjects[key] = wp
+		}
+	}
+
+	var projs []Project
+	for _, key := range sortedProjectKeys(worktreeProjects) {
+		if _, ok := targetProjects[key]; ok {
+			projs = append(projs, worktreeProjects[key])
+		}
+	}
+
+	var mu sync.Mutex
+	err := runProjectsParallel(ctx, projs, func(wp Project) error {
+		key := wp.Key()
+		targetProj := targetProjects[key]
+		if wp.LocalConfig.Ignore || wp.LocalConfig.NoUpdate {
+			return nil
 		}
 
-		targetRev := parentProj.Revision
+		gitDir, commonGitDir, gitDirsOK := resolveProjectGitDirs(wp.Path)
+		currentRev := wp.Revision
+
+		targetRev := targetProj.Revision
 		if targetRev == "" || targetRev == "HEAD" {
 			targetRev = "refs/remotes/origin/main"
 		}
 
-		resolvedTargetRev, err := scm.CurrentRevisionForRef(ctx, targetRev)
-		if err != nil {
-			if err := scm.Fetch(ctx, "origin"); err != nil {
-				return fmt.Errorf("failed to fetch for %s: %v", wp.Name, err)
-			}
+		var resolvedTargetRev string
+		if sha1Re.MatchString(currentRev) && currentRev == targetRev {
+			resolvedTargetRev = currentRev
+		} else {
+			scm := gitutil.New(gitutil.RootDirOpt(wp.Path))
+			var err error
 			resolvedTargetRev, err = scm.CurrentRevisionForRef(ctx, targetRev)
 			if err != nil {
-				return fmt.Errorf("failed to resolve %s after fetch for %s: %v", targetRev, wp.Name, err)
+				if err := scm.Fetch(ctx, "origin"); err != nil {
+					return fmt.Errorf("failed to fetch for %s: %v", wp.Name, err)
+				}
+				resolvedTargetRev, err = scm.CurrentRevisionForRef(ctx, targetRev)
+				if err != nil {
+					return fmt.Errorf("failed to resolve %s after fetch for %s: %v", targetRev, wp.Name, err)
+				}
 			}
 		}
 
-		if currentRev == resolvedTargetRev {
-			return nil
+		updated := targetProj
+		updated.Path = wp.Path
+		updated.LocalConfig = wp.LocalConfig
+		updated.Revision = resolvedTargetRev
+
+		// Update JIRI_HEAD and refs/remotes/jiri/head before checking out so
+		// secondary jj workspaces auto-import resolvedTargetRev even when it is
+		// only on detached HEAD in the parent checkout.
+		if !gitDirsOK || !jiriRevisionFilesUpToDate(ctx, updated.Path, gitDir, commonGitDir, resolvedTargetRev) {
+			if err := updated.writeJiriRevisionFiles(ctx); err != nil {
+				return err
+			}
 		}
 
-		if isJJWorkspace(wp.Path) {
-			if err := checkoutJJWorkspace(ctx, wp.Path, resolvedTargetRev); err != nil {
-				return fmt.Errorf("failed to check out %s to %s: %v", wp.Name, resolvedTargetRev, err)
+		if currentRev != resolvedTargetRev {
+			if isJJWorkspace(wp.Path) {
+				if err := checkoutJJWorkspace(ctx, wp.Path, resolvedTargetRev); err != nil {
+					return fmt.Errorf("failed to check out %s to %s: %v", wp.Name, resolvedTargetRev, err)
+				}
+			} else {
+				scm := gitutil.New(gitutil.RootDirOpt(wp.Path))
+				if err := scm.Checkout(ctx, resolvedTargetRev, gitutil.DetachOpt(true)); err != nil {
+					return fmt.Errorf("failed to checkout %s to %s: %v", wp.Name, resolvedTargetRev, err)
+				}
 			}
-			return nil
+			changed.Store(true)
 		}
-		if err := scm.Checkout(ctx, resolvedTargetRev, gitutil.DetachOpt(true)); err != nil {
-			return fmt.Errorf("failed to checkout %s to %s: %v", wp.Name, resolvedTargetRev, err)
-		}
+
+		mu.Lock()
+		worktreeProjects[key] = updated
+		mu.Unlock()
 		return nil
 	})
+	return changed.Load(), err
+}
+
+// syncWorktreePackages synchronizes manifest packages into the worktree and
+// cleans up obsolete prebuilts when no packages remain.
+func syncWorktreePackages(ctx context.Context, pkgs Packages) (bool, error) {
+	if len(pkgs) == 0 {
+		if err := garbageCollectObsoletePrebuilt(ctx, pkgs); err != nil {
+			return false, err
+		}
+		if err := writeAttributesJSON(ctx); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	if err := FetchPackages(ctx, pkgs, DefaultPackageTimeout); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func WorktreePrune(ctx context.Context) error {
@@ -1097,38 +1636,18 @@ func getDirtyFiles(ctx context.Context, wtProj Project, allProjects Projects, pk
 	return dirtyFiles, nil
 }
 
-// relocateMovedWorktreeProjects detects projects whose paths changed in the parent
-// workspace (for example, after a manifest update) and prepares them before local
-// project scanning.
+// relocateSnapshotWorktreeProjects detects projects in wtSnapshotProjects whose
+// paths changed in the parent workspace (for example, after a manifest update),
+// renames their worktree directories, repairs bidirectional git/jj pointers,
+// and updates their paths in wtSnapshotProjects in place.
 //
-// In a Jiri worktree, each project has a .git file pointing to the parent repository's
-// .git/worktrees/<wt_name> directory. If the parent repository moves a project directory,
-// that gitdir pointer becomes broken. As a result, git operations in the worktree fail
-// and LocalProjects() will skip or misidentify the project.
-//
-// This function compares the worktree's latest snapshot against the parent's current
-// local projects, repairs the bidirectional gitlinks, and renames the worktree directory
-// to match the parent's new layout.
-//
-// ctx carries the worktree's Checkout. The parent's is passed separately
-// because this function needs both.
-func relocateMovedWorktreeProjects(ctx context.Context, parentCheckout *jiri.Checkout, parentLocalProjects Projects) error {
+// ctx carries the worktree's Checkout; parentCheckout carries the parent's.
+func relocateSnapshotWorktreeProjects(ctx context.Context, parentCheckout *jiri.Checkout, parentLocalProjects, wtSnapshotProjects Projects) (bool, error) {
 	checkout := jiri.CheckoutFromContext(ctx)
-	wtLatestSnapshot := checkout.UpdateHistoryLatestLink()
-	ok, err := isFile(wtLatestSnapshot)
-	if err != nil {
-		return fmt.Errorf("checking worktree snapshot %s: %w", wtLatestSnapshot, err)
-	}
-	if !ok {
-		return nil
-	}
+	relocated := false
 
-	wtSnapshotProjects, _, _, err := LoadSnapshotFile(ctx, wtLatestSnapshot)
-	if err != nil {
-		return fmt.Errorf("loading worktree snapshot %s: %w", wtLatestSnapshot, err)
-	}
-
-	for key, prevProj := range wtSnapshotProjects {
+	for _, key := range sortedProjectKeys(wtSnapshotProjects) {
+		prevProj := wtSnapshotProjects[key]
 		parentProj, ok := parentLocalProjects[key]
 		if !ok {
 			// Project in snapshot is not in parent workspace (removed or filtered).
@@ -1137,23 +1656,23 @@ func relocateMovedWorktreeProjects(ctx context.Context, parentCheckout *jiri.Che
 
 		relPrevPath, err := filepath.Rel(checkout.Root, prevProj.Path)
 		if err != nil {
-			return fmt.Errorf("calculating relative path for previous project %s (%s) relative to %s: %w", prevProj.Name, prevProj.Path, checkout.Root, err)
+			return relocated, fmt.Errorf("calculating relative path for previous project %s (%s) relative to %s: %w", prevProj.Name, prevProj.Path, checkout.Root, err)
 		}
 		relParentPath, err := filepath.Rel(parentCheckout.Root, parentProj.Path)
 		if err != nil {
-			return fmt.Errorf("calculating relative path for parent project %s (%s) relative to %s: %w", parentProj.Name, parentProj.Path, parentCheckout.Root, err)
+			return relocated, fmt.Errorf("calculating relative path for parent project %s (%s) relative to %s: %w", parentProj.Name, parentProj.Path, parentCheckout.Root, err)
 		}
 		if relPrevPath == relParentPath {
 			continue
 		}
 
 		// Verify whether the project exists at the previous path in the worktree.
-		if _, err := os.Stat(prevProj.Path); err != nil {
+		if _, err := os.Stat(filepath.Join(prevProj.Path, ".git")); err != nil {
 			if os.IsNotExist(err) {
 				// Project does not exist at previous path (may have already been moved or not checked out).
 				continue
 			}
-			return fmt.Errorf("checking worktree project path %s: %w", prevProj.Path, err)
+			return relocated, fmt.Errorf("checking worktree project path %s: %w", prevProj.Path, err)
 		}
 
 		// Edge case: the manifest may move a project into a subdirectory of its
@@ -1163,26 +1682,30 @@ func relocateMovedWorktreeProjects(ctx context.Context, parentCheckout *jiri.Che
 		// swap directory, since a directory can't be renamed into itself.
 		newWtProjPath := filepath.Join(checkout.Root, relParentPath)
 		if err := checkMoveDestination(prevProj.Path, newWtProjPath); err != nil {
-			return fmt.Errorf("cannot move worktree project %s from %s to %s: %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
+			return relocated, fmt.Errorf("cannot move worktree project %s from %s to %s: %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
 		}
 		if err := renameDir(ctx, prevProj.Path, newWtProjPath); err != nil {
-			return fmt.Errorf("renaming worktree project %s directory from %s to %s: %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
+			return relocated, fmt.Errorf("renaming worktree project %s directory from %s to %s: %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
 		}
 
 		// Repair bidirectional gitlinks between worktree and parent. Do this only
 		// after the move succeeds, so a failed move leaves consistent links.
 		if err := repairWorktreeGitLink(newWtProjPath, parentProj.Path); err != nil {
-			return fmt.Errorf("repairing gitlink for project %s (%s -> %s): %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
+			return relocated, fmt.Errorf("repairing gitlink for project %s (%s -> %s): %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
 		}
 		if isJJWorkspace(newWtProjPath) {
 			if err := repairJJRepoPointer(newWtProjPath, parentProj.Path); err != nil {
-				return fmt.Errorf("repairing jj repo pointer for project %s (%s -> %s): %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
+				return relocated, fmt.Errorf("repairing jj repo pointer for project %s (%s -> %s): %w", prevProj.Name, prevProj.Path, newWtProjPath, err)
 			}
 		}
 
-		log.Debugf(ctx, "Moved worktree project %s from %s to %s and repaired gitlink", prevProj.Name, prevProj.Path, newWtProjPath)
+		oldWtProjPath := prevProj.Path
+		prevProj.Path = newWtProjPath
+		wtSnapshotProjects[key] = prevProj
+		relocated = true
+		log.Debugf(ctx, "Moved worktree project %s from %s to %s and repaired gitlink", prevProj.Name, oldWtProjPath, newWtProjPath)
 	}
-	return nil
+	return relocated, nil
 }
 
 // repairWorktreeGitLink updates the bidirectional gitlink pointers between a worktree
@@ -1246,11 +1769,4 @@ func repairWorktreeGitLink(wtProjPath, parentProjPath string) error {
 	}
 
 	return nil
-}
-
-// sortedProjectKeys returns keys from projects in deterministic ProjectKey order.
-func sortedProjectKeys(projects Projects) []ProjectKey {
-	return slices.SortedFunc(maps.Keys(projects), func(a, b ProjectKey) int {
-		return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.remote, b.remote))
-	})
 }

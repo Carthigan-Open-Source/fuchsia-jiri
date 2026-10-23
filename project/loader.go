@@ -43,6 +43,7 @@ type loader struct {
 	importProjects   Projects
 	importCacheMap   map[string]importCache
 	update           bool
+	disallowClone    bool
 	cycleStack       []cycleInfo
 	manifests        map[string]bool
 	lockfiles        map[string]bool
@@ -423,6 +424,9 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 		}
 		key := imp.ProjectKey()
 		p, ok := ld.localProjects[key]
+		if !ok && ld.disallowClone {
+			return fmt.Errorf("import %q (remote %s) is missing in checkout %s; run 'jiri update' first", imp.Name, imp.Remote, checkout.Root)
+		}
 		cacheDirPath, err := cacheDirPathFromRemote(ctx, imp.Remote)
 		if err != nil {
 			return err
@@ -626,4 +630,25 @@ func (ld *loader) loadImport(ctx context.Context, root string, imp Import, cache
 		return ld.Load(ctx, root, "", filepath.Join(project.Path, imp.Manifest), "", imp.cycleKey(), &imp, localManifestProjects)
 	}
 	return ld.Load(ctx, root, project.Path, imp.Manifest, ref, imp.cycleKey(), &imp, localManifestProjects)
+}
+
+// loadManifestFile loads the manifest starting with file using localProjects,
+// refusing to clone missing remote manifest repositories when disallowClone is true.
+func loadManifestFile(ctx context.Context, file string, localProjects Projects, localManifestProjects []string, disallowClone bool) (Projects, Hooks, Packages, error) {
+	checkout := jiri.CheckoutFromContext(ctx)
+	ld := newManifestLoader(localProjects, false, file)
+	ld.disallowClone = disallowClone
+	if err := ld.Load(ctx, "", "", file, "", "", nil, localManifestProjects); err != nil {
+		return nil, nil, nil, err
+	}
+	jiri.AddCleanup(ctx, ld.cleanup)
+	if checkout.LockfileEnabled {
+		if err := ld.enforceLocks(ctx); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if !jiri.OverridesWarned(ctx) {
+		ld.warnOverrides(ctx)
+	}
+	return ld.Projects, ld.Hooks, ld.Packages, nil
 }

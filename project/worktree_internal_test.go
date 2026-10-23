@@ -7,10 +7,12 @@ package project
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -385,6 +387,578 @@ func TestProjectKeyStrictWeakOrdering(t *testing.T) {
 	}
 	if !slices.Equal(gotSorted, wantSorted) {
 		t.Errorf("sortedProjectKeys() = %v, want %v", gotSorted, wantSorted)
+	}
+}
+
+func TestResolveProjectGitDirs(t *testing.T) {
+	t.Parallel()
+
+	writeTestFile := func(t *testing.T, path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	testCases := []struct {
+		name  string
+		setup func(t *testing.T, baseDir string) (projPath, wantGitDir, wantCommonDir string)
+		want  bool
+	}{
+		{
+			name: "standalone git directory",
+			setup: func(t *testing.T, baseDir string) (string, string, string) {
+				t.Helper()
+				projDir := filepath.Join(baseDir, "repo")
+				gitDir := filepath.Join(projDir, ".git")
+				writeTestFile(t, filepath.Join(gitDir, "HEAD"), "0123456789abcdef0123456789abcdef01234567\n")
+				writeTestFile(t, filepath.Join(gitDir, jiri.ProjectMetaDir, jiri.ProjectMetaFile), "<project/>\n")
+				return projDir, gitDir, gitDir
+			},
+			want: true,
+		},
+		{
+			name: "worktree gitdir pointer with relative commondir",
+			setup: func(t *testing.T, baseDir string) (string, string, string) {
+				t.Helper()
+				parentGit := filepath.Join(baseDir, "parent", ".git")
+				wtGitDir := filepath.Join(parentGit, "worktrees", "wt1")
+				wtProj := filepath.Join(baseDir, "wt", "repo")
+				writeTestFile(t, filepath.Join(wtGitDir, "HEAD"), "0123456789abcdef0123456789abcdef01234567\n")
+				writeTestFile(t, filepath.Join(wtGitDir, "commondir"), "../..\n")
+				writeTestFile(t, filepath.Join(parentGit, jiri.ProjectMetaDir, jiri.ProjectMetaFile), "<project/>\n")
+				writeTestFile(t, filepath.Join(wtProj, ".git"), fmt.Sprintf("gitdir: %s\n", wtGitDir))
+				return wtProj, wtGitDir, parentGit
+			},
+			want: true,
+		},
+		{
+			name: "worktree relative gitdir pointer with absolute commondir",
+			setup: func(t *testing.T, baseDir string) (string, string, string) {
+				t.Helper()
+				parentGit := filepath.Join(baseDir, "parent", ".git")
+				wtGitDir := filepath.Join(parentGit, "worktrees", "wt1")
+				wtProj := filepath.Join(baseDir, "wt", "repo")
+				writeTestFile(t, filepath.Join(wtGitDir, "HEAD"), "0123456789abcdef0123456789abcdef01234567\n")
+				writeTestFile(t, filepath.Join(wtGitDir, "commondir"), parentGit+"\n")
+				writeTestFile(t, filepath.Join(parentGit, jiri.ProjectMetaDir, jiri.ProjectMetaFile), "<project/>\n")
+				relGitDir, err := filepath.Rel(wtProj, wtGitDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeTestFile(t, filepath.Join(wtProj, ".git"), fmt.Sprintf("gitdir: %s\n", relGitDir))
+				return wtProj, wtGitDir, parentGit
+			},
+			want: true,
+		},
+		{
+			name: "missing HEAD returns false",
+			setup: func(t *testing.T, baseDir string) (string, string, string) {
+				t.Helper()
+				projDir := filepath.Join(baseDir, "repo")
+				writeTestFile(t, filepath.Join(projDir, ".git", jiri.ProjectMetaDir, jiri.ProjectMetaFile), "<project/>\n")
+				return projDir, "", ""
+			},
+			want: false,
+		},
+		{
+			name: "missing jiri metadata returns false",
+			setup: func(t *testing.T, baseDir string) (string, string, string) {
+				t.Helper()
+				projDir := filepath.Join(baseDir, "repo")
+				writeTestFile(t, filepath.Join(projDir, ".git", "HEAD"), "0123456789abcdef0123456789abcdef01234567\n")
+				return projDir, "", ""
+			},
+			want: false,
+		},
+		{
+			name: "invalid gitlink file returns false",
+			setup: func(t *testing.T, baseDir string) (string, string, string) {
+				t.Helper()
+				projDir := filepath.Join(baseDir, "repo")
+				writeTestFile(t, filepath.Join(projDir, ".git"), "not-a-gitdir\n")
+				return projDir, "", ""
+			},
+			want: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			baseDir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			projPath, wantGitDir, wantCommonDir := tc.setup(t, baseDir)
+			gotGitDir, gotCommonDir, gotOK := resolveProjectGitDirs(projPath)
+			if gotOK != tc.want {
+				t.Fatalf("resolveProjectGitDirs() ok = %v, want %v", gotOK, tc.want)
+			}
+			if tc.want {
+				if gotGitDir != wantGitDir {
+					t.Errorf("gitDir = %q, want %q", gotGitDir, wantGitDir)
+				}
+				if gotCommonDir != wantCommonDir {
+					t.Errorf("commonGitDir = %q, want %q", gotCommonDir, wantCommonDir)
+				}
+			}
+		})
+	}
+}
+
+func TestReadLooseOrPackedRef(t *testing.T) {
+	t.Parallel()
+
+	const (
+		shaA = "1111111111111111111111111111111111111111"
+		shaB = "2222222222222222222222222222222222222222"
+		shaC = "3333333333333333333333333333333333333333"
+	)
+
+	testCases := []struct {
+		name       string
+		ref        string
+		hasLoose   bool
+		looseValue string
+		packedRefs string
+		wantVal    string
+		wantOK     bool
+	}{
+		{
+			name:       "loose hex ref",
+			ref:        "JIRI_HEAD",
+			hasLoose:   true,
+			looseValue: shaA + "\n",
+			wantVal:    shaA,
+			wantOK:     true,
+		},
+		{
+			name:       "loose ref shadows packed-refs",
+			ref:        "refs/remotes/jiri/head",
+			hasLoose:   true,
+			looseValue: shaA + "\n",
+			packedRefs: shaB + " refs/remotes/jiri/head\n",
+			wantVal:    shaA,
+			wantOK:     true,
+		},
+		{
+			name:       "symbolic loose ref does not fall through to packed-refs",
+			ref:        "JIRI_HEAD",
+			hasLoose:   true,
+			looseValue: "ref: refs/remotes/jiri/head\n",
+			packedRefs: shaB + " JIRI_HEAD\n",
+			wantVal:    "",
+			wantOK:     false,
+		},
+		{
+			name:       "non-hex loose ref does not fall through to packed-refs",
+			ref:        "refs/remotes/jiri/head",
+			hasLoose:   true,
+			looseValue: "not-a-sha\n",
+			packedRefs: shaB + " refs/remotes/jiri/head\n",
+			wantVal:    "",
+			wantOK:     false,
+		},
+		{
+			name: "packed-refs with comments and peeled tag lines",
+			ref:  "refs/remotes/jiri/head",
+			packedRefs: "# pack-refs with: peeled fully-peeled sorted\n" +
+				shaC + " refs/tags/v1.0\n" +
+				"^" + shaA + "\n" +
+				shaC + " refs/remotes/other/jiri/head\n" +
+				shaB + " refs/remotes/jiri/head\n",
+			wantVal: shaB,
+			wantOK:  true,
+		},
+		{
+			name:       "ref absent in both loose and packed-refs",
+			ref:        "refs/remotes/jiri/head",
+			packedRefs: shaA + " refs/remotes/origin/main\n",
+			wantVal:    "",
+			wantOK:     false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			baseDir := t.TempDir()
+			commonDir := t.TempDir()
+			if tc.hasLoose {
+				loosePath := filepath.Join(baseDir, filepath.FromSlash(tc.ref))
+				if err := os.MkdirAll(filepath.Dir(loosePath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(loosePath, []byte(tc.looseValue), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.packedRefs != "" {
+				if err := os.WriteFile(filepath.Join(commonDir, "packed-refs"), []byte(tc.packedRefs), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gotVal, gotOK := readLooseOrPackedRef(baseDir, commonDir, tc.ref)
+			if gotOK != tc.wantOK || gotVal != tc.wantVal {
+				t.Errorf("readLooseOrPackedRef() = (%q, %v), want (%q, %v)", gotVal, gotOK, tc.wantVal, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestJiriRevisionFilesUpToDate(t *testing.T) {
+	t.Parallel()
+
+	const (
+		rev1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		rev2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+
+	testCases := []struct {
+		name           string
+		expectedRev    string
+		jiriHead       string
+		remoteJiriHead string
+		packedRefs     string
+		hasLastBase    bool
+		want           bool
+	}{
+		{
+			name:           "up to date loose refs",
+			expectedRev:    rev1,
+			jiriHead:       rev1,
+			remoteJiriHead: rev1,
+			want:           true,
+		},
+		{
+			name:        "up to date with packed refs/remotes/jiri/head",
+			expectedRev: rev1,
+			jiriHead:    rev1,
+			packedRefs:  rev1 + " refs/remotes/jiri/head\n",
+			want:        true,
+		},
+		{
+			name:           "JIRI_LAST_BASE present requires cleanup",
+			expectedRev:    rev1,
+			jiriHead:       rev1,
+			remoteJiriHead: rev1,
+			hasLastBase:    true,
+			want:           false,
+		},
+		{
+			name:           "stale JIRI_HEAD",
+			expectedRev:    rev1,
+			jiriHead:       rev2,
+			remoteJiriHead: rev1,
+			want:           false,
+		},
+		{
+			name:           "stale refs/remotes/jiri/head",
+			expectedRev:    rev1,
+			jiriHead:       rev1,
+			remoteJiriHead: rev2,
+			want:           false,
+		},
+		{
+			name:           "non-hex expectedRev",
+			expectedRev:    "HEAD",
+			jiriHead:       rev1,
+			remoteJiriHead: rev1,
+			want:           false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := xtest.NewContext(t)
+			projPath := t.TempDir()
+			gitDir := t.TempDir()
+			commonDir := t.TempDir()
+
+			if tc.jiriHead != "" {
+				if err := os.WriteFile(filepath.Join(gitDir, "JIRI_HEAD"), []byte(tc.jiriHead+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.remoteJiriHead != "" {
+				refPath := filepath.Join(commonDir, "refs", "remotes", "jiri", "head")
+				if err := os.MkdirAll(filepath.Dir(refPath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(refPath, []byte(tc.remoteJiriHead+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.packedRefs != "" {
+				if err := os.WriteFile(filepath.Join(commonDir, "packed-refs"), []byte(tc.packedRefs), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.hasLastBase {
+				if err := os.WriteFile(filepath.Join(gitDir, "JIRI_LAST_BASE"), []byte(rev2+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			got := jiriRevisionFilesUpToDate(ctx, projPath, gitDir, commonDir, tc.expectedRev)
+			if got != tc.want {
+				t.Errorf("jiriRevisionFilesUpToDate() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSyncWorktreeManifest(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name        string
+		setup       func(t *testing.T, parentRoot, wtRoot string)
+		wantChanged bool
+		verify      func(t *testing.T, parentRoot, wtRoot string)
+	}{
+		{
+			name: "replaces read-only 0444 manifest atomically",
+			setup: func(t *testing.T, parentRoot, wtRoot string) {
+				t.Helper()
+				parentManifest := filepath.Join(parentRoot, jiri.JiriManifestFile)
+				if err := os.WriteFile(parentManifest, []byte("<manifest>v2</manifest>\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(parentManifest, 0o444); err != nil {
+					t.Fatal(err)
+				}
+				wtManifest := filepath.Join(wtRoot, jiri.JiriManifestFile)
+				if err := os.WriteFile(wtManifest, []byte("<manifest>v1</manifest>\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(wtManifest, 0o444); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantChanged: true,
+			verify: func(t *testing.T, parentRoot, wtRoot string) {
+				t.Helper()
+				wtManifest := filepath.Join(wtRoot, jiri.JiriManifestFile)
+				data, err := os.ReadFile(wtManifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(data) != "<manifest>v2</manifest>\n" {
+					t.Errorf("got %q, want v2 manifest", string(data))
+				}
+				fi, err := os.Lstat(wtManifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if fi.Mode().Perm() != 0o444 {
+					t.Errorf("perm = %o, want 0444", fi.Mode().Perm())
+				}
+			},
+		},
+		{
+			name: "skips rewrite when regular file content matches",
+			setup: func(t *testing.T, parentRoot, wtRoot string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(parentRoot, jiri.JiriManifestFile), []byte("<manifest/>\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(wtRoot, jiri.JiriManifestFile), []byte("<manifest/>\n"), 0o444); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantChanged: false,
+		},
+		{
+			name: "replaces symlink with regular file without modifying symlink target",
+			setup: func(t *testing.T, parentRoot, wtRoot string) {
+				t.Helper()
+				external := filepath.Join(parentRoot, "external.xml")
+				if err := os.WriteFile(external, []byte("<manifest>external</manifest>\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(external, filepath.Join(wtRoot, jiri.JiriManifestFile)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(parentRoot, jiri.JiriManifestFile), []byte("<manifest>inline</manifest>\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantChanged: true,
+			verify: func(t *testing.T, parentRoot, wtRoot string) {
+				t.Helper()
+				fi, err := os.Lstat(filepath.Join(wtRoot, jiri.JiriManifestFile))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !fi.Mode().IsRegular() {
+					t.Errorf("expected regular file, got mode %v", fi.Mode())
+				}
+			},
+		},
+		{
+			name: "preserves valid in-checkout relative symlink",
+			setup: func(t *testing.T, parentRoot, wtRoot string) {
+				t.Helper()
+				relTarget := filepath.Join("integration", "fuchsia", "minimal")
+				for _, item := range []struct {
+					root    string
+					content string
+				}{
+					{parentRoot, "<manifest>parent</manifest>\n"},
+					{wtRoot, "<manifest>worktree</manifest>\n"},
+				} {
+					full := filepath.Join(item.root, relTarget)
+					if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(full, []byte(item.content), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Symlink(relTarget, filepath.Join(parentRoot, jiri.JiriManifestFile)); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantChanged: true,
+			verify: func(t *testing.T, parentRoot, wtRoot string) {
+				t.Helper()
+				wtManifest := filepath.Join(wtRoot, jiri.JiriManifestFile)
+				wantRel := filepath.Join("integration", "fuchsia", "minimal")
+				gotTarget, err := os.Readlink(wtManifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if gotTarget != wantRel {
+					t.Errorf("Readlink() = %q, want %q", gotTarget, wantRel)
+				}
+				data, err := os.ReadFile(wtManifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(data) != "<manifest>worktree</manifest>\n" {
+					t.Errorf("manifest content = %q, want worktree content", string(data))
+				}
+				if changed, err := syncWorktreeManifest(parentRoot, wtRoot); err != nil || changed {
+					t.Errorf("second syncWorktreeManifest() = (%v, %v), want (false, nil)", changed, err)
+				}
+			},
+		},
+		{
+			name: "rewrites parent-only relative symlink to parent target",
+			setup: func(t *testing.T, parentRoot, wtRoot string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(parentRoot, "local_only.xml"), []byte("<manifest>parent-only</manifest>\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("local_only.xml", filepath.Join(parentRoot, jiri.JiriManifestFile)); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantChanged: true,
+			verify: func(t *testing.T, parentRoot, wtRoot string) {
+				t.Helper()
+				wtManifest := filepath.Join(wtRoot, jiri.JiriManifestFile)
+				wantTarget := filepath.Join(parentRoot, "local_only.xml")
+				gotTarget, err := os.Readlink(wtManifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if gotTarget != wantTarget {
+					t.Errorf("Readlink() = %q, want %q", gotTarget, wantTarget)
+				}
+				data, err := os.ReadFile(wtManifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(data) != "<manifest>parent-only</manifest>\n" {
+					t.Errorf("manifest content = %q, want parent-only content", string(data))
+				}
+				if changed, err := syncWorktreeManifest(parentRoot, wtRoot); err != nil || changed {
+					t.Errorf("second syncWorktreeManifest() = (%v, %v), want (false, nil)", changed, err)
+				}
+			},
+		},
+		{
+			name: "rewrites external relative symlink to resolved path",
+			setup: func(t *testing.T, parentRoot, wtRoot string) {
+				t.Helper()
+				extManifest := filepath.Join(filepath.Dir(parentRoot), "manifests", "v1.xml")
+				if err := os.MkdirAll(filepath.Dir(extManifest), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(extManifest, []byte("<manifest>external-rel</manifest>\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				relLink := filepath.Join("..", "manifests", "v1.xml")
+				if err := os.Symlink(relLink, filepath.Join(parentRoot, jiri.JiriManifestFile)); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantChanged: true,
+			verify: func(t *testing.T, parentRoot, wtRoot string) {
+				t.Helper()
+				wtManifest := filepath.Join(wtRoot, jiri.JiriManifestFile)
+				wantTarget := filepath.Join(filepath.Dir(parentRoot), "manifests", "v1.xml")
+				gotTarget, err := os.Readlink(wtManifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if gotTarget != wantTarget {
+					t.Errorf("Readlink() = %q, want %q", gotTarget, wantTarget)
+				}
+				data, err := os.ReadFile(wtManifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(data) != "<manifest>external-rel</manifest>\n" {
+					t.Errorf("manifest content = %q, want external-rel content", string(data))
+				}
+				if changed, err := syncWorktreeManifest(parentRoot, wtRoot); err != nil || changed {
+					t.Errorf("second syncWorktreeManifest() = (%v, %v), want (false, nil)", changed, err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			baseDir := t.TempDir()
+			parentRoot := filepath.Join(baseDir, "parent")
+			wtRoot := filepath.Join(parentRoot, jiri.RootMetaDir, "worktrees", "wt1")
+			if err := os.MkdirAll(parentRoot, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(wtRoot, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, parentRoot, wtRoot)
+			changed, err := syncWorktreeManifest(parentRoot, wtRoot)
+			if err != nil {
+				t.Fatalf("syncWorktreeManifest() failed: %v", err)
+			}
+			if changed != tc.wantChanged {
+				t.Errorf("changed = %v, want %v", changed, tc.wantChanged)
+			}
+			entries, err := os.ReadDir(wtRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), ".jiri_manifest.tmp") {
+					t.Errorf("unexpected leftover temp file in wtRoot: %s", e.Name())
+				}
+			}
+			if tc.verify != nil {
+				tc.verify(t, parentRoot, wtRoot)
+			}
+		})
 	}
 }
 

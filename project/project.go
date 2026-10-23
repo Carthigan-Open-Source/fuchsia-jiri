@@ -773,21 +773,25 @@ func (sm ScanMode) String() string {
 // if hooks are not passed, jiri will read JiriManifestFile and get hooks from there,
 // so always pass hooks incase updating from a snapshot
 func CreateSnapshot(ctx context.Context, file string, hooks Hooks, pkgs Packages, cipdEnsure bool, localManifestProjects []string) error {
-	checkout := jiri.CheckoutFromContext(ctx)
 	jiri.TimerPush(ctx, "create snapshot")
 	defer jiri.TimerPop(ctx)
+
+	// Add all local projects to manifest.
+	localProjects, err := LocalProjects(ctx, FullScan)
+	if err != nil {
+		return err
+	}
+	return writeSnapshotFile(ctx, file, localProjects, hooks, pkgs, cipdEnsure, localManifestProjects)
+}
+
+func writeSnapshotFile(ctx context.Context, file string, localProjects Projects, hooks Hooks, pkgs Packages, cipdEnsure bool, localManifestProjects []string) error {
+	checkout := jiri.CheckoutFromContext(ctx)
 
 	// Create a new Manifest with a Jiri version and current attributes
 	// pinned to each snapshot
 	manifest := Manifest{
 		Version:    ManifestVersion,
 		Attributes: checkout.FetchingAttrs,
-	}
-
-	// Add all local projects to manifest.
-	localProjects, err := LocalProjects(ctx, FullScan)
-	if err != nil {
-		return err
 	}
 
 	for _, project := range localProjects {
@@ -1471,7 +1475,6 @@ type UpdateUniverseParams struct {
 	FetchPackagesTimeout  uint
 	PackagesToSkip        []string
 	LocalManifestProjects []string
-	SkipStatus            bool
 }
 
 // UpdateUniverse updates all local projects and tools to match the remote
@@ -1578,7 +1581,23 @@ func WriteUpdateHistorySnapshot(ctx context.Context, hooks Hooks, pkgs Packages,
 	if err := CreateSnapshot(ctx, snapshotFile, hooks, pkgs, false, localManifestProjects); err != nil {
 		return err
 	}
+	return commitUpdateHistorySnapshot(checkout, snapshotFile)
+}
 
+// writeUpdateHistorySnapshotFromProjects writes an update history snapshot from
+// an already-resolved Projects map without scanning the filesystem.
+func writeUpdateHistorySnapshotFromProjects(ctx context.Context, localProjects Projects, hooks Hooks, pkgs Packages) error {
+	jiri.TimerPush(ctx, "create snapshot")
+	defer jiri.TimerPop(ctx)
+	checkout := jiri.CheckoutFromContext(ctx)
+	snapshotFile := filepath.Join(checkout.UpdateHistoryDir(), time.Now().Format(time.RFC3339))
+	if err := writeSnapshotFile(ctx, snapshotFile, localProjects, hooks, pkgs, false, nil); err != nil {
+		return err
+	}
+	return commitUpdateHistorySnapshot(checkout, snapshotFile)
+}
+
+func commitUpdateHistorySnapshot(checkout *jiri.Checkout, snapshotFile string) error {
 	latestLink, secondLatestLink := checkout.UpdateHistoryLatestLink(), checkout.UpdateHistorySecondLatestLink()
 
 	latestLinkExists, err := isFile(latestLink)
@@ -2595,22 +2614,18 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 				}
 				return nil
 			}
-			if !checkout.IsWorktree() {
-				if err := project.setDefaultConfigs(ctx); err != nil {
-					return err
-				}
+			if err := project.setDefaultConfigs(ctx); err != nil {
+				return err
 			}
 			if err := project.writeJiriRevisionFiles(ctx); err != nil {
 				return err
 			}
-			if !checkout.IsWorktree() {
-				if err := project.setupDefaultPushTarget(ctx); err != nil {
+			if err := project.setupDefaultPushTarget(ctx); err != nil {
+				return err
+			}
+			if hasSso {
+				if err := project.setupPushURL(ctx); err != nil {
 					return err
-				}
-				if hasSso {
-					if err := project.setupPushURL(ctx); err != nil {
-						return err
-					}
 				}
 			}
 			return nil
@@ -2621,31 +2636,29 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 	}
 	jiri.TimerPop(ctx)
 
-	if !params.SkipStatus {
-		if projectStatuses, err := getProjectStatus(ctx, remoteProjects); err != nil {
-			return fmt.Errorf("Error getting project status: %s", err)
-		} else if len(projectStatuses) != 0 {
-			msg := "Projects with local changes and/or not on JIRI_HEAD:"
-			for _, p := range projectStatuses {
-				relativePath, err := filepath.Rel(checkout.Cwd, p.Project.Path)
-				if err != nil {
-					// Just use the full path if an error occurred.
-					relativePath = p.Project.Path
-				}
-				msg = fmt.Sprintf("%s\n%s (%s):", msg, p.Project.Name, relativePath)
-				if p.HasChanges {
-					if log.FromContext(ctx).LoggerLevel >= log.DebugLevel {
-						msg = fmt.Sprintf("%s (%s: %s)", msg, color.FromContext(ctx).Yellow("Has changes"), p.Changes)
-					} else {
-						msg = fmt.Sprintf("%s (%s)", msg, color.FromContext(ctx).Yellow("Has changes"))
-					}
-				}
-				if !p.IsOnJiriHead {
-					msg = fmt.Sprintf("%s (%s)", msg, color.FromContext(ctx).Yellow("Not on JIRI_HEAD"))
+	if projectStatuses, err := getProjectStatus(ctx, remoteProjects); err != nil {
+		return fmt.Errorf("Error getting project status: %s", err)
+	} else if len(projectStatuses) != 0 {
+		msg := "Projects with local changes and/or not on JIRI_HEAD:"
+		for _, p := range projectStatuses {
+			relativePath, err := filepath.Rel(checkout.Cwd, p.Project.Path)
+			if err != nil {
+				// Just use the full path if an error occurred.
+				relativePath = p.Project.Path
+			}
+			msg = fmt.Sprintf("%s\n%s (%s):", msg, p.Project.Name, relativePath)
+			if p.HasChanges {
+				if log.FromContext(ctx).LoggerLevel >= log.DebugLevel {
+					msg = fmt.Sprintf("%s (%s: %s)", msg, color.FromContext(ctx).Yellow("Has changes"), p.Changes)
+				} else {
+					msg = fmt.Sprintf("%s (%s)", msg, color.FromContext(ctx).Yellow("Has changes"))
 				}
 			}
-			log.Warningf(ctx, "%s\n\nTo force an update to JIRI_HEAD, you may run 'jiri runp git checkout JIRI_HEAD'", msg)
+			if !p.IsOnJiriHead {
+				msg = fmt.Sprintf("%s (%s)", msg, color.FromContext(ctx).Yellow("Not on JIRI_HEAD"))
+			}
 		}
+		log.Warningf(ctx, "%s\n\nTo force an update to JIRI_HEAD, you may run 'jiri runp git checkout JIRI_HEAD'", msg)
 	}
 
 	if params.FetchPackages {

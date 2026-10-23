@@ -170,8 +170,10 @@ func convertWorktreeProject(ctx context.Context, wtProj, parentProj Project, wsN
 // convertMismatchedWorktreeProjects finds worktree projects whose type (git
 // worktree or jj workspace) doesn't match their main-checkout project, e.g.
 // because jj was set up in the main checkout after the worktree was created.
-// If convert is set, it converts them; otherwise it returns an error.
-func convertMismatchedWorktreeProjects(ctx context.Context, worktreeProjects, parentProjects Projects, convert bool, wsName string) error {
+// If convert is set, it converts them and reports whether any project was
+// converted; otherwise it returns an error.
+func convertMismatchedWorktreeProjects(ctx context.Context, worktreeProjects, parentProjects Projects, convert bool, wsName string) (bool, error) {
+	var converted bool
 	var errs []error
 	for _, key := range sortedProjectKeys(worktreeProjects) {
 		wp := worktreeProjects[key]
@@ -189,7 +191,9 @@ func convertMismatchedWorktreeProjects(ctx context.Context, worktreeProjects, pa
 		log.Infof(ctx, "Converting worktree project %s to match %s", wp.Path, pp.Path)
 		if err := convertWorktreeProject(ctx, wp, pp, wsName); err != nil {
 			errs = append(errs, fmt.Errorf("converting %s: %w", wp.Path, err))
+			continue
 		}
+		converted = true
 	}
-	return errors.Join(errs...)
+	return converted, errors.Join(errs...)
 }

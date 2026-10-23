@@ -869,19 +869,6 @@ func computeOp(local, remote *Project, state *ProjectState, rebaseTracked, rebas
 			source:      local.Path,
 		}}
 	case local != nil && remote != nil:
-		if isJJWorkspace(local.Path) {
-			// Only `jiri worktree sync` gets here with a jj workspace, after
-			// checkoutProjects has moved it with `jj new`, so the cases below would
-			// normally pick nullOperation anyway. Return it unconditionally so that
-			// git operations (checkout, rebase) never fight jj over the working
-			// copy, e.g. for unpinned revisions or changed remotes.
-			return nullOperation{commonOperation{
-				destination: remote.Path,
-				project:     *remote,
-				source:      local.Path,
-				state:       *state,
-			}}
-		}
 		localBranchesNeedUpdating := false
 		if !snapshot {
 			cb := state.CurrentBranch

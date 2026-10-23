@@ -798,21 +798,7 @@ func (ld *loader) enforceLocks(ctx context.Context) error {
 // errors about ".git/index.lock exists", you are likely calling
 // LoadManifestFile in parallel.
 func LoadManifestFile(ctx context.Context, file string, localProjects Projects, localManifestProjects []string) (Projects, Hooks, Packages, error) {
-	checkout := jiri.CheckoutFromContext(ctx)
-	ld := newManifestLoader(localProjects, false, file)
-	if err := ld.Load(ctx, "", "", file, "", "", nil, localManifestProjects); err != nil {
-		return nil, nil, nil, err
-	}
-	jiri.AddCleanup(ctx, ld.cleanup)
-	if checkout.LockfileEnabled {
-		if err := ld.enforceLocks(ctx); err != nil {
-			return nil, nil, nil, err
-		}
-	}
-	if !jiri.OverridesWarned(ctx) {
-		ld.warnOverrides(ctx)
-	}
-	return ld.Projects, ld.Hooks, ld.Packages, nil
+	return loadManifestFile(ctx, file, localProjects, localManifestProjects, false)
 }
 
 // LoadUpdatedManifest loads an updated manifest starting with the .jiri_manifest file for localProjects. It will use
