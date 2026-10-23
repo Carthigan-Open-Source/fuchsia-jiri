@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/jiritest/xtest"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -980,6 +981,107 @@ func TestWorktreeSyncProvisionsNewProjectAndSyncsManifest(t *testing.T) {
 	}
 }
 
+func TestWorktreeSyncZeroCIPDPrebuiltProjectionAndGC(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+
+	manifestRemote := t.TempDir()
+	manifest := project.Manifest{
+		Projects: []project.Project{
+			{
+				Name:   "manifest",
+				Path:   "manifest_dir",
+				Remote: manifestRemote,
+			},
+		},
+		Packages: []project.Package{
+			{
+				Name:    gnPkgName,
+				Path:    "prebuilt/tools/gn1",
+				Version: gnV1,
+			},
+			{
+				Name:    gnPkgName,
+				Path:    "prebuilt/tools/gn2",
+				Version: gnV1,
+			},
+		},
+	}
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": manifest,
+	})
+
+	root := t.TempDir()
+	jiriRun := jiriInit(t, root, "-enable-lockfile=false")
+	jiriRun("import", "manifest", manifestRemote)
+	jiriRun("update")
+
+	cipdBin := filepath.Join(root, jiri.RootMetaDir, "bin", "cipd")
+	poisonCIPD := func() {
+		t.Helper()
+		if err := os.Remove(cipdBin); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cipdBin, []byte("#!/bin/sh\necho 'unexpected cipd invocation' >&2\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restoreCIPD := func() {
+		t.Helper()
+		if err := os.Remove(cipdBin); err != nil {
+			t.Fatal(err)
+		}
+		xtest.EnsureCIPDBinary(t, cipdBin)
+	}
+
+	// Poison cipd before worktree add and worktree sync to guarantee zero cipd invocations.
+	poisonCIPD()
+
+	wtDir := filepath.Join(t.TempDir(), "wt")
+	jiriRun("worktree", "add", wtDir)
+
+	parentGn1Inode := getInode(t, filepath.Join(root, "prebuilt/tools/gn1/gn"))
+	wtGn1Inode := getInode(t, filepath.Join(wtDir, "prebuilt/tools/gn1/gn"))
+	wtGn2Inode := getInode(t, filepath.Join(wtDir, "prebuilt/tools/gn2/gn"))
+	if wtGn1Inode != parentGn1Inode || wtGn2Inode != parentGn1Inode {
+		t.Errorf("Expected worktree gn binaries to share inode %d with parent cache, got %d and %d", parentGn1Inode, wtGn1Inode, wtGn2Inode)
+	}
+
+	// Steady-state no-op sync also succeeds without invoking cipd.
+	jiriRunInDir(t, "", wtDir, "worktree", "sync")
+
+	// Roll gn1 to gnV2 and remove gn2 from the manifest, update parent, then re-poison cipd.
+	manifest.Packages = []project.Package{
+		{
+			Name:    gnPkgName,
+			Path:    "prebuilt/tools/gn1",
+			Version: gnV2,
+		},
+	}
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": manifest,
+	})
+	restoreCIPD()
+	jiriRun("update")
+	poisonCIPD()
+
+	// Syncing the worktree projects gnV2 from the cache and garbage-collects gn2 without cipd.
+	jiriRunInDir(t, "", wtDir, "worktree", "sync")
+
+	parentGn1V2Inode := getInode(t, filepath.Join(root, "prebuilt/tools/gn1/gn"))
+	if parentGn1V2Inode == parentGn1Inode {
+		t.Fatal("Expected gnV2 to have a distinct inode from gnV1")
+	}
+	if got := getInode(t, filepath.Join(wtDir, "prebuilt/tools/gn1/gn")); got != parentGn1V2Inode {
+		t.Errorf("Expected updated worktree gn1 inode %d, got %d", parentGn1V2Inode, got)
+	}
+	if fileExists(t, filepath.Join(wtDir, "prebuilt/tools/gn2")) {
+		t.Error("Expected obsolete prebuilt/tools/gn2 to be garbage-collected in worktree")
+	}
+}
+
 func TestWorktreeSyncConditionalHooks(t *testing.T) {
 	t.Parallel()
 
@@ -1555,6 +1657,78 @@ func TestWorktreeSyncSnapshotRecoveryAndPathCollision(t *testing.T) {
 			t.Errorf("other.txt = %q, want %q", got, "other content")
 		}
 	})
+}
+
+func TestWorktreeSyncFallbackToFetchPackages(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+
+	manifestRemote := t.TempDir()
+	manifest := project.Manifest{
+		Projects: []project.Project{
+			{
+				Name:   "manifest",
+				Path:   "manifest_dir",
+				Remote: manifestRemote,
+			},
+		},
+		Packages: []project.Package{
+			{
+				Name:    gnPkgName,
+				Path:    "prebuilt/tools/gn1",
+				Version: gnV1,
+			},
+		},
+	}
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": manifest,
+	})
+
+	root := t.TempDir()
+	jiriRun := jiriInit(t, root, "-enable-lockfile=false")
+	jiriRun("import", "manifest", manifestRemote)
+	jiriRun("update", "-fetch-packages=false")
+
+	if fileExists(t, filepath.Join(root, "prebuilt/tools/gn1/gn")) {
+		t.Fatal("Expected parent prebuilt/tools/gn1/gn to be absent when -fetch-packages=false")
+	}
+
+	// worktree add falls back to FetchPackages before <wt>/.jiri_manifest is written.
+	wtDir := filepath.Join(t.TempDir(), "wt")
+	jiriRun("worktree", "add", wtDir)
+
+	wtGn1V1Inode := getInode(t, filepath.Join(wtDir, "prebuilt/tools/gn1/gn"))
+
+	// Roll gn1 to gnV2 and add gn2 in the manifest while keeping parent package stamps absent.
+	manifest.Packages = []project.Package{
+		{
+			Name:    gnPkgName,
+			Path:    "prebuilt/tools/gn1",
+			Version: gnV2,
+		},
+		{
+			Name:    gnPkgName,
+			Path:    "prebuilt/tools/gn2",
+			Version: gnV2,
+		},
+	}
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": manifest,
+	})
+	jiriRun("update", "-fetch-packages=false")
+
+	// worktree sync falls back to FetchPackages using activePkgs even before <wt>/.jiri_manifest updates.
+	jiriRunInDir(t, "", wtDir, "worktree", "sync")
+
+	wtGn1V2Inode := getInode(t, filepath.Join(wtDir, "prebuilt/tools/gn1/gn"))
+	if wtGn1V2Inode == wtGn1V1Inode {
+		t.Error("Expected prebuilt/tools/gn1/gn in worktree to update from gnV1 to gnV2")
+	}
+	if !fileExists(t, filepath.Join(wtDir, "prebuilt/tools/gn2/gn")) {
+		t.Error("Expected newly added prebuilt/tools/gn2/gn to be fetched into worktree")
+	}
 }
 
 func TestWorktreeSyncUnappliedLocalManifestPathChange(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/cipd"
 	"go.fuchsia.dev/jiri/jiritest/xtest"
 )
 
@@ -1025,4 +1026,183 @@ func TestGetWorkspaceContext(t *testing.T) {
 			t.Fatal("expected error for malformed config XML, got nil")
 		}
 	})
+}
+
+func TestTryLinkPackagesFromParentCacheAttributesAndTrailingSlash(t *testing.T) {
+	t.Parallel()
+
+	const instID = "0123456789abcdef0123456789abcdef01234567"
+	pkgName := fmt.Sprintf("fuchsia/tools/tool/%s/", cipd.CurrentPlatform)
+
+	testCases := []struct {
+		name               string
+		parentAttrsJSON    string
+		parentPrebuiltJSON string
+		wtFetchingAttrs    string
+		wtPrebuiltProvider string
+		parentVirtualized  bool
+		internalPkg        bool
+		wantOK             bool
+		wantLinked         bool
+	}{
+		{
+			name:            "matching attribute set in different order and trailing slash in instance name",
+			parentAttrsJSON: `["extra", "internal"]`,
+			wtFetchingAttrs: "+internal,extra",
+			wantOK:          true,
+			wantLinked:      true,
+		},
+		{
+			name:            "mismatched parent attributes falls back",
+			parentAttrsJSON: `["internal"]`,
+			wtFetchingAttrs: "internal,extra",
+			wantOK:          false,
+		},
+		{
+			name:            "null attributes.json falls back",
+			parentAttrsJSON: `null`,
+			wtFetchingAttrs: "",
+			wantOK:          false,
+		},
+		{
+			name:               "rbe-casfs prebuilt provider falls back without touching cipd cache",
+			parentAttrsJSON:    `[]`,
+			wtFetchingAttrs:    "",
+			wtPrebuiltProvider: "rbe-casfs",
+			wantOK:             false,
+		},
+		{
+			name:              "virtualized parent stamp falls back",
+			parentAttrsJSON:   `[]`,
+			wtFetchingAttrs:   "",
+			parentVirtualized: true,
+			wantOK:            false,
+		},
+		{
+			name:               "empty prebuilt.json with internal package falls back",
+			parentAttrsJSON:    `[]`,
+			parentPrebuiltJSON: `{}`,
+			internalPkg:        true,
+			wantOK:             false,
+		},
+		{
+			name:               "internal_access false skips internal package even with leftover parent stamp",
+			parentAttrsJSON:    `[]`,
+			parentPrebuiltJSON: `{"internal_access": false}`,
+			internalPkg:        true,
+			wantOK:             true,
+			wantLinked:         false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := xtest.NewContext(t)
+			parentRoot := t.TempDir()
+			wtRoot := t.TempDir()
+
+			parentCheckout := &jiri.Checkout{
+				Root:             parentRoot,
+				PrebuiltJSON:     "prebuilt.json",
+				FetchingAttrs:    tc.wtFetchingAttrs,
+				PrebuiltProvider: tc.wtPrebuiltProvider,
+			}
+			wtCheckout := &jiri.Checkout{
+				Root:               wtRoot,
+				WorktreeParentRoot: parentRoot,
+				PrebuiltJSON:       "prebuilt.json",
+				FetchingAttrs:      tc.wtFetchingAttrs,
+				PrebuiltProvider:   tc.wtPrebuiltProvider,
+			}
+			wtCtx := jiri.WithCheckout(ctx, wtCheckout)
+
+			if err := os.MkdirAll(parentCheckout.RootMetaDir(), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(parentCheckout.RootMetaDir(), jiri.AttrsJSON), []byte(tc.parentAttrsJSON), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.parentPrebuiltJSON != "" {
+				if err := os.WriteFile(filepath.Join(parentCheckout.RootMetaDir(), parentCheckout.PrebuiltJSON), []byte(tc.parentPrebuiltJSON), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			inst := PackageCacheInstance{
+				Name:       pkgName,
+				Version:    "version:1",
+				InstanceID: instID,
+			}
+			cache := NewPackageCache(wtCheckout.PackageCacheDir())
+			if tc.wtPrebuiltProvider != "rbe-casfs" {
+				if err := os.MkdirAll(cache.Root(), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := cache.writeFormatVersion(); err != nil {
+					t.Fatal(err)
+				}
+				instDir := cache.InstanceDir(inst)
+				if err := os.MkdirAll(instDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(instDir, "tool-bin"), []byte("binary"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			parentDest := filepath.Join(parentRoot, "prebuilt", "tool")
+			if err := os.MkdirAll(parentDest, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := NewCacheStamp(parentDest).WriteWithMode(WorkspaceDestination{
+				RelPath:   "prebuilt/tool",
+				Instances: []PackageCacheInstance{inst},
+			}, tc.parentVirtualized, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			pkg := Package{
+				Name:      pkgName,
+				Path:      "prebuilt/tool",
+				Version:   "version:1",
+				Internal:  tc.internalPkg,
+				Instances: []PackageInstance{{Name: pkgName, ID: instID}},
+			}
+			pkgs := Packages{pkg.Key(): pkg}
+
+			pkgsWAccess, changed, ok, err := tryLinkPackagesFromParentCache(wtCtx, parentCheckout, pkgs, tc.internalPkg)
+			if err != nil {
+				t.Fatalf("tryLinkPackagesFromParentCache() error = %v", err)
+			}
+			if ok != tc.wantOK {
+				t.Fatalf("tryLinkPackagesFromParentCache() ok = %v, want %v", ok, tc.wantOK)
+			}
+			if tc.wtPrebuiltProvider == "rbe-casfs" {
+				if _, err := os.Stat(cache.Root()); !os.IsNotExist(err) {
+					t.Errorf("expected rbe-casfs not to create CIPD cache dir %s", cache.Root())
+				}
+			}
+			if tc.wantOK {
+				if changed != tc.wantLinked {
+					t.Errorf("changed = %v, want %v", changed, tc.wantLinked)
+				}
+				if tc.wantLinked {
+					if _, err := os.Stat(filepath.Join(wtRoot, "prebuilt", "tool", "tool-bin")); err != nil {
+						t.Errorf("expected hardlinked binary in worktree: %v", err)
+					}
+					if _, changedAgain, okAgain, err := tryLinkPackagesFromParentCache(wtCtx, parentCheckout, pkgs, tc.internalPkg); err != nil || !okAgain || changedAgain {
+						t.Errorf("second tryLinkPackagesFromParentCache() = (changed=%v, ok=%v, err=%v), want (false, true, nil)", changedAgain, okAgain, err)
+					}
+				} else {
+					if _, err := os.Stat(filepath.Join(wtRoot, "prebuilt", "tool")); !os.IsNotExist(err) {
+						t.Errorf("expected internal package not to be linked into worktree, stat err = %v", err)
+					}
+					if len(pkgsWAccess) != 0 {
+						t.Errorf("expected empty pkgsWAccess when internal_access=false, got %v", pkgsWAccess)
+					}
+				}
+			}
+		})
+	}
 }

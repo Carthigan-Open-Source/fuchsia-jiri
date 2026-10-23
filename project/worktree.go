@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -21,6 +22,7 @@ import (
 	"sync/atomic"
 
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/cipd"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/log"
 	"golang.org/x/sync/errgroup"
@@ -483,7 +485,7 @@ func WorktreeSync(ctx context.Context, wtRoot string, convertMismatched bool) er
 	projectsChanged = projectsChanged || relocated || converted
 
 	jiri.TimerPush(ctx, "sync worktree packages")
-	packagesChanged, err := syncWorktreePackages(ctx, pkgs)
+	packagesChanged, err := syncWorktreePackages(ctx, &parentCheckout, pkgs)
 	jiri.TimerPop(ctx)
 	if err != nil {
 		return err
@@ -1096,9 +1098,12 @@ func syncWorktreeProjects(ctx context.Context, parentCheckout *jiri.Checkout, pa
 	return changed.Load(), err
 }
 
-// syncWorktreePackages synchronizes manifest packages into the worktree and
-// cleans up obsolete prebuilts when no packages remain.
-func syncWorktreePackages(ctx context.Context, pkgs Packages) (bool, error) {
+// syncWorktreePackages projects prebuilt hardlink forests into the worktree
+// directly from the parent checkout's cache stamps and shared package cache
+// without invoking CIPD, falling back to FetchPackages when a non-CIPD
+// prebuilt provider is configured or when the parent cache is unmigrated,
+// incomplete, or out of date.
+func syncWorktreePackages(ctx context.Context, parentCheckout *jiri.Checkout, pkgs Packages) (bool, error) {
 	if len(pkgs) == 0 {
 		if err := garbageCollectObsoletePrebuilt(ctx, pkgs); err != nil {
 			return false, err
@@ -1108,10 +1113,258 @@ func syncWorktreePackages(ctx context.Context, pkgs Packages) (bool, error) {
 		}
 		return false, nil
 	}
-	if err := FetchPackages(ctx, pkgs, DefaultPackageTimeout); err != nil {
+
+	checkout := jiri.CheckoutFromContext(ctx)
+	if checkout != nil && checkout.PrebuiltProvider != "" && checkout.PrebuiltProvider != jiri.DefaultPrebuiltProvider {
+		if err := FetchPackages(ctx, pkgs, DefaultPackageTimeout); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
+	hasInternalPkgs := false
+	for _, pkg := range pkgs {
+		if pkg.Internal {
+			hasInternalPkgs = true
+			break
+		}
+	}
+
+	pkgsWAccess, changed, ok, err := tryLinkPackagesFromParentCache(ctx, parentCheckout, pkgs, hasInternalPkgs)
+	if err != nil {
 		return false, err
 	}
-	return true, nil
+	if !ok {
+		log.Debugf(ctx, "Parent package cache incomplete or out of date; falling back to FetchPackages")
+		if err := FetchPackages(ctx, pkgs, DefaultPackageTimeout); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
+	if err := garbageCollectObsoletePrebuilt(ctx, pkgsWAccess); err != nil {
+		return false, err
+	}
+	if hasInternalPkgs {
+		if err := writePackageJSON(ctx, len(pkgs) == len(pkgsWAccess)); err != nil {
+			return false, err
+		}
+	}
+	if err := writeAttributesJSON(ctx); err != nil {
+		return false, err
+	}
+	return changed, nil
+}
+
+type expectedPkgInstance struct {
+	pkg             Package
+	concreteName    string
+	expectedID      string
+	expectedVersion string
+}
+
+// resolvePkgForCurrentPlatform expands pkg's CIPD path for cipd.CurrentPlatform
+// and extracts its pinned instance ID (if locked or raw instance ID) or tag.
+func resolvePkgForCurrentPlatform(pkg Package) (expectedPkgInstance, bool, error) {
+	p := pkg
+	plats, err := p.GetPlatforms()
+	if err != nil {
+		return expectedPkgInstance{}, false, err
+	}
+	decl, err := cipd.Decl(p.Name, plats)
+	if err != nil {
+		return expectedPkgInstance{}, false, err
+	}
+	expanded, err := cipd.ResolvePlatforms(decl, []cipd.Platform{cipd.CurrentPlatform})
+	if err != nil {
+		return expectedPkgInstance{}, false, err
+	}
+	if len(expanded) == 0 {
+		return expectedPkgInstance{}, false, nil
+	}
+	concreteName := strings.TrimRight(expanded[0], "/")
+	res := expectedPkgInstance{
+		pkg:             pkg,
+		concreteName:    concreteName,
+		expectedVersion: pkg.Version,
+	}
+	if len(pkg.Instances) > 0 {
+		for _, inst := range pkg.Instances {
+			if strings.TrimRight(inst.Name, "/") == concreteName {
+				res.expectedID = inst.ID
+				return res, true, nil
+			}
+		}
+		res.expectedID = pkg.Instances[0].ID
+		return res, true, nil
+	}
+	if cipd.IsInstanceID(pkg.Version) {
+		res.expectedID = pkg.Version
+	}
+	return res, true, nil
+}
+
+// tryLinkPackagesFromParentCache attempts to project all manifest packages for
+// the worktree directly from the parent checkout's .jiri_cache_hash stamps and
+// shared .jiri_root/packages/instances cache while holding cache.Lock().
+// It returns ok=false (without error) when any precondition fails so the caller
+// can release the lock and fall back to FetchPackages.
+func tryLinkPackagesFromParentCache(ctx context.Context, parentCheckout *jiri.Checkout, pkgs Packages, hasInternalPkgs bool) (Packages, bool, bool, error) {
+	checkout := jiri.CheckoutFromContext(ctx)
+	if checkout.PrebuiltProvider != "" && checkout.PrebuiltProvider != jiri.DefaultPrebuiltProvider {
+		return nil, false, false, nil
+	}
+	cache := NewPackageCache(checkout.PackageCacheDir())
+
+	unlock, err := cache.Lock()
+	if err != nil {
+		return nil, false, false, err
+	}
+	defer unlock()
+
+	if !cache.isFormatVersionCurrent() {
+		return nil, false, false, nil
+	}
+	if _, err := os.Lstat(filepath.Join(checkout.Root, ".cipd")); err == nil {
+		return nil, false, false, nil
+	}
+	parentAttrsBytes, err := os.ReadFile(filepath.Join(parentCheckout.RootMetaDir(), jiri.AttrsJSON))
+	if err != nil {
+		return nil, false, false, nil
+	}
+	var parentAttrsList []string
+	if err := json.Unmarshal(parentAttrsBytes, &parentAttrsList); err != nil || parentAttrsList == nil {
+		return nil, false, false, nil
+	}
+	parentAttrs := make(attributes, len(parentAttrsList))
+	for _, attr := range parentAttrsList {
+		if key := strings.TrimSpace(attr); key != "" {
+			parentAttrs[key] = true
+		}
+	}
+	if !maps.Equal(parentAttrs, newAttributes(checkout.FetchingAttrs)) {
+		return nil, false, false, nil
+	}
+
+	parentInternalAccess := true
+	if hasInternalPkgs {
+		var ok bool
+		parentInternalAccess, ok = readCachedInternalAccess(jiri.WithCheckout(ctx, parentCheckout))
+		if !ok {
+			return nil, false, false, nil
+		}
+	}
+
+	groups := make(map[string][]Package)
+	for _, pkgKey := range slices.SortedFunc(maps.Keys(pkgs), func(a, b PackageKey) int {
+		return cmp.Or(cmp.Compare(a.path, b.path), cmp.Compare(a.name, b.name))
+	}) {
+		pkg := pkgs[pkgKey]
+		if pkg.Internal && !parentInternalAccess {
+			continue
+		}
+		relPath, err := pkg.ResolvePath()
+		if err != nil {
+			return nil, false, false, err
+		}
+		groups[relPath] = append(groups[relPath], pkg)
+	}
+
+	pkgsWAccess := make(Packages, len(pkgs))
+	destinations := make([]WorkspaceDestination, 0, len(groups))
+
+	for _, relPath := range slices.Sorted(maps.Keys(groups)) {
+		wtDestDir := filepath.Join(checkout.Root, relPath)
+		if fi, err := os.Lstat(wtDestDir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return nil, false, false, nil
+		}
+
+		var applicable []expectedPkgInstance
+		for _, pkg := range groups[relPath] {
+			exp, ok, err := resolvePkgForCurrentPlatform(pkg)
+			if err != nil {
+				return nil, false, false, err
+			}
+			if !ok {
+				pkgsWAccess[pkg.Key()] = pkg
+				continue
+			}
+			applicable = append(applicable, exp)
+		}
+		if len(applicable) == 0 {
+			continue
+		}
+
+		parentDestDir := filepath.Join(parentCheckout.Root, relPath)
+		stampData, err := NewCacheStamp(parentDestDir).ReadData()
+		if err != nil {
+			return nil, false, false, nil
+		}
+
+		if stampData.Virtualized || len(stampData.Instances) == 0 || filepath.Clean(stampData.TargetPath) != filepath.Clean(relPath) {
+			return nil, false, false, nil
+		}
+		for _, inst := range stampData.Instances {
+			if !cache.InstanceExists(inst) {
+				return nil, false, false, nil
+			}
+		}
+
+		used := make([]bool, len(stampData.Instances))
+		for _, ap := range applicable {
+			matchedIdx := -1
+			for idx, inst := range stampData.Instances {
+				if used[idx] {
+					continue
+				}
+				instName := strings.TrimRight(inst.Name, "/")
+				nameMatch := instName == ap.concreteName || (len(ap.pkg.Instances) > 0 && instName == strings.TrimRight(ap.pkg.Name, "/"))
+				if !nameMatch {
+					continue
+				}
+				if ap.expectedID != "" {
+					if inst.InstanceID != ap.expectedID {
+						continue
+					}
+				} else if inst.Version != ap.expectedVersion {
+					continue
+				}
+				matchedIdx = idx
+				break
+			}
+			if matchedIdx < 0 {
+				return nil, false, false, nil
+			}
+			used[matchedIdx] = true
+			pkgsWAccess[ap.pkg.Key()] = ap.pkg
+		}
+
+		for _, u := range used {
+			if !u {
+				return nil, false, false, nil
+			}
+		}
+
+		destinations = append(destinations, WorkspaceDestination{
+			RelPath:   relPath,
+			Instances: stampData.Instances,
+		})
+	}
+
+	changed := false
+	for _, wave := range PartitionDestinationsByAncestry(destinations) {
+		for _, dest := range wave {
+			if dest.IsUpToDate(checkout.Root, cache) {
+				continue
+			}
+			changed = true
+			if err := dest.Link(ctx, checkout.Root, cache); err != nil {
+				return nil, false, false, fmt.Errorf("failed to link destination %s: %w", dest.RelPath, err)
+			}
+		}
+	}
+
+	return pkgsWAccess, changed, true, nil
 }
 
 func WorktreePrune(ctx context.Context) error {
