@@ -151,6 +151,57 @@ func TestInitWorktreesDir(t *testing.T) {
 	}
 }
 
+func TestInitDissociate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		inits [][]string
+		want  bool
+	}{
+		{
+			name:  "default init",
+			inits: [][]string{{}},
+			want:  false,
+		},
+		{
+			name:  "dissociate enabled",
+			inits: [][]string{{"-dissociate"}},
+			want:  true,
+		},
+		{
+			name:  "reinit without dissociate clears it",
+			inits: [][]string{{"-dissociate"}, {}},
+			want:  false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			for _, flags := range tc.inits {
+				cmd := &initCmd{}
+				fs := flag.NewFlagSet("init", flag.ContinueOnError)
+				cmd.SetFlags(fs)
+				if err := fs.Parse(append(flags, dir)); err != nil {
+					t.Fatalf("Parse failed: %s", err)
+				}
+				if err := cmd.run(t.Context(), fs.Args()); err != nil {
+					t.Fatalf("run failed: %s", err)
+				}
+			}
+			cfg, err := jiri.ConfigFromFile(filepath.Join(dir, jiri.RootMetaDir, jiri.ConfigFile))
+			if err != nil {
+				t.Fatalf("ConfigFromFile failed: %s", err)
+			}
+			if cfg.Dissociate != tc.want {
+				t.Errorf("Dissociate = %v, want %v", cfg.Dissociate, tc.want)
+			}
+		})
+	}
+}
+
 func TestInitPackageCache(t *testing.T) {
 	t.Parallel()
 

@@ -177,9 +177,7 @@ func (c *initCmd) run(_ context.Context, args []string) error {
 		config.CachePath = c.cache
 	}
 
-	if c.dissociate {
-		config.Dissociate = true
-	}
+	config.Dissociate = c.dissociate
 
 	if c.keepGitHooks != "" {
 		if val, err := strconv.ParseBool(c.keepGitHooks); err != nil {

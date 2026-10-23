@@ -756,7 +756,6 @@ func (ops operations) Swap(i, j int) {
 // operations that describe the actions needed to update the target
 // projects.
 func computeOperations(
-	ctx context.Context,
 	localProjects,
 	remoteProjects Projects,
 	states map[ProjectKey]*ProjectState,
@@ -800,7 +799,7 @@ func computeOperations(
 		if s, ok := states[key]; ok {
 			state = s
 		}
-		result = append(result, computeOp(ctx, local, remote, state, rebaseTracked, rebaseUntracked, rebaseAll, snapshot))
+		result = append(result, computeOp(local, remote, state, rebaseTracked, rebaseUntracked, rebaseAll, snapshot))
 	}
 	sort.Sort(result)
 	return result, nil
@@ -855,8 +854,7 @@ func getProjectsToSkip(allProjects []Project, remoteProjects Projects, localMani
 	return skipProjects, nil
 }
 
-func computeOp(ctx context.Context, local, remote *Project, state *ProjectState, rebaseTracked, rebaseUntracked, rebaseAll, snapshot bool) operation {
-	checkout := jiri.CheckoutFromContext(ctx)
+func computeOp(local, remote *Project, state *ProjectState, rebaseTracked, rebaseUntracked, rebaseAll, snapshot bool) operation {
 	switch {
 	case local == nil && remote != nil:
 		return createOperation{commonOperation{
@@ -913,13 +911,6 @@ func computeOp(ctx context.Context, local, remote *Project, state *ProjectState,
 				state:       *state,
 			}, rebaseTracked, rebaseUntracked, rebaseAll, snapshot}
 		case local.Path != remote.Path:
-			if remote.Path == checkout.Root {
-				return createOperation{commonOperation{
-					destination: remote.Path,
-					project:     *remote,
-					source:      "",
-				}}
-			}
 			// moveOperation also does an update, so we don't need to check the
 			// revision here.
 			return moveOperation{commonOperation{

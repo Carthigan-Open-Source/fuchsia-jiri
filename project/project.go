@@ -2555,7 +2555,7 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 		return err
 	}
 
-	ops, err := computeOperations(ctx, localProjects, remoteProjects, states, params.RebaseTracked, params.RebaseUntracked, params.RebaseAll, snapshot, params.LocalManifestProjects)
+	ops, err := computeOperations(localProjects, remoteProjects, states, params.RebaseTracked, params.RebaseUntracked, params.RebaseAll, snapshot, params.LocalManifestProjects)
 	if err != nil {
 		return err
 	}

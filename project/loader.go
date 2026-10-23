@@ -7,6 +7,7 @@ package project
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,6 +18,7 @@ import (
 	"go.fuchsia.dev/jiri/color"
 	"go.fuchsia.dev/jiri/gitutil"
 	"go.fuchsia.dev/jiri/log"
+	"go.fuchsia.dev/jiri/retry"
 )
 
 type importCache struct {
@@ -62,15 +64,13 @@ type cycleInfo struct {
 	file, key string
 }
 
-// newManifestLoader returns a new manifest loader.  The localProjects are used
-// to resolve remote imports; if nil, encountering any remote import will result
-// in an error.  If update is true, remote manifest import projects that don't
-// exist locally are cloned under TmpDir, and inserted into localProjects.
-//
-// If update is true, remote changes to manifest projects will be fetched, and
-// manifest projects that don't exist locally will be created in temporary
-// directories, and added to localProjects.
+// newManifestLoader returns a new manifest loader. The localProjects are used
+// to resolve remote imports; projects that don't exist locally are cloned into
+// temporary directories under TmpDir and added to the loader's internal copy of
+// localProjects so the caller's map is not mutated.
 func newManifestLoader(localProjects Projects, update bool, file string) *loader {
+	clonedLocalProjects := make(Projects, len(localProjects))
+	maps.Copy(clonedLocalProjects, localProjects)
 	return &loader{
 		Projects:         make(Projects),
 		ProjectOverrides: make(map[string]Project),
@@ -79,7 +79,7 @@ func newManifestLoader(localProjects Projects, update bool, file string) *loader
 		Hooks:            make(Hooks),
 		Packages:         make(Packages),
 		PackageLocks:     make(PackageLocks),
-		localProjects:    localProjects,
+		localProjects:    clonedLocalProjects,
 		importProjects:   make(Projects),
 		update:           update,
 		importCacheMap:   make(map[string]importCache),
@@ -199,17 +199,23 @@ func (ld *loader) cloneManifestRepo(ctx context.Context, remote *Import, cacheDi
 			return err
 		}
 	}
+	r := remoteUrl
+	if cacheDirPath != "" {
+		r = cacheDirPath
+	}
 	opts := []gitutil.CloneOpt{gitutil.ReferenceOpt(cacheDirPath), gitutil.NoCheckoutOpt(true)}
 	if filter := checkout.PartialCloneFilter(p.Remote); filter != "" {
 		opts = append(opts, gitutil.PartialFilterOpt(filter))
 	}
-	if checkout.Dissociate {
-		opts = append(opts, gitutil.DissociateOpt(true))
-	}
-	if err := clone(ctx, remoteUrl, path, opts...); err != nil {
+	if err := clone(ctx, r, path, opts...); err != nil {
 		return err
 	}
 	scm := gitutil.New(gitutil.RootDirOpt(p.Path))
+	if cacheDirPath != "" {
+		if err := scm.AddOrReplaceRemote(ctx, "origin", remoteUrl); err != nil {
+			return err
+		}
+	}
 	if filter := checkout.PartialCloneFilter(p.Remote); filter != "" && cacheDirPath != "" {
 		// Set Cache Remote
 		if err := scm.Config(ctx, "extensions.partialClone", "origin"); err != nil {
@@ -221,8 +227,16 @@ func (ld *loader) cloneManifestRepo(ctx context.Context, remote *Import, cacheDi
 	}
 
 	p.Revision = remote.Revision
-	if err := checkoutHeadRevision(ctx, p, false); err != nil {
-		return fmt.Errorf("Not able to checkout head for %s(%s): %v", p.Name, p.Path, err)
+	if localManifest {
+		if err := checkoutHeadRevision(ctx, p, false); err != nil {
+			return fmt.Errorf("Not able to checkout head for %s(%s): %v", p.Name, p.Path, err)
+		}
+	} else if p.Revision != "" && p.Revision != "HEAD" {
+		if err := retry.Function(ctx, func() error {
+			return ensureRevisionFetched(ctx, scm, "origin", "", p.Revision)
+		}, fmt.Sprintf("Fetching %s for %s", p.Revision, p.Path), retry.AttemptsOpt(checkout.Attempts)); err != nil {
+			return fmt.Errorf("failed to fetch revision %s for project %s (%s): %w", p.Revision, p.Name, p.Path, err)
+		}
 	}
 	ld.localProjects[remote.ProjectKey()] = p
 	return nil
@@ -427,7 +441,7 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 		p.Revision = imp.Revision
 		ld.importProjects[key] = p
 
-		if err := ld.loadImport(ctx, nextRoot, imp, cacheDirPath, p, localManifestProjects); err != nil {
+		if err := ld.loadImport(ctx, nextRoot, imp, cacheDirPath, p, localManifestProjects, !ok); err != nil {
 			return err
 		}
 	}
@@ -532,7 +546,7 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 	return nil
 }
 
-func (ld *loader) loadImport(ctx context.Context, root string, imp Import, cacheDirPath string, project Project, localManifestProjects []string) (e error) {
+func (ld *loader) loadImport(ctx context.Context, root string, imp Import, cacheDirPath string, project Project, localManifestProjects []string, justCloned bool) (e error) {
 	lm := slices.Contains(localManifestProjects, project.Name)
 	ref := ""
 
@@ -553,40 +567,45 @@ func (ld *loader) loadImport(ctx context.Context, root string, imp Import, cache
 	} else {
 		// We don't need to fetch or find ref for local manifest changes
 		if !lm {
-			// We only fetch on updates.
-			if ld.update {
-				// Fetch only if project not pinned or revision not available in
-				// local git as we anyways update all the projects later.
-				fetch := true
-				if project.Revision != "" && project.Revision != "HEAD" {
-					if _, err := gitutil.New(gitutil.RootDirOpt(project.Path)).Show(ctx, project.Revision, ""); err == nil {
-						fetch = false
-					} else if ctx.Err() != nil {
-						return err
-					}
-				}
-				if fetch {
-					if cacheDirPath != "" {
-						remoteUrl := rewriteRemote(ctx, project.Remote)
-						if err := updateOrCreateCache(ctx, cacheDirPath, remoteUrl, project.Revision, 0); err != nil {
+			// When justCloned is true, cloneManifestRepo already updated the
+			// cache, cloned the repo, and fetched the target revision (or
+			// default branch).
+			if !justCloned {
+				// We only fetch on updates.
+				if ld.update {
+					// Fetch only if project not pinned or revision not available in
+					// local git as we anyways update all the projects later.
+					fetch := true
+					if project.Revision != "" && project.Revision != "HEAD" {
+						if _, err := gitutil.New(gitutil.RootDirOpt(project.Path)).Show(ctx, project.Revision, ""); err == nil {
+							fetch = false
+						} else if ctx.Err() != nil {
 							return err
 						}
 					}
-					// Fetch state from the remote so we can read the updated
-					// manifest later using `git show`, but don't change the
-					// current checkout state of the imported repo. That will be
-					// handled later when updating projects.
-					if err := fetchAll(ctx, project); err != nil {
-						return fmt.Errorf("Fetch failed for project(%s), %s", project.Path, err)
+					if fetch {
+						if cacheDirPath != "" {
+							remoteUrl := rewriteRemote(ctx, project.Remote)
+							if err := updateOrCreateCache(ctx, cacheDirPath, remoteUrl, project.Revision, 0); err != nil {
+								return err
+							}
+						}
+						// Fetch state from the remote so we can read the updated
+						// manifest later using `git show`, but don't change the
+						// current checkout state of the imported repo. That will be
+						// handled later when updating projects.
+						if err := fetchAll(ctx, project); err != nil {
+							return fmt.Errorf("Fetch failed for project(%s), %s", project.Path, err)
+						}
 					}
-				}
-			} else {
-				// If not updating then try to get file from JIRI_HEAD
-				if _, err := gitutil.New(gitutil.RootDirOpt(project.Path)).Show(ctx, "JIRI_HEAD", ""); err == nil {
-					// JIRI_HEAD available, set ref
-					ref = "JIRI_HEAD"
-				} else if ctx.Err() != nil {
-					return err
+				} else {
+					// If not updating then try to get file from JIRI_HEAD
+					if _, err := gitutil.New(gitutil.RootDirOpt(project.Path)).Show(ctx, "JIRI_HEAD", ""); err == nil {
+						// JIRI_HEAD available, set ref
+						ref = "JIRI_HEAD"
+					} else if ctx.Err() != nil {
+						return err
+					}
 				}
 			}
 			if ref == "" {

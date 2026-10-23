@@ -137,16 +137,70 @@ func TestImportRemoteManifest(t *testing.T) {
 		},
 	})
 
-	root := t.TempDir()
-	jiri := jiriInit(t, root)
-	jiri("import", "-name", "a", "a_manifest", aRemoteDir)
-	jiri("update")
+	tests := []struct {
+		name           string
+		useCache       bool
+		dissociate     bool
+		wantAlternates bool
+	}{
+		{
+			name: "no cache",
+		},
+		{
+			name:           "cache without dissociate",
+			useCache:       true,
+			wantAlternates: true,
+		},
+		{
+			name:       "cache with dissociate",
+			useCache:   true,
+			dissociate: true,
+		},
+	}
 
-	checkDirContents(t, root, []string{
-		"foo.txt",
-		"b_manifest",
-		"a/a_manifest",
-	})
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			var initFlags []string
+			if tc.useCache {
+				initFlags = append(initFlags, "-cache", t.TempDir())
+			}
+			if tc.dissociate {
+				initFlags = append(initFlags, "-dissociate")
+			}
+			jiri := jiriInit(t, root, initFlags...)
+			jiri("import", "-name", "a", "a_manifest", aRemoteDir)
+			jiri("update")
+
+			checkDirContents(t, root, []string{
+				"foo.txt",
+				"b_manifest",
+				"a/a_manifest",
+			})
+
+			for _, repo := range []struct {
+				dir        string
+				wantRemote string
+			}{
+				{dir: root, wantRemote: bRemoteDir},
+				{dir: filepath.Join(root, "a"), wantRemote: aRemoteDir},
+			} {
+				gotRemote := strings.TrimSpace(runSubprocess(t, repo.dir, "git", "config", "--get", "remote.origin.url"))
+				if gotRemote != repo.wantRemote {
+					t.Errorf("remote.origin.url in %s = %q, want %q", repo.dir, gotRemote, repo.wantRemote)
+				}
+				alternatesPath := filepath.Join(repo.dir, ".git", "objects", "info", "alternates")
+				_, err := os.Stat(alternatesPath)
+				if tc.wantAlternates && err != nil {
+					t.Errorf("expected alternates file %s to exist: %s", alternatesPath, err)
+				} else if !tc.wantAlternates && !os.IsNotExist(err) {
+					t.Errorf("expected alternates file %s not to exist, got err: %s", alternatesPath, err)
+				}
+			}
+		})
+	}
 }
 
 // Checks that -local-manifest works.
