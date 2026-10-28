@@ -796,9 +796,9 @@ func (ld *loader) enforceLocks(ctx context.Context) error {
 // invokes git operations which require a lock on the filesystem.  If you see
 // errors about ".git/index.lock exists", you are likely calling
 // LoadManifestFile in parallel.  The exception is loading the manifests of
-// several checkouts concurrently: unlike LoadUpdatedManifest,
-// LoadManifestFile only reads local projects, clones missing manifest
-// projects into a private temporary directory, and relies on
+// several checkouts concurrently (as LoadWorktreePackageIndex does): unlike
+// LoadUpdatedManifest, LoadManifestFile only reads local projects, clones
+// missing manifest projects into a private temporary directory, and relies on
 // updateOrCreateCache serializing updates per git cache directory.
 func LoadManifestFile(ctx context.Context, file string, localProjects Projects, localManifestProjects []string) (Projects, Hooks, Packages, error) {
 	return loadManifestFile(ctx, file, localProjects, localManifestProjects, false)

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cipd"
@@ -34,7 +35,10 @@ type WorktreePackageIndex struct {
 }
 
 // LoadWorktreePackageIndex inspects the main repository and all active worktrees,
-// resolving packages from local manifests and unpinned versions.
+// resolving packages from local manifests and unpinned versions. Workspaces
+// whose manifests can't be loaded or whose package ACLs can't be checked are
+// skipped with a warning; failing to resolve a workspace's packages is an
+// error.
 func LoadWorktreePackageIndex(ctx context.Context, activePkgs Packages) (*WorktreePackageIndex, error) {
 	checkout := jiri.CheckoutFromContext(ctx)
 	destinations := make(map[string][]WorkspaceDestination)
@@ -61,55 +65,36 @@ func LoadWorktreePackageIndex(ctx context.Context, activePkgs Packages) (*Worktr
 		roots = append(roots, checkout.Root)
 	}
 
+	workspaces, loadErrs := loadWorkspacePackages(ctx, roots, activePkgs)
 	instanceMap := make(map[string]PackageCacheInstance)
 
-	for _, rt := range roots {
-		var wsCheckout *jiri.Checkout
+	// Report load failures, filter ACLs and collect destinations serially,
+	// in roots order, so that warnings are logged in a deterministic order,
+	// each package's ACL is checked at most once (see jiri.CIPDReadAccess),
+	// the first error by root order is returned, and instanceMap is merged
+	// deterministically.
+	for i, rt := range roots {
+		if err := loadErrs[i]; err != nil {
+			log.Warningf(ctx, "%v", err)
+			continue
+		}
+		ws := workspaces[i]
+		if ws == nil {
+			continue
+		}
+
 		var pkgsToUse Packages
-		if rt == checkout.Root {
-			if len(activePkgs) == 0 {
-				continue
-			}
-			wsCheckout = checkout
-			pkgsToUse = activePkgs
+		if ws.active {
+			pkgsToUse = ws.pkgs
 		} else {
-			var err error
-			wsCheckout, err = getWorkspaceContext(ctx, rt)
-			if err != nil {
-				log.Warningf(ctx, "Failed to get workspace context for worktree %s: %v", rt, err)
-				continue
-			}
-
-			manifestFile := filepath.Join(rt, jiri.JiriManifestFile)
-			if _, err := os.Stat(manifestFile); err != nil {
-				log.Warningf(ctx, "Failed to access manifest file %s for worktree %s: %v", manifestFile, rt, err)
-				continue
-			}
-
-			projects, err := LocalProjects(jiri.WithCheckout(ctx, wsCheckout), FastScan)
-			if err != nil {
-				log.Warningf(ctx, "Failed to scan local projects for worktree %s: %v", rt, err)
-				continue
-			}
-			localManifestProjects, _ := getDefaultLocalManifestProjects(jiri.WithCheckout(ctx, wsCheckout))
-			manifestProjects, _, pkgs, err := LoadManifestFile(jiri.WithCheckout(ctx, wsCheckout), manifestFile, projects, localManifestProjects)
-			if err != nil {
-				log.Warningf(ctx, "Failed to load manifest %s for worktree %s: %v", manifestFile, rt, err)
-				continue
-			}
-			if len(pkgs) == 0 {
-				continue
-			}
-
-			_ = FilterOptionalProjectsPackages(jiri.WithCheckout(ctx, wsCheckout), wsCheckout.FetchingAttrs, manifestProjects, pkgs)
-			pkgsToUse, _, err = pkgs.FilterACL(ctx)
+			pkgsToUse, _, err = ws.pkgs.FilterACL(ctx)
 			if err != nil {
 				log.Warningf(ctx, "Failed to filter package ACLs for worktree %s: %v", rt, err)
 				continue
 			}
 		}
 
-		wsDests, err := collectWorkspaceDestinations(jiri.WithCheckout(ctx, wsCheckout), pkgsToUse)
+		wsDests, err := collectWorkspaceDestinations(jiri.WithCheckout(ctx, ws.checkout), pkgsToUse)
 		if err != nil {
 			return nil, err
 		}
@@ -137,6 +122,88 @@ func LoadWorktreePackageIndex(ctx context.Context, activePkgs Packages) (*Worktr
 		Instances:               instances,
 		DestinationsByWorkspace: destinations,
 	}, nil
+}
+
+// maxConcurrentWorkspaceLoads bounds how many workspaces loadWorkspacePackages
+// loads at once (if Jobs is lower, Jobs bounds it instead). Each load scans
+// local projects with up to Jobs concurrent git commands, so without this
+// bound syncing with many worktrees could run up to Jobs*Jobs git processes
+// at once.
+const maxConcurrentWorkspaceLoads = 16
+
+// workspacePackages holds the packages declared by a workspace's manifest.
+type workspacePackages struct {
+	checkout *jiri.Checkout
+	pkgs     Packages
+	// active is set for the checkout that the command runs in, whose
+	// packages were already loaded and filtered by the caller.
+	active bool
+}
+
+// loadWorkspacePackages loads the packages declared by each workspace in
+// roots, except for the active checkout, whose packages the caller already
+// loaded and filtered as activePkgs. Workspaces are loaded concurrently, since
+// scanning local projects and loading manifests dominate the time to build a
+// WorktreePackageIndex in checkouts with many worktrees. The results are
+// indexed like roots; see loadWorkspacePackagesAt.
+func loadWorkspacePackages(ctx context.Context, roots []string, activePkgs Packages) ([]*workspacePackages, []error) {
+	checkout := jiri.CheckoutFromContext(ctx)
+	jiri.TimerPush(ctx, "load worktree manifests")
+	defer jiri.TimerPop(ctx)
+	ctx = jiri.WithoutTimer(ctx)
+
+	workspaces := make([]*workspacePackages, len(roots))
+	errs := make([]error, len(roots))
+	limit := make(chan struct{}, min(checkout.Jobs, maxConcurrentWorkspaceLoads))
+	var wg sync.WaitGroup
+	for i, rt := range roots {
+		if rt == checkout.Root {
+			if len(activePkgs) > 0 {
+				workspaces[i] = &workspacePackages{checkout: checkout, pkgs: activePkgs, active: true}
+			}
+			continue
+		}
+		wg.Go(func() {
+			limit <- struct{}{}
+			defer func() { <-limit }()
+			workspaces[i], errs[i] = loadWorkspacePackagesAt(ctx, rt)
+		})
+	}
+	wg.Wait()
+	return workspaces, errs
+}
+
+// loadWorkspacePackagesAt loads the packages declared by the workspace at
+// root, with optional packages filtered by the workspace's fetching
+// attributes. It returns nil packages if the workspace declares none, and an
+// error describing the failure, to be logged as a warning, if the workspace
+// can't be loaded.
+func loadWorkspacePackagesAt(ctx context.Context, root string) (*workspacePackages, error) {
+	wsCheckout, err := getWorkspaceContext(ctx, root)
+	if err != nil {
+		return nil, fmt.Errorf("Failed to get workspace context for worktree %s: %w", root, err)
+	}
+	ctx = jiri.WithCheckout(ctx, wsCheckout)
+
+	manifestFile := filepath.Join(root, jiri.JiriManifestFile)
+	if _, err := os.Stat(manifestFile); err != nil {
+		return nil, fmt.Errorf("Failed to access manifest file %s for worktree %s: %w", manifestFile, root, err)
+	}
+
+	projects, err := LocalProjects(ctx, FastScan)
+	if err != nil {
+		return nil, fmt.Errorf("Failed to scan local projects for worktree %s: %w", root, err)
+	}
+	localManifestProjects, _ := getDefaultLocalManifestProjects(ctx)
+	manifestProjects, _, pkgs, err := LoadManifestFile(ctx, manifestFile, projects, localManifestProjects)
+	if err != nil {
+		return nil, fmt.Errorf("Failed to load manifest %s for worktree %s: %w", manifestFile, root, err)
+	}
+	if len(pkgs) == 0 {
+		return nil, nil
+	}
+	_ = FilterOptionalProjectsPackages(ctx, wsCheckout.FetchingAttrs, manifestProjects, pkgs)
+	return &workspacePackages{checkout: wsCheckout, pkgs: pkgs}, nil
 }
 
 // EnsureFile constructs the master CIPDEnsureFile containing all instances across all worktrees.

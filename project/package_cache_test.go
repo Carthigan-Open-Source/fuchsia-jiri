@@ -5,17 +5,22 @@
 package project_test
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cipd"
+	"go.fuchsia.dev/jiri/color"
 	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/jiritest/xtest"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -473,6 +478,172 @@ func TestWorktreePackageIndex_FiltersInaccessibleInternalPackages(t *testing.T) 
 	}
 	if got := callCounts(); !maps.Equal(got, wantCounts) {
 		t.Errorf("cipd acl-check call counts = %v, want %v", got, wantCounts)
+	}
+}
+
+// TestWorktreePackageIndex_ManyWorktrees verifies that LoadWorktreePackageIndex,
+// which loads workspace manifests concurrently, collects the destinations of
+// the main checkout and every worktree along with the union of their
+// instances, skips worktrees that fail to load, and warns about manifest
+// overrides only once. Run with -race to check the concurrent loading.
+func TestWorktreePackageIndex_ManyWorktrees(t *testing.T) {
+	t.Parallel()
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	var logs bytes.Buffer
+	ctx = log.WithLogger(ctx, log.NewLogger(log.WarningLevel, color.NewColor(color.ColorNever), false, 0, 100*time.Second, &logs, &logs))
+
+	const numWorktrees = 8
+	sharedPkg := project.Package{
+		Name:    "shared/pkg",
+		Path:    "prebuilt/shared",
+		Version: fmt.Sprintf("%040x", 0),
+	}
+	uniquePkg := func(name string, i int) project.Package {
+		return project.Package{
+			Name:    "unique/" + name,
+			Path:    "prebuilt/" + name,
+			Version: fmt.Sprintf("%040x", i+1),
+		}
+	}
+	writeManifest := func(root string, pkgs ...project.Package) {
+		t.Helper()
+		m := &project.Manifest{
+			Packages: pkgs,
+			// Every manifest has an override, but the user should only be
+			// warned about it once.
+			ProjectOverrides: []project.Project{{
+				Name:     "overridden",
+				Remote:   "https://example.com/overridden",
+				Revision: "0123456789abcdef0123456789abcdef01234567",
+			}},
+		}
+		if err := m.ToFile(ctx, filepath.Join(root, jiri.JiriManifestFile)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mainUniquePkg := uniquePkg("main", numWorktrees)
+	writeManifest(checkout.Root, sharedPkg, mainUniquePkg)
+	activePkgs := project.Packages{
+		sharedPkg.Key():     sharedPkg,
+		mainUniquePkg.Key(): mainUniquePkg,
+	}
+	wantPaths := map[string][]string{
+		checkout.Root: {sharedPkg.Path, mainUniquePkg.Path},
+	}
+	wantIIDs := map[string]bool{
+		sharedPkg.Version:     true,
+		mainUniquePkg.Version: true,
+	}
+	for i := range numWorktrees {
+		name := fmt.Sprintf("wt%d", i)
+		wtRoot := filepath.Join(checkout.WorktreesDir(), name)
+		if err := os.MkdirAll(filepath.Join(wtRoot, jiri.RootMetaDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		pkg := uniquePkg(name, i)
+		writeManifest(wtRoot, sharedPkg, pkg)
+		wantPaths[wtRoot] = []string{sharedPkg.Path, pkg.Path}
+		wantIIDs[pkg.Version] = true
+	}
+	// A worktree without a manifest and one with an invalid manifest are
+	// skipped with warnings.
+	brokenRoot := filepath.Join(checkout.WorktreesDir(), "broken")
+	if err := os.MkdirAll(filepath.Join(brokenRoot, jiri.RootMetaDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	invalidRoot := filepath.Join(checkout.WorktreesDir(), "invalid")
+	if err := os.MkdirAll(filepath.Join(invalidRoot, jiri.RootMetaDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(invalidRoot, jiri.JiriManifestFile), []byte("<manifest>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	index, err := project.LoadWorktreePackageIndex(ctx, activePkgs)
+	if err != nil {
+		t.Fatalf("LoadWorktreePackageIndex failed: %v", err)
+	}
+
+	if len(index.DestinationsByWorkspace) != len(wantPaths) {
+		t.Errorf("index.DestinationsByWorkspace has %d workspaces, want %d", len(index.DestinationsByWorkspace), len(wantPaths))
+	}
+	for root, want := range wantPaths {
+		var got []string
+		for _, d := range index.DestinationsFor(root) {
+			got = append(got, d.RelPath)
+		}
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("index.DestinationsFor(%q) paths = %v, want %v", root, got, want)
+		}
+	}
+	gotIIDs := make(map[string]bool)
+	for _, inst := range index.Instances {
+		gotIIDs[inst.InstanceID] = true
+	}
+	if !maps.Equal(gotIIDs, wantIIDs) || len(index.Instances) != len(wantIIDs) {
+		t.Errorf("index.Instances = %+v, want one instance for each of %v", index.Instances, slices.Sorted(maps.Keys(wantIIDs)))
+	}
+
+	out := logs.String()
+	if got := strings.Count(out, "is pinned to revision"); got != 1 {
+		t.Errorf("got %d override warnings, want 1; logs:\n%s", got, out)
+	}
+	// Load failures are warned about in workspace order: "broken" sorts
+	// before "invalid".
+	missingIdx := strings.Index(out, "Failed to access manifest file")
+	invalidIdx := strings.Index(out, "Failed to load manifest")
+	if strings.Count(out, "Failed to access manifest file") != 1 || strings.Count(out, "Failed to load manifest") != 1 || missingIdx > invalidIdx {
+		t.Errorf("want one missing manifest warning followed by one invalid manifest warning; logs:\n%s", out)
+	}
+}
+
+// TestWorktreePackageIndex_ReturnsFirstResolveError verifies that when
+// several worktrees' packages can't be resolved, LoadWorktreePackageIndex
+// returns the error for the first worktree in order, without warning about
+// worktrees after it.
+func TestWorktreePackageIndex_ReturnsFirstResolveError(t *testing.T) {
+	t.Parallel()
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	var logs bytes.Buffer
+	ctx = log.WithLogger(ctx, log.NewLogger(log.WarningLevel, color.NewColor(color.ColorNever), false, 0, 100*time.Second, &logs, &logs))
+
+	newWorktree := func(name string, pkgs ...project.Package) {
+		t.Helper()
+		wtRoot := filepath.Join(checkout.WorktreesDir(), name)
+		if err := os.MkdirAll(filepath.Join(wtRoot, jiri.RootMetaDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if len(pkgs) == 0 {
+			return
+		}
+		m := &project.Manifest{Packages: pkgs}
+		if err := m.ToFile(ctx, filepath.Join(wtRoot, jiri.JiriManifestFile)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Package paths that aren't valid templates can't be resolved.
+	badPkg := func(path string) project.Package {
+		return project.Package{
+			Name:    "bad/pkg",
+			Path:    path,
+			Version: fmt.Sprintf("%040x", 1),
+		}
+	}
+	newWorktree("wt-a", badPkg("prebuilt/{{bad-a"))
+	newWorktree("wt-b", badPkg("prebuilt/{{bad-b"))
+	// Has no manifest, so would be warned about if it were reached.
+	newWorktree("wt-c")
+
+	_, err := project.LoadWorktreePackageIndex(ctx, nil)
+	if err == nil || !strings.Contains(err.Error(), "bad-a") {
+		t.Errorf("LoadWorktreePackageIndex() error = %v, want the error for wt-a", err)
+	}
+	if out := logs.String(); strings.Contains(out, "wt-c") {
+		t.Errorf("got warnings about wt-c, which is after the failing worktree:\n%s", out)
 	}
 }
 
