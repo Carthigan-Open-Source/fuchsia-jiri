@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 
@@ -1290,86 +1291,114 @@ func RunHooks(ctx context.Context, hooks Hooks, runHookTimeout uint) error {
 	return err
 }
 
+// applyGitHooks writes jiri's commit-msg hook and copies each project's
+// GitHooks into the git hooks directory of the project of each operation.
+//
+// Projects are handled concurrently, up to Jobs at once, since finding a
+// project's hooks directory runs git commands. Each project has its own hooks
+// directory, so they don't conflict. As when they were handled one at a time,
+// the error for the first failing operation in ops is returned; unlike then,
+// hooks are still applied to the projects of later operations.
 func applyGitHooks(ctx context.Context, ops []operation) error {
+	checkout := jiri.CheckoutFromContext(ctx)
 	jiri.TimerPush(ctx, "apply githooks")
 	defer jiri.TimerPop(ctx)
-	for _, op := range ops {
-		// If project directory no longer exist, we don't want to run hooks.
-		if _, err := os.Stat(op.Project().Path); os.IsNotExist(err) {
-			continue
-		}
-		// Dynamically find githook directory.
-		scm := gitutil.New(gitutil.RootDirOpt(op.Project().Path))
-		gitHooksDstDir, err := scm.CurrentGitHooksPath(ctx)
+	errs := make([]error, len(ops))
+	limit := make(chan struct{}, checkout.Jobs)
+	var wg sync.WaitGroup
+	for i, op := range ops {
+		limit <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-limit }()
+			errs[i] = applyProjectGitHooks(ctx, op.Project())
+		})
+	}
+	wg.Wait()
+	for _, err := range errs {
 		if err != nil {
 			return err
 		}
-		// Check if directory is a valid git repo. E.g. third_party/rpc.
-		// If git top level repo does not match operation path, then it's no longer a project, skip hooks.
-		topLevel, err := scm.TopLevel(ctx)
-		if err != nil {
-			return err
-		}
-		if topLevel != op.Project().Path {
-			continue
-		}
-		if !op.Project().LocalConfig.Ignore && !op.Project().LocalConfig.NoUpdate {
-			if err := os.MkdirAll(gitHooksDstDir, 0755); err != nil {
-				return fmtError(err)
-			}
-			hookPath := filepath.Join(gitHooksDstDir, "commit-msg")
-			commitHook, err := os.Create(hookPath)
-			if err != nil {
-				return fmtError(err)
-			}
-			if _, err := commitHook.Write(commitMsgHookBytes); err != nil {
-				return err
-			}
-			log.Debugf(ctx, "Saved commit-msg hook to project %q", op.Project().Path)
-			commitHook.Close()
-			if err := os.Chmod(hookPath, 0750); err != nil {
-				return fmtError(err)
-			}
-		}
-		if op.Project().GitHooks == "" {
-			log.Debugf(ctx, "GitHooks unset for %s", op.Project().Name)
-			continue
-		}
-		log.Debugf(ctx, "GitHooks is %s for %s", op.Project().GitHooks, op.Project().Name)
-		// Apply git hooks, overwriting any existing hooks.  Jiri is in control of
-		// writing all hooks.
+	}
+	return nil
+}
 
-		// Copy the specified GitHooks directory into the project's git
-		// hook directory.  We walk the file system, creating directories
-		// and copying files as we encounter them.
-		copyFn := func(path string, info os.FileInfo, err error) error {
-			if err != nil {
-				return err
-			}
-			relPath, err := filepath.Rel(op.Project().GitHooks, path)
-			if err != nil {
-				return err
-			}
-			dst := filepath.Join(gitHooksDstDir, relPath)
-			if info.IsDir() {
-				return fmtError(os.MkdirAll(dst, 0755))
-			}
-			src, err := os.ReadFile(path)
-			if err != nil {
-				return fmtError(err)
-			}
-			// The file *must* be executable to be picked up by git.
-			err = os.WriteFile(dst, src, 0755)
-			if err != nil {
-				return fmtError(err)
-			}
-			log.Debugf(ctx, "Saved %s hook to hooksdir (%s) for project %s", filepath.Base(path), gitHooksDstDir, op.Project().Name)
-			return nil
+// applyProjectGitHooks applies git hooks to project; see applyGitHooks.
+func applyProjectGitHooks(ctx context.Context, project Project) error {
+	// If project directory no longer exist, we don't want to run hooks.
+	if _, err := os.Stat(project.Path); os.IsNotExist(err) {
+		return nil
+	}
+	// Dynamically find githook directory.
+	scm := gitutil.New(gitutil.RootDirOpt(project.Path))
+	gitHooksDstDir, err := scm.CurrentGitHooksPath(ctx)
+	if err != nil {
+		return err
+	}
+	// Check if directory is a valid git repo. E.g. third_party/rpc.
+	// If git top level repo does not match operation path, then it's no longer a project, skip hooks.
+	topLevel, err := scm.TopLevel(ctx)
+	if err != nil {
+		return err
+	}
+	if topLevel != project.Path {
+		return nil
+	}
+	if !project.LocalConfig.Ignore && !project.LocalConfig.NoUpdate {
+		if err := os.MkdirAll(gitHooksDstDir, 0755); err != nil {
+			return fmtError(err)
 		}
-		if err := filepath.Walk(op.Project().GitHooks, copyFn); err != nil {
-			log.Debugf(ctx, "Failed to copy hooks for %s: %v", op.Project().Name, err)
+		hookPath := filepath.Join(gitHooksDstDir, "commit-msg")
+		commitHook, err := os.Create(hookPath)
+		if err != nil {
+			return fmtError(err)
+		}
+		if _, err := commitHook.Write(commitMsgHookBytes); err != nil {
 			return err
 		}
+		log.Debugf(ctx, "Saved commit-msg hook to project %q", project.Path)
+		commitHook.Close()
+		if err := os.Chmod(hookPath, 0750); err != nil {
+			return fmtError(err)
+		}
+	}
+	if project.GitHooks == "" {
+		log.Debugf(ctx, "GitHooks unset for %s", project.Name)
+		return nil
+	}
+	log.Debugf(ctx, "GitHooks is %s for %s", project.GitHooks, project.Name)
+	// Apply git hooks, overwriting any existing hooks.  Jiri is in control of
+	// writing all hooks.
+
+	// Copy the specified GitHooks directory into the project's git
+	// hook directory.  We walk the file system, creating directories
+	// and copying files as we encounter them.
+	copyFn := func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		relPath, err := filepath.Rel(project.GitHooks, path)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(gitHooksDstDir, relPath)
+		if info.IsDir() {
+			return fmtError(os.MkdirAll(dst, 0755))
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return fmtError(err)
+		}
+		// The file *must* be executable to be picked up by git.
+		err = os.WriteFile(dst, src, 0755)
+		if err != nil {
+			return fmtError(err)
+		}
+		log.Debugf(ctx, "Saved %s hook to hooksdir (%s) for project %s", filepath.Base(path), gitHooksDstDir, project.Name)
+		return nil
+	}
+	if err := filepath.Walk(project.GitHooks, copyFn); err != nil {
+		log.Debugf(ctx, "Failed to copy hooks for %s: %v", project.Name, err)
+		return err
 	}
 	return nil
 }
