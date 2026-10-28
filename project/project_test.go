@@ -234,6 +234,97 @@ func TestLocalProjectWithConfig(t *testing.T) {
 	}
 }
 
+// TestLocalProjectsFastScanManyProjects tests that FastScan, which checks
+// the projects in the latest snapshot concurrently, reads each project's
+// LocalConfig and revision, and reports an unreadable LocalConfig.
+func TestLocalProjectsFastScanManyProjects(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	// Use fewer jobs than projects so that the concurrency limit binds.
+	checkout.Jobs = 3
+
+	const numProjects = 12
+	var localProjects []project.Project
+	revisions := make(map[string]string)
+	for i := range numProjects {
+		name := projectName(i)
+		path := filepath.Join(checkout.Root, name)
+		if err := os.MkdirAll(path, 0755); err != nil {
+			t.Fatal(err)
+		}
+		git := gitutil.New(gitutil.UserNameOpt("John Doe"), gitutil.UserEmailOpt("john.doe@example.com"), gitutil.RootDirOpt(path))
+		if err := git.Init(ctx, path); err != nil {
+			t.Fatal(err)
+		}
+		if err := git.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		rev, err := git.CurrentRevision(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		revisions[path] = rev
+		p := project.Project{
+			Path:   path,
+			Name:   name,
+			Remote: path,
+		}
+		if err := project.InternalWriteMetadata(ctx, p, path); err != nil {
+			t.Fatalf("writeMetadata(%v, %v) failed: %v", p, path, err)
+		}
+		if i%2 == 1 {
+			if err := project.WriteLocalConfig(ctx, p, project.LocalConfig{NoUpdate: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		localProjects = append(localProjects, p)
+	}
+
+	if err := (&project.Manifest{}).ToFile(ctx, checkout.JiriManifestFile()); err != nil {
+		t.Fatal(err)
+	}
+	if err := project.WriteUpdateHistorySnapshot(ctx, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := project.LocalProjects(ctx, project.FastScan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != numProjects {
+		t.Fatalf("LocalProjects(FastScan) found %d projects, want %d", len(got), numProjects)
+	}
+	for i, want := range localProjects {
+		p, ok := got[want.Key()]
+		if !ok {
+			t.Errorf("LocalProjects(FastScan) is missing project %s", want.Name)
+			continue
+		}
+		if p.Path != want.Path {
+			t.Errorf("project %s path: got %s, want %s", want.Name, p.Path, want.Path)
+		}
+		if gotNoUpdate, wantNoUpdate := p.LocalConfig.NoUpdate, i%2 == 1; gotNoUpdate != wantNoUpdate {
+			t.Errorf("project %s local config no-update: got %t, want %t", want.Name, gotNoUpdate, wantNoUpdate)
+		}
+		if p.Revision != revisions[want.Path] {
+			t.Errorf("project %s revision: got %s, want %s", want.Name, p.Revision, revisions[want.Path])
+		}
+	}
+
+	// An unreadable LocalConfig is an error.
+	badProject := localProjects[numProjects/2]
+	configFile := filepath.Join(badProject.Path, ".git", jiri.ProjectMetaDir, jiri.ProjectConfigFile)
+	if err := os.WriteFile(configFile, []byte("<config"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = project.LocalProjects(ctx, project.FastScan)
+	if err == nil || !strings.Contains(err.Error(), badProject.Path) {
+		t.Errorf("LocalProjects(FastScan) with an unreadable config for %s: got error %v, want one naming it", badProject.Path, err)
+	}
+}
+
 func TestFileImportCycle(t *testing.T) {
 	t.Parallel()
 

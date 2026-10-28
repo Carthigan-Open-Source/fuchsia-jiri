@@ -6,6 +6,7 @@ package project
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -22,6 +23,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1048,27 +1050,92 @@ func LocalProjects(ctx context.Context, scanMode ScanMode) (Projects, error) {
 			}
 			return nil, err
 		}
-		projectsExist, err := projectsExistLocally(ctx, snapshotProjects)
+		projects, projectsExist, err := matchLocalProjects(ctx, snapshotProjects)
 		if err != nil {
 			return nil, err
 		}
 		if projectsExist {
-			for key, p := range snapshotProjects {
-				gitDir, err := p.CommonGitDir(ctx)
-				if err != nil {
-					return nil, err
-				}
-				localConfigFile := filepath.Join(gitDir, jiri.ProjectMetaDir, jiri.ProjectConfigFile)
-				if p.LocalConfig, err = LocalConfigFromFile(ctx, localConfigFile); err != nil {
-					return nil, fmt.Errorf("Error while reading config for project %s(%s): %s", p.Name, p.Path, err)
-				}
-				snapshotProjects[key] = p
-			}
-			return setProjectRevisions(ctx, snapshotProjects)
+			return setProjectRevisions(ctx, projects)
 		}
 	}
 
 	return loadLocalProjectsSlow(ctx)
+}
+
+// matchLocalProjects checks whether all the given projects exist on the local
+// filesystem and, if they do, returns them with their LocalConfig read from
+// disk. It returns false if any project doesn't exist locally. Note that this
+// may return true even if there are projects on the local filesystem not
+// included in the provided projects argument.
+//
+// Projects are checked concurrently, running up to Jobs at once, since each
+// check runs git commands. All projects are checked before any result is
+// reported, so the result doesn't depend on scheduling: an error checking
+// whether a project exists takes precedence over a missing project, which
+// takes precedence over an error reading a project's LocalConfig, and the
+// error for the first project by path is returned.
+func matchLocalProjects(ctx context.Context, projects Projects) (Projects, bool, error) {
+	checkout := jiri.CheckoutFromContext(ctx)
+	jiri.TimerPush(ctx, "match manifest")
+	defer jiri.TimerPop(ctx)
+
+	type result struct {
+		key     ProjectKey
+		project Project
+		isLocal bool
+		// err is the error checking whether the project exists locally.
+		err error
+		// configErr is the error reading the project's LocalConfig.
+		configErr error
+	}
+	results := make([]result, 0, len(projects))
+	for key, p := range projects {
+		results = append(results, result{key: key, project: p})
+	}
+	slices.SortFunc(results, func(a, b result) int {
+		return cmp.Compare(a.project.Path, b.project.Path)
+	})
+
+	limit := make(chan struct{}, checkout.Jobs)
+	var wg sync.WaitGroup
+	for i := range results {
+		r := &results[i]
+		limit <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-limit }()
+			p := &r.project
+			var gitDir string
+			gitDir, r.isLocal, r.err = localProjectGitDir(ctx, p.Path)
+			if r.err != nil || !r.isLocal {
+				return
+			}
+			localConfigFile := filepath.Join(gitDir, jiri.ProjectMetaDir, jiri.ProjectConfigFile)
+			var err error
+			if p.LocalConfig, err = LocalConfigFromFile(ctx, localConfigFile); err != nil {
+				r.configErr = fmt.Errorf("Error while reading config for project %s(%s): %s", p.Name, p.Path, err)
+			}
+		})
+	}
+	wg.Wait()
+
+	for _, r := range results {
+		if r.err != nil {
+			return nil, false, r.err
+		}
+	}
+	for _, r := range results {
+		if !r.isLocal {
+			return nil, false, nil
+		}
+	}
+	matched := make(Projects, len(results))
+	for _, r := range results {
+		if r.configErr != nil {
+			return nil, false, r.configErr
+		}
+		matched[r.key] = r.project
+	}
+	return matched, true, nil
 }
 
 func loadLocalProjectsSlow(ctx context.Context) (Projects, error) {
@@ -1084,25 +1151,6 @@ func loadLocalProjectsSlow(ctx context.Context) (Projects, error) {
 		return nil, err
 	}
 	return setProjectRevisions(ctx, projects)
-}
-
-// projectsExistLocally returns true iff all the given projects exist on the
-// local filesystem.
-// Note that this may return true even if there are projects on the local
-// filesystem not included in the provided projects argument.
-func projectsExistLocally(ctx context.Context, projects Projects) (bool, error) {
-	jiri.TimerPush(ctx, "match manifest")
-	defer jiri.TimerPop(ctx)
-	for _, p := range projects {
-		isLocal, err := IsLocalProject(ctx, p.Path)
-		if err != nil {
-			return false, err
-		}
-		if !isLocal {
-			return false, nil
-		}
-	}
-	return true, nil
 }
 
 func MatchLocalWithRemote(localProjects, remoteProjects Projects) {
@@ -1715,38 +1763,45 @@ func resetLocalProject(ctx context.Context, local, remote Project, cleanupBranch
 
 // IsLocalProject returns true if there is a project at the given path.
 func IsLocalProject(ctx context.Context, path string) (bool, error) {
+	_, isLocal, err := localProjectGitDir(ctx, path)
+	return isLocal, err
+}
+
+// localProjectGitDir reports whether there is a project at the given path
+// and, if there is, returns its common git directory.
+func localProjectGitDir(ctx context.Context, path string) (string, bool, error) {
 	if evaluated, err := filepath.EvalSymlinks(path); err == nil {
 		path = evaluated
 	}
 	dotGit := filepath.Join(path, ".git")
 	if _, err := os.Stat(dotGit); err != nil {
-		return false, nil
+		return "", false, nil
 	}
 	scm := gitutil.New(gitutil.RootDirOpt(path))
 	gitDir, err := scm.CommonGitDir(ctx)
 	if err != nil {
-		return false, nil
+		return "", false, nil
 	}
 	topLevel, err := scm.TopLevel(ctx)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	if path != topLevel {
-		return false, nil
+		return "", false, nil
 	}
 	// Existence of a metadata directory is how we know we've found a
 	// Jiri-maintained project.
 	metadataDir := filepath.Join(gitDir, jiri.ProjectMetaDir)
 	if _, err := os.Stat(metadataDir); err != nil {
 		if os.IsNotExist(err) {
-			return false, nil
+			return "", false, nil
 		} else if os.IsPermission(err) {
 			log.Warningf(ctx, "Directory %q doesn't have read permission, skipping it\n\n", path)
-			return false, nil
+			return "", false, nil
 		}
-		return false, fmtError(err)
+		return "", false, fmtError(err)
 	}
-	return true, nil
+	return gitDir, true, nil
 }
 
 // ProjectAtPath returns a Project struct corresponding to the project at the
