@@ -631,3 +631,54 @@ func TestApplyConfig(t *testing.T) {
 		}
 	})
 }
+
+func TestDelegatedCommandsConfig(t *testing.T) {
+	t.Parallel()
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, ConfigFile)
+
+	xmlContent := `<config>
+  <delegated_commands>
+    <command name="update" destination="fuchsia-workspace sync"/>
+    <command name="status" destination="custom-status --verbose"/>
+  </delegated_commands>
+</config>`
+	if err := os.WriteFile(configPath, []byte(xmlContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := ConfigFromFile(configPath)
+	if err != nil {
+		t.Fatalf("ConfigFromFile failed: %v", err)
+	}
+	if len(cfg.DelegatedCommands) != 2 {
+		t.Fatalf("expected 2 delegated commands, got %d", len(cfg.DelegatedCommands))
+	}
+
+	if dest, ok := cfg.DelegatedDestination("update"); !ok || dest != "fuchsia-workspace sync" {
+		t.Errorf("DelegatedDestination(update) = (%q, %v), want (%q, true)", dest, ok, "fuchsia-workspace sync")
+	}
+	if dest, ok := cfg.DelegatedDestination("status"); !ok || dest != "custom-status --verbose" {
+		t.Errorf("DelegatedDestination(status) = (%q, %v), want (%q, true)", dest, ok, "custom-status --verbose")
+	}
+	if dest, ok := cfg.DelegatedDestination("patch"); ok || dest != "" {
+		t.Errorf("DelegatedDestination(patch) = (%q, %v), want (\"\", false)", dest, ok)
+	}
+
+	var nilCfg *Config
+	if dest, ok := nilCfg.DelegatedDestination("update"); ok || dest != "" {
+		t.Errorf("nilCfg.DelegatedDestination(update) = (%q, %v), want (\"\", false)", dest, ok)
+	}
+
+	roundTripPath := filepath.Join(tmpDir, "roundtrip_config")
+	if err := cfg.Write(roundTripPath); err != nil {
+		t.Fatalf("cfg.Write failed: %v", err)
+	}
+	reloaded, err := ConfigFromFile(roundTripPath)
+	if err != nil {
+		t.Fatalf("ConfigFromFile(roundTripPath) failed: %v", err)
+	}
+	if dest, ok := reloaded.DelegatedDestination("update"); !ok || dest != "fuchsia-workspace sync" {
+		t.Errorf("reloaded DelegatedDestination(update) = (%q, %v), want (%q, true)", dest, ok, "fuchsia-workspace sync")
+	}
+}

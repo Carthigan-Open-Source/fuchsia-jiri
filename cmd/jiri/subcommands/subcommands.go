@@ -9,14 +9,69 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cmdline"
 )
 
+var (
+	osExit      = os.Exit
+	execCommand = exec.Command
+)
+
 type cmdBase struct {
 	topLevelFlags jiri.TopLevelFlags
+}
+
+func parseDestination(dest string) (string, []string) {
+	if _, err := os.Stat(dest); err == nil {
+		return dest, nil
+	}
+	parts := strings.Fields(dest)
+	if len(parts) == 0 {
+		return dest, nil
+	}
+	return parts[0], parts[1:]
+}
+
+func executeDelegated(subcmd, dest string, forwardedArgs []string) {
+	if strings.TrimSpace(dest) == "" {
+		fmt.Fprintf(os.Stderr, "Error: delegated command %q has empty destination\n", subcmd)
+		osExit(1)
+		return
+	}
+
+	bin, binArgs := parseDestination(dest)
+	execArgs := append(binArgs, forwardedArgs...)
+
+	fmt.Fprintf(os.Stderr, "Delegating 'jiri %s' to %q...\n", subcmd, dest)
+
+	cmd := execCommand(bin, execArgs...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode := exitErr.ExitCode()
+			if exitCode != -1 {
+				osExit(exitCode)
+				return
+			}
+			osExit(1)
+			return
+		}
+		fmt.Fprintf(os.Stderr, "Error: failed to execute delegated command %q (%s): %v\n", subcmd, dest, err)
+		osExit(1)
+		return
+	}
+	osExit(0)
 }
 
 func NewCommander(args []string) (*subcommands.Commander, error) {
@@ -28,6 +83,27 @@ func NewCommander(args []string) (*subcommands.Commander, error) {
 	err := f.Parse(args)
 	if err != nil {
 		return nil, err
+	}
+
+	subcmdArgs := f.Args()
+	if len(subcmdArgs) > 0 {
+		if !flags.NoDelegateSubcommands && os.Getenv(jiri.NoDelegateSubcommandsEnv) == "" {
+			if root, err := jiri.FindRoot(flags, nil); err == nil {
+				configPath := filepath.Join(root, jiri.RootMetaDir, jiri.ConfigFile)
+				if _, err := os.Stat(configPath); err == nil {
+					cfg, err := jiri.ConfigFromFile(configPath)
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "Error: cannot read config file %q: %v\n", configPath, err)
+						osExit(1)
+						return nil, err
+					}
+					if dest, ok := cfg.DelegatedDestination(subcmdArgs[0]); ok {
+						executeDelegated(subcmdArgs[0], dest, subcmdArgs[1:])
+						return nil, nil
+					}
+				}
+			}
+		}
 	}
 
 	cdr := subcommands.NewCommander(f, "jiri")

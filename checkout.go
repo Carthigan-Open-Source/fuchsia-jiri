@@ -47,7 +47,18 @@ const (
 	// .jiri_cache_hash stamp before jiri re-verifies and refreshes blob TTLs in
 	// RBE CAS (7 days, safely inside RBE's 14-30 day blob retention).
 	DefaultPrebuiltTTLRefresh = 7 * 24 * time.Hour
+
+	// NoDelegateSubcommandsEnv is the name of the environment variable that,
+	// when set to a non-empty value, disables subcommand delegation configured in
+	// .jiri_root/config.
+	NoDelegateSubcommandsEnv = "JIRI_NO_DELEGATE_SUBCOMMANDS"
 )
+
+// DelegatedCommand maps a jiri subcommand name to an external command string.
+type DelegatedCommand struct {
+	Name        string `xml:"name,attr"`
+	Destination string `xml:"destination,attr"`
+}
 
 // Config represents jiri global config
 type Config struct {
@@ -93,6 +104,10 @@ type Config struct {
 	// http.socket, socket, and blobs/.
 	ABFSCacheDir string `xml:"abfs_cache_dir,omitempty"`
 
+	// DelegatedCommands specifies jiri subcommands that should be delegated to an
+	// external tool (e.g. delegating "update" to "fuchsia-workspace sync").
+	DelegatedCommands []DelegatedCommand `xml:"delegated_commands>command,omitempty"`
+
 	XMLName struct{} `xml:"config"`
 }
 
@@ -128,6 +143,19 @@ func ConfigFromFile(filename string) (*Config, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// DelegatedDestination returns the configured destination command for subcmd, if any.
+func (c *Config) DelegatedDestination(subcmd string) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	for _, dc := range c.DelegatedCommands {
+		if dc.Name == subcmd && strings.TrimSpace(dc.Destination) != "" {
+			return strings.TrimSpace(dc.Destination), true
+		}
+	}
+	return "", false
 }
 
 func GitGetConfig(key string) (string, error) {
@@ -190,17 +218,18 @@ func (c *Checkout) PartialCloneFilter(remote string) string {
 }
 
 type TopLevelFlags struct {
-	Root               string
-	Jobs               uint
-	Color              string
-	QuietVerbose       bool
-	DebugVerbose       bool
-	TraceVerbose       bool
-	ShowProgress       bool
-	ProgressWindowSize uint
-	TimeLogThreshold   time.Duration
-	DumpTiming         bool
-	TimeFile           string
+	Root                  string
+	Jobs                  uint
+	Color                 string
+	QuietVerbose          bool
+	DebugVerbose          bool
+	TraceVerbose          bool
+	ShowProgress          bool
+	ProgressWindowSize    uint
+	TimeLogThreshold      time.Duration
+	DumpTiming            bool
+	TimeFile              string
+	NoDelegateSubcommands bool
 }
 
 func (t *TopLevelFlags) SetFlags(f *flag.FlagSet) {
@@ -216,6 +245,7 @@ func (t *TopLevelFlags) SetFlags(f *flag.FlagSet) {
 	f.BoolVar(&t.TraceVerbose, "vv", false, "Print trace level output")
 	f.BoolVar(&t.DumpTiming, "time", false, "Dump timing information to stderr before exiting the program.")
 	f.StringVar(&t.TimeFile, "timefile", "", "File to dump timing information to, if not stderr.")
+	f.BoolVar(&t.NoDelegateSubcommands, "no-delegate-subcommands", false, "Do not delegate subcommands configured in .jiri_root/config.")
 }
 
 var DefaultJobs = uint(runtime.NumCPU() * 2)
@@ -376,6 +406,7 @@ func (c *Checkout) ApplyConfig(cfg *Config) error {
 	cfgCopy := *cfg
 	cfgCopy.PartialSkip = slices.Clone(cfg.PartialSkip)
 	cfgCopy.ExcludeDirs = slices.Clone(cfg.ExcludeDirs)
+	cfgCopy.DelegatedCommands = slices.Clone(cfg.DelegatedCommands)
 	cfgCopy.WorktreeParentRoot = c.WorktreeParentRoot
 	cfgCopy.WorktreeCurrentUpdateID = c.WorktreeCurrentUpdateID
 	c.config = &cfgCopy
