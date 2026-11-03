@@ -247,8 +247,9 @@ With the package cache, garbage collection is completely streamlined:
 2.  **Obsolete Prebuilt Directory Cleanup**:
     When packages roll or are removed from the manifest, obsolete prebuilt
     directories or dangling symlinks left behind in destination directories are
-    cleaned up by `cleanObsoletePrebuiltsForWorkspace` during `jiri update -gc`
-    and `jiri worktree prune`.
+    cleaned up by `garbageCollectObsoletePrebuilt` at the end of every package
+    fetch, and by `cleanObsoletePrebuiltsForWorkspace` during
+    `jiri worktree prune`. Removals are logged at debug level.
 
 ---
 

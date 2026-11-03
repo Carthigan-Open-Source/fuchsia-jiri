@@ -173,7 +173,7 @@ func garbageCollectObsoletePrebuilt(ctx context.Context, pkgs Packages) error {
 			// If this directory is not an active package destination but has a cache stamp,
 			// it is an obsolete cached package directory and can be cleaned up.
 			if NewCacheStamp(path).Exists() {
-				log.Infof(ctx, "Removing obsolete cached prebuilt directory %s", path)
+				log.Debugf(ctx, "Removing obsolete cached prebuilt directory %s", path)
 				parentDir := filepath.Dir(path)
 				var restoreParentPerm os.FileMode
 				if parentFi, parentErr := os.Stat(parentDir); parentErr == nil && parentFi.Mode().Perm()&0200 == 0 {
@@ -253,7 +253,7 @@ func cleanObsoletePrebuiltSymlink(ctx context.Context, path, cachePrefix string,
 	}
 	cleanRel := filepath.Clean(rel)
 	if !neededRelPaths[cleanRel] {
-		log.Infof(ctx, "Removing obsolete prebuilt symlink %s", path)
+		log.Debugf(ctx, "Removing obsolete prebuilt symlink %s", path)
 		if err := os.Remove(path); err != nil {
 			log.Warningf(ctx, "Failed to remove obsolete symlink %s: %v", path, err)
 		}
