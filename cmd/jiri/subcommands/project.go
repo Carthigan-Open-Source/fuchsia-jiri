@@ -122,13 +122,15 @@ type projectInfoOutput struct {
 	Path string `json:"path"`
 
 	// Relative path w.r.t to root
-	RelativePath  string   `json:"relativePath"`
-	Remote        string   `json:"remote"`
-	Revision      string   `json:"revision"`
-	CurrentBranch string   `json:"current_branch,omitempty"`
-	Branches      []string `json:"branches,omitempty"`
-	Manifest      string   `json:"manifest,omitempty"`
-	GerritHost    string   `json:"gerrithost,omitempty"`
+	RelativePath   string   `json:"relativePath"`
+	Remote         string   `json:"remote"`
+	Revision       string   `json:"revision"`
+	CurrentBranch  string   `json:"current_branch,omitempty"`
+	Branches       []string `json:"branches,omitempty"`
+	Manifest       string   `json:"manifest,omitempty"`
+	ImportManifest string   `json:"import_manifest,omitempty"`
+	ImportedBy     string   `json:"imported_by,omitempty"`
+	GerritHost     string   `json:"gerrithost,omitempty"`
 }
 
 // runProjectInfo provides structured info on local projects.
@@ -254,14 +256,16 @@ func (c *projectCmd) runProjectInfo(ctx context.Context, args []string) error {
 			panic(err)
 		}
 		info[i] = projectInfoOutput{
-			Name:          state.Project.Name,
-			Path:          state.Project.Path,
-			RelativePath:  rp,
-			Remote:        state.Project.Remote,
-			Revision:      state.Project.Revision,
-			CurrentBranch: state.CurrentBranch.Name,
-			Manifest:      state.Project.ManifestPath,
-			GerritHost:    state.Project.GerritHost,
+			Name:           state.Project.Name,
+			Path:           state.Project.Path,
+			RelativePath:   rp,
+			Remote:         state.Project.Remote,
+			Revision:       state.Project.Revision,
+			CurrentBranch:  state.CurrentBranch.Name,
+			Manifest:       state.Project.ManifestPath,
+			ImportManifest: state.Project.ImportManifestPath,
+			ImportedBy:     state.Project.ImportedBy,
+			GerritHost:     state.Project.GerritHost,
 		}
 		for _, b := range state.Branches {
 			info[i].Branches = append(info[i].Branches, b.Name)

@@ -443,6 +443,7 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 		// that we call load() recursively, so multiple files may be loaded by
 		// loadImport.
 		p.Revision = imp.Revision
+		p.ManifestPath = f
 		ld.importProjects[key] = p
 
 		if err := ld.loadImport(ctx, nextRoot, imp, cacheDirPath, p, localManifestProjects, !ok); err != nil {
@@ -509,6 +510,9 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 
 		// Record manifest location.
 		project.ManifestPath = f
+		if r, ok := ld.importProjects[key]; ok {
+			project.ImportManifestPath = r.ManifestPath
+		}
 		if parentImport != nil {
 			if project.Remote == parentImport.Remote {
 				// Enforce that project and import names always match up, so we can

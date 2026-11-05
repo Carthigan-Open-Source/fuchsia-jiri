@@ -100,8 +100,13 @@ type Project struct {
 	// which is easier to perform matching and comparing.
 	ComputedAttributes attributes `xml:"-"`
 
-	// ManifestPath stores the absolute path of the manifest.
+	// ManifestPath stores the absolute path of the manifest containing the
+	// <project> tag for this project.
 	ManifestPath string `xml:"-"`
+
+	// ImportManifestPath stores the absolute path of the manifest containing the
+	// <import> tag for this project, if it was imported as a manifest repository.
+	ImportManifestPath string `xml:"-"`
 
 	// ImportedBy is the name of the <import> that pulls in this project.
 	ImportedBy string `xml:"-"`
