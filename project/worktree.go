@@ -722,6 +722,21 @@ func readLooseOrPackedRef(baseDir, commonGitDir, ref string) (string, bool) {
 	return "", false
 }
 
+// readProjectJiriHead reads the project's JIRI_HEAD SHA without spawning git
+// when using the files ref backend, falling back to git for reftable repos.
+func readProjectJiriHead(ctx context.Context, projPath, gitDir, commonGitDir string) (string, bool) {
+	if jh, ok := readLooseOrPackedRef(gitDir, commonGitDir, "JIRI_HEAD"); ok {
+		return jh, true
+	}
+	if isPathDir(filepath.Join(gitDir, "reftable")) || isPathDir(filepath.Join(commonGitDir, "reftable")) {
+		jh, err := gitutil.New(gitutil.RootDirOpt(projPath)).CurrentRevisionForRef(ctx, "JIRI_HEAD")
+		if err == nil && sha1Re.MatchString(jh) {
+			return jh, true
+		}
+	}
+	return "", false
+}
+
 // jiriRevisionFilesUpToDate reports whether JIRI_HEAD and refs/remotes/jiri/head
 // already point to expectedRev and legacy JIRI_LAST_BASE is absent.
 func jiriRevisionFilesUpToDate(ctx context.Context, projPath, gitDir, commonGitDir, expectedRev string) bool {
@@ -774,6 +789,10 @@ func tryLoadProjectAtPath(ctx context.Context, projPath string) (Project, bool, 
 // loadParentProjectsForWorktreeSync loads the parent checkout's local projects
 // and target sync-point revisions, reading update_history/latest directly in
 // pure Go when all snapshot projects exist on disk and falling back to FullScan.
+//
+// Because update_history/latest records each project's checked-out HEAD at the
+// time of jiri update (which may be a local branch rather than JIRI_HEAD), each
+// project's JIRI_HEAD is preferred whenever update_history/latest exists.
 func loadParentProjectsForWorktreeSync(parentCtx context.Context) (Projects, map[ProjectKey]string, error) {
 	parentCheckout := jiri.CheckoutFromContext(parentCtx)
 	parentLatestSnapshot := parentCheckout.UpdateHistoryLatestLink()
@@ -782,18 +801,18 @@ func loadParentProjectsForWorktreeSync(parentCtx context.Context) (Projects, map
 		return nil, nil, err
 	}
 
+	targetRevisions := make(map[ProjectKey]string)
 	if latestSnapshotExists {
 		snapshotProjects, _, _, err := LoadSnapshotFile(parentCtx, parentLatestSnapshot)
 		if err != nil && err != errVersionMismatch {
 			return nil, nil, err
 		}
 		if err == nil {
-			targetRevisions := make(map[ProjectKey]string, len(snapshotProjects))
 			allExist := true
 			for _, key := range sortedProjectKeys(snapshotProjects) {
 				p := snapshotProjects[key]
 				targetRevisions[key] = p.Revision
-				_, commonGitDir, ok := resolveProjectGitDirs(p.Path)
+				gitDir, commonGitDir, ok := resolveProjectGitDirs(p.Path)
 				if !ok {
 					allExist = false
 					continue
@@ -803,21 +822,14 @@ func loadParentProjectsForWorktreeSync(parentCtx context.Context) (Projects, map
 				if err != nil {
 					return nil, nil, fmt.Errorf("Error while reading config for project %s(%s): %s", p.Name, p.Path, err)
 				}
+				if jh, ok := readProjectJiriHead(parentCtx, p.Path, gitDir, commonGitDir); ok {
+					targetRevisions[key] = jh
+				}
 				snapshotProjects[key] = p
 			}
 			if allExist {
 				return snapshotProjects, targetRevisions, nil
 			}
-			parentLocalProjects, err := LocalProjects(parentCtx, FullScan)
-			if err != nil {
-				return nil, nil, err
-			}
-			for key, p := range parentLocalProjects {
-				if _, ok := targetRevisions[key]; !ok {
-					targetRevisions[key] = p.Revision
-				}
-			}
-			return parentLocalProjects, targetRevisions, nil
 		}
 	}
 
@@ -825,9 +837,18 @@ func loadParentProjectsForWorktreeSync(parentCtx context.Context) (Projects, map
 	if err != nil {
 		return nil, nil, err
 	}
-	targetRevisions := make(map[ProjectKey]string, len(parentLocalProjects))
 	for key, p := range parentLocalProjects {
-		targetRevisions[key] = p.Revision
+		if latestSnapshotExists {
+			if gitDir, commonGitDir, ok := resolveProjectGitDirs(p.Path); ok {
+				if jh, ok := readProjectJiriHead(parentCtx, p.Path, gitDir, commonGitDir); ok {
+					targetRevisions[key] = jh
+					continue
+				}
+			}
+		}
+		if _, ok := targetRevisions[key]; !ok {
+			targetRevisions[key] = p.Revision
+		}
 	}
 	return parentLocalProjects, targetRevisions, nil
 }
@@ -1024,7 +1045,12 @@ func syncWorktreeProjects(ctx context.Context, parentCheckout *jiri.Checkout, pa
 	var projs []Project
 	for _, key := range sortedProjectKeys(worktreeProjects) {
 		if _, ok := targetProjects[key]; ok {
-			projs = append(projs, worktreeProjects[key])
+			wp := worktreeProjects[key]
+			if wp.LocalConfig.Ignore || wp.LocalConfig.NoUpdate {
+				log.Warningf(ctx, "Project %s(%s) won't be updated due to its local-config", wp.Name, wp.Path)
+				continue
+			}
+			projs = append(projs, wp)
 		}
 	}
 
@@ -1032,9 +1058,6 @@ func syncWorktreeProjects(ctx context.Context, parentCheckout *jiri.Checkout, pa
 	err := runProjectsParallel(ctx, projs, func(wp Project) error {
 		key := wp.Key()
 		targetProj := targetProjects[key]
-		if wp.LocalConfig.Ignore || wp.LocalConfig.NoUpdate {
-			return nil
-		}
 
 		gitDir, commonGitDir, gitDirsOK := resolveProjectGitDirs(wp.Path)
 		currentRev := wp.Revision

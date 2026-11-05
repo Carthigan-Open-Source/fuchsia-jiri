@@ -267,6 +267,39 @@ func TestWorktreeSyncMirrorsSyncPoint(t *testing.T) {
 		t.Errorf("Worktree revision is %s. Expected it to be the sync point (rev1: %s)", wtRev, rev1)
 	}
 
+	// Running jiri update while the parent project is on a local branch records
+	// the branch's HEAD (rev2) in update_history/latest while advancing JIRI_HEAD
+	// to rev3. Syncing the worktree must follow JIRI_HEAD (rev3) and keep shared
+	// refs/remotes/jiri/head at rev3 rather than overwriting it with rev2.
+	runSubprocess(t, subprojParentDir, "git", "checkout", "-b", "local-branch")
+	subprojRemoteDir := strings.TrimSpace(runSubprocess(t, subprojParentDir, "git", "config", "--get", "remote.origin.url"))
+	updateGitRepo(t, subprojRemoteDir, map[string]any{"foo.txt": "upstream v2"})
+	rev3 := currentRevision(t, subprojRemoteDir)
+	jiri("update")
+
+	jiri("worktree", "sync", wtDir)
+	if got := currentRevision(t, subprojWtDir); got != rev3 {
+		t.Errorf("Expected worktree revision %s (parent JIRI_HEAD) after parent update on local branch, got %s", rev3, got)
+	}
+	if got := strings.TrimSpace(runSubprocess(t, subprojWtDir, "git", "rev-parse", "JIRI_HEAD")); got != rev3 {
+		t.Errorf("Expected worktree JIRI_HEAD %s, got %s", rev3, got)
+	}
+	if got := strings.TrimSpace(runSubprocess(t, subprojParentDir, "git", "rev-parse", "refs/remotes/jiri/head")); got != rev3 {
+		t.Errorf("Expected shared refs/remotes/jiri/head %s, got %s", rev3, got)
+	}
+
+	// Shared local-config ignore/no-update skips updating that project and logs a warning.
+	runSubprocess(t, subprojWtDir, "git", "checkout", "--detach", rev1)
+	jiriRunInDir(t, root, subprojParentDir, "project-config", "-no-update=true")
+	syncOut := jiri("worktree", "sync", wtDir)
+	if got := currentRevision(t, subprojWtDir); got != rev1 {
+		t.Errorf("Expected no-update project to stay at %s, got %s", rev1, got)
+	}
+	if !strings.Contains(syncOut, "won't be updated due to its local-config") {
+		t.Errorf("Expected local-config warning in sync output, got:\n%s", syncOut)
+	}
+	jiriRunInDir(t, root, subprojParentDir, "project-config", "-no-update=false")
+
 	// Delete the latest snapshot to force fallback to local revisions.
 	parentLatestSnapshot := filepath.Join(root, ".jiri_root", "update_history", "latest")
 	if err := os.Remove(parentLatestSnapshot); err != nil {
