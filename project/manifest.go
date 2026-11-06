@@ -197,6 +197,11 @@ func (m *Manifest) fillDefaults() error {
 		}
 	}
 	for index := range m.ImportOverrides {
+		// overrideImport only copies literal revisions, so a revisionfrom
+		// override would silently do nothing.
+		if m.ImportOverrides[index].RevisionFrom != "" {
+			return fmt.Errorf("import override %q: revisionfrom is not supported in overrides", m.ImportOverrides[index].Name)
+		}
 		if err := m.ImportOverrides[index].fillDefaults(); err != nil {
 			return err
 		}
@@ -254,6 +259,11 @@ type Import struct {
 	Remote string `xml:"remote,attr,omitempty"`
 	// Revision is the revision to checkout.
 	Revision string `xml:"revision,attr,omitempty"`
+	// RevisionFrom is the path, relative to this manifest, of another manifest
+	// in the same repository whose <import> with the same name and remote
+	// supplies this import's revision. It lets two manifests share one pin
+	// without having to keep two copies of it in sync.
+	RevisionFrom string `xml:"revisionfrom,attr,omitempty"`
 	// Root path, prepended to all project paths specified in the manifest file.
 	Root    string   `xml:"root,attr,omitempty"`
 	XMLName struct{} `xml:"import"`
@@ -262,10 +272,15 @@ type Import struct {
 }
 
 func (i *Import) fillDefaults() error {
-	if i.Revision == "" {
+	if err := i.validate(); err != nil {
+		return err
+	}
+	// Only default to HEAD if RevisionFrom is unset. Otherwise leave Revision
+	// empty because ResolveRevisionFrom fills it in when the manifest is loaded.
+	if i.Revision == "" && i.RevisionFrom == "" {
 		i.Revision = "HEAD"
 	}
-	return i.validate()
+	return nil
 }
 
 func (i *Import) RemoveDefaults() {
@@ -283,7 +298,37 @@ func (i *Import) validate() error {
 	if i.Manifest == "" || i.Remote == "" {
 		return fmt.Errorf("bad import: both manifest and remote must be specified")
 	}
+	if i.RevisionFrom != "" && i.Revision != "" {
+		return fmt.Errorf("bad import %q: revision and revisionfrom are mutually exclusive", i.Name)
+	}
 	return nil
+}
+
+// ResolveRevisionFrom sets i.Revision from the matching <import> in source, the
+// manifest that i.RevisionFrom points to. The source import must have the same
+// name and remote, so a pin is never applied to a different repository, and
+// must itself carry a literal revision, so references can't chain or cycle.
+func (i *Import) ResolveRevisionFrom(source *Manifest) error {
+	for _, other := range source.Imports {
+		if other.Name != i.Name {
+			continue
+		}
+		if other.Remote != i.Remote {
+			return fmt.Errorf("import %q: revisionfrom %q has remote %q, want %q", i.Name, i.RevisionFrom, other.Remote, i.Remote)
+		}
+		if other.RevisionFrom != "" {
+			return fmt.Errorf("import %q: revisionfrom %q must point to an import with a literal revision, not another revisionfrom", i.Name, i.RevisionFrom)
+		}
+		// An unpinned source would silently make this import track the
+		// remote's main branch.
+		if other.Revision == "" || other.Revision == "HEAD" {
+			return fmt.Errorf("import %q: revisionfrom %q must point to an import with a literal revision", i.Name, i.RevisionFrom)
+		}
+		i.Revision = other.Revision
+		i.RevisionFrom = ""
+		return nil
+	}
+	return fmt.Errorf("import %q: revisionfrom %q has no import named %q", i.Name, i.RevisionFrom, i.Name)
 }
 
 func (i *Import) toProject(path string) (Project, error) {

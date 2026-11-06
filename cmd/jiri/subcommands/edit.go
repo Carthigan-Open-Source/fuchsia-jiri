@@ -110,7 +110,18 @@ func (c *editCmd) run(ctx context.Context, args []string) error {
 		}
 	}
 
-	return c.updateManifest(ctx, manifestPath, projects, imports, packages)
+	ec := &editChanges{
+		Projects: []projectChanges{},
+		Imports:  []importChanges{},
+		Packages: []packageChanges{},
+	}
+	if err := c.updateManifest(ctx, manifestPath, projects, imports, packages, ec); err != nil {
+		return err
+	}
+	if c.jsonOutput != "" {
+		return ec.toFile(c.jsonOutput)
+	}
+	return nil
 }
 
 func (c *editCmd) writeManifest(ctx context.Context, manifestPath, manifestContent string, projects map[string]string) error {
@@ -277,13 +288,7 @@ func updateRevisionOrVersionAttr(manifestContent, tag, newAttrValue, name, attr 
 	return strings.Replace(manifestContent, s, rs, 1), nil
 }
 
-func (c *editCmd) updateManifest(ctx context.Context, manifestPath string, projects, imports, packages map[string]string) error {
-	ec := &editChanges{
-		Projects: []projectChanges{},
-		Imports:  []importChanges{},
-		Packages: []packageChanges{},
-	}
-
+func (c *editCmd) updateManifest(ctx context.Context, manifestPath string, projects, imports, packages map[string]string, ec *editChanges) error {
 	m, err := project.ManifestFromFile(ctx, manifestPath)
 	if err != nil {
 		return err
@@ -335,6 +340,14 @@ func (c *editCmd) updateManifest(ctx context.Context, manifestPath string, proje
 		} else {
 			newRevision = rev
 		}
+		if i.RevisionFrom != "" {
+			// This manifest doesn't hold the pin, so edit the manifest that does.
+			// Otherwise we'd write a literal revision here and break the link.
+			if err := c.updateRevisionFrom(ctx, manifestPath, i, newRevision, ec); err != nil {
+				return err
+			}
+			continue
+		}
 		if newRevision == "" {
 			out, err := scm.LsRemote(ctx, i.Remote, "refs/heads/main")
 			if err != nil {
@@ -350,10 +363,11 @@ func (c *editCmd) updateManifest(ctx context.Context, manifestPath string, proje
 			return err
 		}
 		ec.Imports = append(ec.Imports, importChanges{
-			Name:   i.Name,
-			Remote: i.Remote,
-			OldRev: i.Revision,
-			NewRev: newRevision,
+			Name:     i.Name,
+			Remote:   i.Remote,
+			OldRev:   i.Revision,
+			NewRev:   newRevision,
+			Manifest: manifestPath,
 		})
 	}
 
@@ -378,13 +392,24 @@ func (c *editCmd) updateManifest(ctx context.Context, manifestPath string, proje
 		}
 		ec.Packages = append(ec.Packages, pc)
 	}
-	if c.jsonOutput != "" {
-		if err := ec.toFile(c.jsonOutput); err != nil {
-			return err
-		}
-	}
 
 	return c.writeManifest(ctx, manifestPath, manifestContent, editedProjects)
+}
+
+// updateRevisionFrom applies an edit of imp, which has a revisionfrom
+// attribute, to the manifest that holds imp's literal revision.
+func (c *editCmd) updateRevisionFrom(ctx context.Context, manifestPath string, imp project.Import, newRevision string, ec *editChanges) error {
+	sourcePath := filepath.Join(filepath.Dir(manifestPath), imp.RevisionFrom)
+	source, err := project.ManifestFromFile(ctx, sourcePath)
+	if err != nil {
+		return err
+	}
+	// Validate the reference the same way the loader does before writing to
+	// the source manifest.
+	if err := imp.ResolveRevisionFrom(source); err != nil {
+		return fmt.Errorf("%s: %w", manifestPath, err)
+	}
+	return c.updateManifest(ctx, sourcePath, nil, map[string]string{imp.Name: newRevision}, nil, ec)
 }
 
 type arrayFlag []string
@@ -411,6 +436,9 @@ type importChanges struct {
 	Remote string `json:"remote"`
 	OldRev string `json:"old_revision"`
 	NewRev string `json:"new_revision"`
+	// Manifest is the file that was edited, which differs from the manifest
+	// passed to jiri edit if the import uses revisionfrom.
+	Manifest string `json:"manifest"`
 }
 
 type packageChanges struct {

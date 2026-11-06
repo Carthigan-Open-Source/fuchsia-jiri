@@ -66,6 +66,22 @@ If the manifest being imported and the importing manifest are in different repos
 * name (optional) - The name of the project corresponding to the manifest repository.  If your manifest contains a &lt;project> with the same remote as the manifest remote, then the "name" attribute of on the
 &lt;import> tag should match the "name" attribute on the &lt;project>.  Otherwise, jiri will clone the manifest repository on every update.
 
+* revision (optional) - The specific revision (usually a git SHA) of the manifest repository to import. If neither "revision" nor "revisionfrom" is set, jiri uses the tip of the main branch.
+
+* revisionfrom (optional) - The path, relative to the importing manifest, of another manifest in the same repository whose &lt;import> with the same "name" and "remote" supplies this import's revision. That &lt;import> must set a literal "revision". This lets two manifests that import different manifests from the same repository share one pin, for example:
+
+  ```
+  <!-- base/foo -->
+  <import name="foo" manifest="manifests/base" remote="https://example.com/foo"
+          revision="ed42c05d8688ab23"/>
+
+  <!-- extended/foo -->
+  <import name="foo" manifest="manifests/extended" remote="https://example.com/foo"
+          revisionfrom="../base/foo"/>
+  ```
+
+  `jiri edit` on an import with "revisionfrom" updates the revision in the referenced manifest. "revision" and "revisionfrom" can't both be set, and "revisionfrom" isn't supported in &lt;overrides>.
+
 The &lt;project> tags describe the projects to sync, and what state they should sync to, according to the following attributes:
 
 * name (required) - The name of the project.

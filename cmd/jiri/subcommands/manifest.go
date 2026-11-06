@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"text/template"
 
@@ -108,6 +109,15 @@ func (c *manifestCmd) readManifest(ctx context.Context, manifestPath string, tmp
 	// Check if any <import> elements match the given element name.
 	for _, imprt := range manifest.Imports {
 		if strings.ToLower(imprt.Name) == elementName {
+			if imprt.RevisionFrom != "" {
+				source, err := project.ManifestFromFile(ctx, filepath.Join(filepath.Dir(manifestPath), imprt.RevisionFrom))
+				if err != nil {
+					return err
+				}
+				if err := imprt.ResolveRevisionFrom(source); err != nil {
+					return fmt.Errorf("%s: %w", manifestPath, err)
+				}
+			}
 			return tmpl.Execute(jiri.Stdout(ctx), &imprt)
 		}
 	}

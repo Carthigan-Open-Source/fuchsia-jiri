@@ -345,21 +345,14 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 	}
 	ld.manifests[f] = true
 
-	loadManifestAndLocks := func(ctx context.Context, file string) (*Manifest, error) {
-		checkout := jiri.CheckoutFromContext(ctx)
+	readManifest := func(ctx context.Context, file string) (*Manifest, error) {
 		if repoPath == "" {
 			m, err := ManifestFromFile(ctx, file)
 			if err != nil {
 				return nil, fmt.Errorf("Error reading from manifest file %s %s:%s:error(%s)", repoPath, ref, file, err)
 			}
-			if checkout.LockfileEnabled {
-				if err := ld.loadLockFile(ctx, repoPath, filepath.Dir(file), checkout.LockfileName, ref); err != nil {
-					return nil, err
-				}
-			}
-			return m, err
+			return m, nil
 		}
-		// repoPath != ""
 		scm := gitutil.New(gitutil.RootDirOpt(repoPath))
 		s, err := scm.Show(ctx, ref, file)
 		if err != nil {
@@ -371,6 +364,30 @@ func (ld *loader) load(ctx context.Context, root, repoPath, file, ref string, pa
 		m, err := ManifestFromBytes([]byte(s))
 		if err != nil {
 			return nil, fmt.Errorf("Error reading from manifest file %s %s:%s:error(%s)", repoPath, ref, file, err)
+		}
+		return m, nil
+	}
+
+	loadManifestAndLocks := func(ctx context.Context, file string) (*Manifest, error) {
+		checkout := jiri.CheckoutFromContext(ctx)
+		m, err := readManifest(ctx, file)
+		if err != nil {
+			return nil, err
+		}
+		// Read revisionfrom sources from the same repo and ref as file, so a
+		// pin always resolves against the commit it was checked in with.
+		for idx := range m.Imports {
+			imp := &m.Imports[idx]
+			if imp.RevisionFrom == "" {
+				continue
+			}
+			source, err := readManifest(ctx, filepath.Join(filepath.Dir(file), imp.RevisionFrom))
+			if err != nil {
+				return nil, err
+			}
+			if err := imp.ResolveRevisionFrom(source); err != nil {
+				return nil, fmt.Errorf("%s: %w", shortFileName(checkout.Root, repoPath, file, ref), err)
+			}
 		}
 		if checkout.LockfileEnabled {
 			if err := ld.loadLockFile(ctx, repoPath, filepath.Dir(file), checkout.LockfileName, ref); err != nil {
