@@ -42,6 +42,7 @@ var (
 	errVersionMismatch    = errors.New("snapshot file version mismatch")
 	httpsRe               = regexp.MustCompile("^https://(.*?)\\.googlesource\\.com/(.*)")
 	ssoRe                 = regexp.MustCompile("^sso://(.*?)/")
+	rpcRe                 = regexp.MustCompile("^rpc://(.*?)/")
 	sha1Re                = regexp.MustCompile("^[0-9a-f]{40}$")
 	DefaultHookTimeout    = uint(5)  // DefaultHookTimeout is the time in minutes to wait for a hook to timeout.
 	DefaultPackageTimeout = uint(20) // DefaultPackageTimeout is the time in minutes to wait for cipd fetching packages.
@@ -1011,11 +1012,13 @@ func rewriteRemote(ctx context.Context, remote string) string {
 	return remote
 }
 
-// rewriteAndNormalizeRemote rewrites sso:// prefixed remotes and removes the
-// scheme (e.g. https://) from the remote.
+// rewriteAndNormalizeRemote rewrites sso:// and rpc:// prefixed remotes and
+// removes the scheme (e.g. https://) from the remote.
 func rewriteAndNormalizeRemote(remote string) string {
 	if strings.HasPrefix(remote, "sso://") {
 		remote = ssoRe.ReplaceAllString(remote, "https://$1.googlesource.com/")
+	} else if strings.HasPrefix(remote, "rpc://") {
+		remote = rpcRe.ReplaceAllString(remote, "https://$1.googlesource.com/")
 	}
 	u, err := url.Parse(remote)
 	if err != nil {

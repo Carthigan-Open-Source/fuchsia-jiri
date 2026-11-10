@@ -60,6 +60,10 @@ func TestProjectKeysMatch(t *testing.T) {
 			Name:   "project1",
 			Remote: "sso://fuchsia/project1",
 		},
+		{
+			Name:   "project1",
+			Remote: "rpc://fuchsia/project1",
+		},
 	}
 	testProjectListsFalse := []project.Project{
 		{
@@ -73,6 +77,10 @@ func TestProjectKeysMatch(t *testing.T) {
 		{
 			Name:   "project1",
 			Remote: "sso://fuchia/project2",
+		},
+		{
+			Name:   "project1",
+			Remote: "rpc://fuchia/project2",
 		},
 	}
 	for _, item := range testProjectListsTrue {
