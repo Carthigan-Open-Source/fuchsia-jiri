@@ -5,9 +5,12 @@
 package project
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -61,6 +64,12 @@ func (c *PackageCache) InstanceExists(inst PackageCacheInstance) bool {
 // Returns an unlock function to release the lock, or an error if acquisition fails.
 func (c *PackageCache) Lock() (unlock func(), err error) {
 	return AcquireCacheLock(c.root)
+}
+
+// LockWithContext acquires an exclusive lock on `.cache.lock` within the cache root,
+// waiting until the lock becomes available or ctx is canceled.
+func (c *PackageCache) LockWithContext(ctx context.Context) (unlock func(), err error) {
+	return AcquireCacheLockWithContext(ctx, c.root)
 }
 
 // reset wipes all cached instances and metadata in the package cache root
@@ -124,6 +133,101 @@ func (c *PackageCache) Sync(ctx context.Context, ensureFile *CIPDEnsureFile, tim
 	defer jiri.TimerPop(ctx)
 
 	return cipd.Ensure(ctx, masterEnsurePath, c.root, timeout)
+}
+
+// InstalledInstances returns all package instances currently recorded in
+// .cipd/pkgs/*/description.json whose instance directories exist in the cache.
+func (c *PackageCache) InstalledInstances() []PackageCacheInstance {
+	pkgsDir := filepath.Join(c.root, ".cipd", "pkgs")
+	entries, err := os.ReadDir(pkgsDir)
+	if err != nil {
+		return nil
+	}
+	var installed []PackageCacheInstance
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		descPath := filepath.Join(pkgsDir, entry.Name(), "description.json")
+		descBytes, err := os.ReadFile(descPath)
+		if err != nil {
+			continue
+		}
+		var desc struct {
+			Subdir      string `json:"subdir"`
+			PackageName string `json:"package_name"`
+		}
+		if err := json.Unmarshal(descBytes, &desc); err != nil {
+			continue
+		}
+		const prefix = "instances/"
+		if !strings.HasPrefix(desc.Subdir, prefix) || desc.PackageName == "" {
+			continue
+		}
+		instID := strings.TrimPrefix(desc.Subdir, prefix)
+		if instID == "" || strings.Contains(instID, "/") || instID == "." || instID == ".." {
+			continue
+		}
+		inst := PackageCacheInstance{
+			Name:       desc.PackageName,
+			Version:    instID,
+			InstanceID: instID,
+		}
+		if c.InstanceExists(inst) {
+			installed = append(installed, inst)
+		}
+	}
+	slices.SortFunc(installed, func(a, b PackageCacheInstance) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.InstanceID, b.InstanceID))
+	})
+	return installed
+}
+
+// BuildSubsetEnsureFile constructs a CIPDEnsureFile combining all currently
+// installed cache instances from InstalledInstances() with the given missing
+// instances so that CIPD ensure does not prune existing cached packages.
+func (c *PackageCache) BuildSubsetEnsureFile(missing []PackageCacheInstance) *CIPDEnsureFile {
+	ensureFile := NewCIPDEnsureFile()
+	for _, inst := range c.InstalledInstances() {
+		ensureFile.AddInstance(inst)
+	}
+	for _, inst := range missing {
+		ensureFile.AddInstance(inst)
+	}
+	return ensureFile
+}
+
+// SyncSubset downloads the given missing instances into the package cache
+// without pruning already-cached instances in .cipd/pkgs.
+// The caller must hold the cache lock before calling SyncSubset.
+func (c *PackageCache) SyncSubset(ctx context.Context, missing []PackageCacheInstance, timeout uint) error {
+	if len(missing) == 0 {
+		return nil
+	}
+	wasEmpty := c.isEmptyExceptLock()
+	ensureFile := c.BuildSubsetEnsureFile(missing)
+	if err := c.Sync(ctx, ensureFile, timeout); err != nil {
+		return err
+	}
+	if wasEmpty {
+		if err := c.writeFormatVersion(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *PackageCache) isEmptyExceptLock() bool {
+	entries, err := os.ReadDir(c.root)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() != ".cache.lock" {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *PackageCache) isFormatVersionCurrent() bool {

@@ -49,6 +49,7 @@ type CIPDPrebuiltProvider struct {
 	worktreeIndex    *WorktreePackageIndex
 	fullCheckoutSync bool
 	fullSyncPackages Packages
+	instanceFetcher  InstanceFetcher
 }
 
 // Name returns "cipd".
@@ -63,7 +64,35 @@ func (p *CIPDPrebuiltProvider) Name() string {
 // otherwise (subset destination sync), it downloads only missing instances
 // needed by out-of-date destinations in dests.
 func (p *CIPDPrebuiltProvider) EnsureDestinations(ctx context.Context, wsRoot string, dests []WorkspaceDestination, fetchTimeout uint) error {
-	unlock, err := p.cache.Lock()
+	isSubsetSync := p.worktreeIndex == nil && !p.fullCheckoutSync
+	if isSubsetSync {
+		allUpToDate := true
+		for _, dest := range dests {
+			if !dest.IsUpToDate(wsRoot, p.cache) {
+				allUpToDate = false
+				break
+			}
+		}
+		if allUpToDate {
+			return nil
+		}
+	}
+
+	var (
+		unlock func()
+		err    error
+	)
+	if isSubsetSync {
+		lockCtx := ctx
+		var cancel context.CancelFunc
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline && fetchTimeout > 0 {
+			lockCtx, cancel = context.WithTimeout(ctx, time.Duration(fetchTimeout)*time.Minute)
+			defer cancel()
+		}
+		unlock, err = p.cache.LockWithContext(lockCtx)
+	} else {
+		unlock, err = p.cache.Lock()
+	}
 	if err != nil {
 		return err
 	}
@@ -96,23 +125,36 @@ func (p *CIPDPrebuiltProvider) EnsureDestinations(ctx context.Context, wsRoot st
 			}
 		}
 	} else {
-		var missingEnsure *CIPDEnsureFile
+		var missing []PackageCacheInstance
+		seenMissing := make(map[string]bool)
 		for _, dest := range dests {
 			if dest.IsUpToDate(wsRoot, p.cache) {
 				continue
 			}
 			for _, inst := range dest.Instances {
-				if !p.cache.InstanceExists(inst) {
-					if missingEnsure == nil {
-						missingEnsure = NewCIPDEnsureFile()
-					}
-					missingEnsure.AddInstance(inst)
+				if !p.cache.InstanceExists(inst) && !seenMissing[inst.InstanceID] {
+					seenMissing[inst.InstanceID] = true
+					missing = append(missing, inst)
 				}
 			}
 		}
-		if missingEnsure != nil {
-			if err := p.cache.Sync(ctx, missingEnsure, fetchTimeout); err != nil {
-				return err
+		if len(missing) > 0 {
+			if p.instanceFetcher != nil {
+				wasEmpty := p.cache.isEmptyExceptLock()
+				for _, inst := range missing {
+					if err := p.instanceFetcher(ctx, inst, p.cache.InstanceDir(inst), fetchTimeout); err != nil {
+						return err
+					}
+				}
+				if wasEmpty {
+					if err := p.cache.writeFormatVersion(); err != nil {
+						return err
+					}
+				}
+			} else {
+				if err := p.cache.SyncSubset(ctx, missing, fetchTimeout); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -263,6 +305,7 @@ func NewPrebuiltProvider(checkout *jiri.Checkout, opts PrebuiltProviderOptions, 
 			worktreeIndex:    worktreeIndex,
 			fullCheckoutSync: opts.FullCheckoutSync,
 			fullSyncPackages: opts.FullSyncPackages,
+			instanceFetcher:  opts.InstanceFetcher,
 		}, nil
 	case "rbe-casfs":
 		rbeClient := opts.RBEClient

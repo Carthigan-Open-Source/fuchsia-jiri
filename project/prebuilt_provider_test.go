@@ -228,6 +228,64 @@ func TestPrebuiltProvider_InterfaceAndImplementors(t *testing.T) {
 			t.Fatalf("AcquireCacheLockWithContext failed: %v", err)
 		}
 		unlockWait()
+
+		// 6. PackageCache.InstalledInstances discovers cached instances from .cipd/pkgs/*/description.json
+		// whose instances/<id> directory exists on disk, skips stale or nested-path entries, and
+		// BuildSubsetEnsureFile combines and deduplicates installed + missing instances.
+		desc0Dir := filepath.Join(cache.Root(), ".cipd", "pkgs", "0")
+		desc1Dir := filepath.Join(cache.Root(), ".cipd", "pkgs", "1")
+		desc2Dir := filepath.Join(cache.Root(), ".cipd", "pkgs", "2")
+		for _, d := range []string{desc0Dir, desc1Dir, desc2Dir} {
+			if err := os.MkdirAll(d, 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(desc0Dir, "description.json"), []byte(fmt.Sprintf(`{"subdir":"instances/%s","package_name":%q}`, inst.InstanceID, inst.Name)), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(desc1Dir, "description.json"), []byte(`{"subdir":"instances/missing-instance-id","package_name":"fuchsia/tools/missing"}`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(desc2Dir, "description.json"), []byte(`{"subdir":"instances/nested/bad","package_name":"fuchsia/tools/bad"}`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		installed := cache.InstalledInstances()
+		if len(installed) != 1 || installed[0].InstanceID != inst.InstanceID || installed[0].Name != inst.Name {
+			t.Errorf("InstalledInstances() = %+v, want [%+v]", installed, inst)
+		}
+		subsetEnsure := cache.BuildSubsetEnsureFile([]project.PackageCacheInstance{inst, parentInst})
+		if gotInstances := subsetEnsure.Instances(); len(gotInstances) != 2 {
+			t.Errorf("BuildSubsetEnsureFile Instances() len = %d, want 2 (got %+v)", len(gotInstances), gotInstances)
+		}
+		if err := cache.SyncSubset(ctx, nil, 5); err != nil {
+			t.Errorf("SyncSubset(nil) failed: %v", err)
+		}
+
+		// 7. Subset sync with InstanceFetcher writes format version only when cache was initially empty,
+		// and does not stamp a pre-existing unmigrated v1 cache.
+		unmigratedCtx := xtest.NewContext(t)
+		unmigratedCheckout := jiri.CheckoutFromContext(unmigratedCtx)
+		unmigratedCache := project.NewPackageCache(unmigratedCheckout.PackageCacheDir())
+		if err := os.MkdirAll(filepath.Join(unmigratedCache.Root(), "legacy_entry"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		unmigratedProvider, err := project.NewPrebuiltProvider(unmigratedCheckout, project.PrebuiltProviderOptions{
+			InstanceFetcher: func(_ context.Context, _ project.PackageCacheInstance, destDir string, _ uint) error {
+				if err := os.MkdirAll(filepath.Join(destDir, "bin"), 0755); err != nil {
+					return err
+				}
+				return os.WriteFile(filepath.Join(destDir, "bin", "jq"), jqPayload, 0755)
+			},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := unmigratedProvider.EnsureDestinations(unmigratedCtx, unmigratedCheckout.Root, []project.WorkspaceDestination{dest}, 5); err != nil {
+			t.Fatalf("unmigratedProvider.EnsureDestinations failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(unmigratedCache.Root(), project.PackageCacheFormatVersionFileName)); !os.IsNotExist(err) {
+			t.Errorf("expected unmigrated cache not to be stamped with format version during subset sync, got err=%v", err)
+		}
 	})
 
 	t.Run("ABFSRBEPrebuiltProvider cold write-back and warm rbe-casfs materialization without PackageCache", func(t *testing.T) {
