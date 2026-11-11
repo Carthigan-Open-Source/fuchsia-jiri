@@ -297,6 +297,9 @@ func isRBECasfsDestinationUpToDate(wsRoot string, ttlRefresh time.Duration, dest
 	if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 		return false
 	}
+	if !dest.hasRequiredPaths(wsRoot) {
+		return false
+	}
 	stamp := dest.Stamp(wsRoot)
 	if !stamp.MatchesDestinationMode(dest, true) {
 		return false

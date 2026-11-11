@@ -32,7 +32,13 @@ func linkDirectoryTreeWithOverwrite(src, dst string) error {
 		}
 		targetPath := filepath.Join(dst, rel)
 		if info.IsDir() {
+			if rel != "." && NewCacheStamp(targetPath).Exists() {
+				return filepath.SkipDir
+			}
 			return os.MkdirAll(targetPath, 0755)
+		}
+		if fi, err := os.Lstat(targetPath); err == nil && fi.IsDir() && containsNestedCacheStamp(targetPath, true) {
+			return nil
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			target, err := os.Readlink(path)
@@ -67,6 +73,9 @@ func fixSymlinksAfterRestoration(ctx context.Context, destDir string, cache *Pac
 	err := filepath.WalkDir(destDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if d.IsDir() && path != destDir && NewCacheStamp(path).Exists() {
+			return filepath.SkipDir
 		}
 		if d.Type()&os.ModeSymlink == 0 {
 			return nil

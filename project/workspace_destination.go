@@ -30,6 +30,18 @@ type WorkspaceDestination struct {
 	RelPath string
 	// Instances contains the ordered list of package instances installed into this destination.
 	Instances []PackageCacheInstance
+	// RequiredRelPaths lists optional workspace-relative paths under RelPath that must
+	// exist on disk for this destination to be considered up-to-date.
+	RequiredRelPaths []string
+}
+
+func (d WorkspaceDestination) hasRequiredPaths(wsRoot string) bool {
+	for _, relPath := range d.RequiredRelPaths {
+		if _, err := os.Stat(filepath.Join(wsRoot, relPath)); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // AbsDir returns the absolute path to this destination directory within the given workspace root.
@@ -54,6 +66,9 @@ func (d WorkspaceDestination) IsUpToDate(wsRoot string, cache *PackageCache) boo
 	if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 		return false
 	}
+	if !d.hasRequiredPaths(wsRoot) {
+		return false
+	}
 	for _, inst := range d.Instances {
 		if !cache.InstanceExists(inst) {
 			return false
@@ -76,19 +91,16 @@ func (d WorkspaceDestination) Link(ctx context.Context, wsRoot string, cache *Pa
 		return nil
 	}
 
+	if err := d.validatePath(wsRoot); err != nil {
+		return err
+	}
+
 	// Verification stamp matches and all cache instances present
 	if d.IsUpToDate(wsRoot, cache) {
 		return nil
 	}
 
-	if err := d.validatePath(wsRoot); err != nil {
-		return err
-	}
-
-	if err := os.RemoveAll(destDir); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(destDir, 0755); err != nil {
+	if err := cleanDestinationPreservingNestedDestinations(destDir); err != nil {
 		return err
 	}
 
@@ -102,8 +114,9 @@ func (d WorkspaceDestination) Link(ctx context.Context, wsRoot string, cache *Pa
 	}
 
 	if fallbackErr != nil {
-		os.RemoveAll(destDir)
-		os.MkdirAll(destDir, 0755)
+		if cleanErr := cleanDestinationPreservingNestedDestinations(destDir); cleanErr != nil {
+			return fmt.Errorf("failed to link (%w) and clean destination for fallback copy (%v)", fallbackErr, cleanErr)
+		}
 		for _, inst := range d.Instances {
 			instDir := cache.InstanceDir(inst)
 			if copyErr := osutil.CopyPath(instDir, destDir); copyErr != nil {
@@ -133,6 +146,15 @@ func (d WorkspaceDestination) validatePath(wsRoot string) error {
 	relToWs, err := filepath.Rel(cleanWsRoot, cleanDestDir)
 	if err != nil || relToWs == "." || relToWs == ".." || strings.HasPrefix(relToWs, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("destination directory %q is outside workspace root %q", destDir, wsRoot)
+	}
+	for _, reqPath := range d.RequiredRelPaths {
+		reqClean := filepath.Clean(reqPath)
+		if filepath.IsAbs(reqPath) || reqClean == "." || reqClean == ".." || strings.HasPrefix(reqClean, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("invalid required relative path: %q", reqPath)
+		}
+		if !strings.HasPrefix(reqClean, relClean+string(filepath.Separator)) && reqClean != relClean {
+			return fmt.Errorf("required path %q is not under destination %q", reqPath, d.RelPath)
+		}
 	}
 	return nil
 }

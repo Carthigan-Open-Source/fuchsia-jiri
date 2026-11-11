@@ -2908,6 +2908,12 @@ func cleanDestinationPreservingNestedDestinations(destDir string) error {
 		}
 		return os.MkdirAll(destDir, 0755)
 	}
+	if fi.Mode().Perm()&0200 == 0 {
+		_ = os.Chmod(destDir, fi.Mode().Perm()|0700)
+	}
+	if err := os.Remove(filepath.Join(destDir, CacheStampFileName)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	if _, err := cleanDirPreservingNestedStamps(destDir, true); err != nil {
 		return err
 	}
@@ -3002,7 +3008,7 @@ func EnsureDestinationViaRBE(
 	abfsCacheDir := resolveABFSCacheDir(ctx, rbeClient)
 	destDir := dest.AbsDir(wsRoot)
 	stamp := dest.Stamp(wsRoot)
-	if fi, err := os.Lstat(destDir); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 && stamp.MatchesDestinationMode(dest, true) {
+	if fi, err := os.Lstat(destDir); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 && stamp.MatchesDestinationMode(dest, true) && dest.hasRequiredPaths(wsRoot) {
 		if !stamp.NeedsTTLRefresh(ttlRefresh, time.Now()) {
 			if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
 				return 0, 0, err
@@ -3021,7 +3027,7 @@ func EnsureDestinationViaRBE(
 	// so concurrent callers that waited for the first caller to materialize or refresh
 	// destDir return immediately without wiping it.
 	fi, fiErr := os.Lstat(destDir)
-	stampValid := fiErr == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 && stamp.MatchesDestinationMode(dest, true)
+	stampValid := fiErr == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 && stamp.MatchesDestinationMode(dest, true) && dest.hasRequiredPaths(wsRoot)
 	now := time.Now()
 	if stampValid && !stamp.NeedsTTLRefresh(ttlRefresh, now) {
 		if err := ensureEmptyARIFile(abfsCacheDir); err != nil {

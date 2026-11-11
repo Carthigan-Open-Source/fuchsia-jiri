@@ -6,6 +6,7 @@ package project_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -144,6 +145,89 @@ func TestPrebuiltProvider_InterfaceAndImplementors(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(childDest.AbsDir(checkout.Root), "child.txt")); err != nil {
 			t.Errorf("expected child destination file child.txt to survive when child precedes parent in CIPDPrebuiltProvider, got: %v", err)
 		}
+
+		// 4. RequiredRelPaths detects a missing file or dangling symlink inside a stamped destination,
+		// and re-linking the parent preserves nested stamped child destinations without overwriting them.
+		parentChildCollisionDir := filepath.Join(cache.InstanceDir(parentInst), "child")
+		if err := os.MkdirAll(parentChildCollisionDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(parentChildCollisionDir, "child.txt"), []byte("parent-clobber"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("parent.txt", filepath.Join(cache.InstanceDir(parentInst), "parent_link.txt")); err != nil {
+			t.Fatal(err)
+		}
+		parentTxtRel := filepath.Join(parentDest.RelPath, "parent.txt")
+		parentLinkRel := filepath.Join(parentDest.RelPath, "parent_link.txt")
+		if err := os.Remove(filepath.Join(checkout.Root, parentTxtRel)); err != nil {
+			t.Fatal(err)
+		}
+		parentWithReq := parentDest
+		parentWithReq.RequiredRelPaths = []string{parentTxtRel, parentLinkRel}
+		if parentWithReq.IsUpToDate(checkout.Root, cache) {
+			t.Fatalf("expected IsUpToDate to return false when RequiredRelPaths entry %s is missing", parentTxtRel)
+		}
+		if err := parentWithReq.Link(ctx, checkout.Root, cache); err != nil {
+			t.Fatalf("parentWithReq.Link failed: %v", err)
+		}
+		if !parentWithReq.IsUpToDate(checkout.Root, cache) {
+			t.Errorf("expected IsUpToDate to return true after re-linking parentWithReq")
+		}
+		// Deleting the target of parent_link.txt leaves a dangling symlink; hasRequiredPaths must detect it via os.Stat.
+		if err := os.Remove(filepath.Join(checkout.Root, parentTxtRel)); err != nil {
+			t.Fatal(err)
+		}
+		parentOnlyLinkReq := parentDest
+		parentOnlyLinkReq.RequiredRelPaths = []string{parentLinkRel}
+		if parentOnlyLinkReq.IsUpToDate(checkout.Root, cache) {
+			t.Fatalf("expected IsUpToDate to return false when RequiredRelPaths entry %s is a dangling symlink", parentLinkRel)
+		}
+		if err := parentOnlyLinkReq.Link(ctx, checkout.Root, cache); err != nil {
+			t.Fatalf("parentOnlyLinkReq.Link failed: %v", err)
+		}
+		gotChildBytes, err := os.ReadFile(filepath.Join(childDest.AbsDir(checkout.Root), "child.txt"))
+		if err != nil || string(gotChildBytes) != "child.txt" {
+			t.Errorf("expected nested child destination file child.txt to be preserved without parent overwrite, got %q (err=%v)", string(gotChildBytes), err)
+		}
+		// validatePath must run before IsUpToDate so an existing path outside RelPath still fails validation.
+		existingOutsideRel := filepath.Join(dest.RelPath, "bin", "jq")
+		parentBadReq := parentDest
+		parentBadReq.RequiredRelPaths = []string{existingOutsideRel}
+		if err := parentBadReq.Link(ctx, checkout.Root, cache); err == nil || !strings.Contains(err.Error(), "is not under destination") {
+			t.Errorf("expected error for RequiredRelPaths outside destination even when up-to-date, got: %v", err)
+		}
+
+		// 5. AcquireCacheLockWithContext waits for lock release across concurrent callers,
+		// and distinguishes between context.DeadlineExceeded and context.Canceled.
+		unlock, err := project.AcquireCacheLock(cache.Root())
+		if err != nil {
+			t.Fatal(err)
+		}
+		expiredCtx, cancel := context.WithTimeout(ctx, 15*time.Millisecond)
+		_, timeoutErr := project.AcquireCacheLockWithContext(expiredCtx, cache.Root())
+		cancel()
+		if !errors.Is(timeoutErr, context.DeadlineExceeded) || !strings.Contains(timeoutErr.Error(), "timed out waiting for package cache lock") {
+			t.Fatalf("expected wrapped context.DeadlineExceeded when lock is held, got: %v", timeoutErr)
+		}
+		canceledCtx, cancelNow := context.WithCancel(ctx)
+		cancelNow()
+		if _, cancelErr := project.AcquireCacheLockWithContext(canceledCtx, cache.Root()); !errors.Is(cancelErr, context.Canceled) || !strings.Contains(cancelErr.Error(), "canceled while waiting for package cache lock") {
+			t.Fatalf("expected wrapped context.Canceled when context is canceled, got: %v", cancelErr)
+		}
+		released := make(chan struct{})
+		go func() {
+			time.Sleep(30 * time.Millisecond)
+			unlock()
+			unlock()
+			close(released)
+		}()
+		unlockWait, err := project.AcquireCacheLockWithContext(ctx, cache.Root())
+		<-released
+		if err != nil {
+			t.Fatalf("AcquireCacheLockWithContext failed: %v", err)
+		}
+		unlockWait()
 	})
 
 	t.Run("ABFSRBEPrebuiltProvider cold write-back and warm rbe-casfs materialization without PackageCache", func(t *testing.T) {
@@ -234,6 +318,22 @@ func TestPrebuiltProvider_InterfaceAndImplementors(t *testing.T) {
 		wantARI := fmt.Sprintf("rbe:%s:%d:%d", wantDigest.Hash, wantDigest.SizeBytes, wantDigest.SizeBytes)
 		if gotARI := stamp2.CasfsARIs[filepath.Join("bin", "jq")]; gotARI != wantARI {
 			t.Errorf("ws2 CasfsARIs[bin/jq] = %q, want %q", gotARI, wantARI)
+		}
+
+		// 3. RequiredRelPaths recovery in ABFSRBEPrebuiltProvider: deleting bin/jq inside a
+		// stamped destination causes EnsureDestinations to re-materialize it from RBE without
+		// invoking InstanceFetcher.
+		jqRelPath := filepath.Join(dest.RelPath, "bin", "jq")
+		if err := os.Remove(filepath.Join(checkout2.Root, jqRelPath)); err != nil {
+			t.Fatal(err)
+		}
+		destWithReq := dest
+		destWithReq.RequiredRelPaths = []string{jqRelPath}
+		if err := casfsProvider2.EnsureDestinations(ctx2, checkout2.Root, []project.WorkspaceDestination{destWithReq}, 5); err != nil {
+			t.Fatalf("casfsProvider2.EnsureDestinations(RequiredRelPaths) failed: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(checkout2.Root, jqRelPath)); err != nil {
+			t.Errorf("expected RequiredRelPaths entry %s to be re-materialized on warm RBE hit, got: %v", jqRelPath, err)
 		}
 	})
 
