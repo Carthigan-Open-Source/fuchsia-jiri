@@ -957,6 +957,9 @@ func readCachedInternalAccess(ctx context.Context) (access bool, ok bool) {
 		return false, false
 	}
 	data, err := os.ReadFile(filepath.Join(checkout.RootMetaDir(), checkout.PrebuiltJSON))
+	if err != nil && checkout.WorktreeParentRoot != "" {
+		data, err = os.ReadFile(filepath.Join(checkout.WorktreeParentRoot, jiri.RootMetaDir, checkout.PrebuiltJSON))
+	}
 	if err != nil {
 		return false, false
 	}
