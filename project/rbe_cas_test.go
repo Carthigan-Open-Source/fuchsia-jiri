@@ -3304,3 +3304,533 @@ func TestFetchPackages_SkipsFilterACLWhenAllDestinationsUpToDate(t *testing.T) {
 		t.Fatalf("expected standard cipd PrebuiltProvider to execute upstream FilterACL path (invoking cipd acl-check), but fast-path skipped it")
 	}
 }
+
+func writeCredHelperScript(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "cred-helper.sh")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0755); err != nil {
+		t.Fatalf("write cred helper script: %v", err)
+	}
+	return path
+}
+
+func newTLSAuthCaptureRBEServer(t *testing.T, onReq func(attempt int, authHdr string, w http.ResponseWriter) bool) (*httptest.Server, *[]string, *sync.Mutex) {
+	t.Helper()
+	var seen []string
+	var mu sync.Mutex
+	var attempts atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := int(attempts.Add(1))
+		authHdr := r.Header.Get("Authorization")
+		mu.Lock()
+		seen = append(seen, authHdr)
+		mu.Unlock()
+		_, _ = io.Copy(io.Discard, r.Body)
+		if onReq != nil && onReq(n, authHdr, w) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/grpc+proto")
+		w.Header().Set("Grpc-Status", "0")
+		var outHdr [5]byte
+		_, _ = w.Write(outHdr[:])
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &seen, &mu
+}
+
+func TestLiveRBEClient_LUCIAuthCredentialHelper_BasicAndPrecedenceOverMetadata(t *testing.T) {
+	sampleDigest := project.DigestBytes([]byte("cred-helper-basic"))
+
+	// Ensure no ADC file is picked up from the host environment.
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing-adc.json"))
+
+	// Stand up a mock GCE metadata server returning HTTP 200 to verify the
+	// credential helper strictly takes precedence over GCE metadata.
+	var metaCalls atomic.Int32
+	metaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		metaCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"vm-default-sa-token","expires_in":3600}`)
+	}))
+	t.Cleanup(metaSrv.Close)
+	t.Cleanup(project.SetGCEMetadataTokenURLForTest(metaSrv.URL))
+
+	argsLog := filepath.Join(t.TempDir(), "helper.args")
+	expiry := time.Now().Add(time.Hour).UTC().Format(time.UnixDate)
+	helper := writeCredHelperScript(t, fmt.Sprintf(`
+printf '%%s\n' "$@" > %q
+cat <<'EOF'
+{"token":"helper-access-token","headers":{"Authorization":"Bearer helper-access-token"},"expiry":%q}
+EOF
+`, argsLog, expiry))
+	t.Setenv("LUCI_AUTH_CREDENTIAL_HELPER", helper)
+
+	rbeSrv, seenTokens, seenMu := newTLSAuthCaptureRBEServer(t, nil)
+	client := project.NewLiveRBEClient(project.LiveRBEClientOptions{
+		InstanceName: "projects/test/instances/default",
+		BaseURL:      rbeSrv.URL,
+		ABFSCacheDir: t.TempDir(),
+		HTTPClient:   rbeSrv.Client(),
+	})
+
+	if _, err := client.FindMissingBlobs(context.Background(), []project.RBEDigest{sampleDigest}); err != nil {
+		t.Fatalf("FindMissingBlobs failed: %v", err)
+	}
+
+	gotArgsBytes, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("expected credential helper to be invoked and write args log: %v", err)
+	}
+	gotArgs := strings.Split(strings.TrimSpace(string(gotArgsBytes)), "\n")
+	wantArgs := []string{"-scopes", "https://www.googleapis.com/auth/cloud-platform"}
+	if diff := cmp.Diff(wantArgs, gotArgs); diff != "" {
+		t.Errorf("credential helper args mismatch (-want +got):\n%s", diff)
+	}
+
+	seenMu.Lock()
+	gotTokens := append([]string(nil), (*seenTokens)...)
+	seenMu.Unlock()
+	if diff := cmp.Diff([]string{"Bearer helper-access-token"}, gotTokens); diff != "" {
+		t.Errorf("Authorization headers mismatch (-want +got):\n%s", diff)
+	}
+	if metaCalls.Load() != 0 {
+		t.Errorf("expected GCE metadata server not to be called when LUCI_AUTH_CREDENTIAL_HELPER succeeds, got %d calls", metaCalls.Load())
+	}
+
+	// Verify that when LUCI_AUTH_CREDENTIAL_HELPER is unset, GCE metadata continues to work seamlessly.
+	t.Run("unset_uses_gce_metadata", func(t *testing.T) {
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing-adc.json"))
+		t.Setenv("LUCI_AUTH_CREDENTIAL_HELPER", "")
+
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"access_token":"vm-default-sa-token","expires_in":3600}`)
+		}))
+		t.Cleanup(srv.Close)
+		t.Cleanup(project.SetGCEMetadataTokenURLForTest(srv.URL))
+
+		rbe, gotHdrs, hdrsMu := newTLSAuthCaptureRBEServer(t, nil)
+		c := project.NewLiveRBEClient(project.LiveRBEClientOptions{
+			InstanceName: "projects/test/instances/default",
+			BaseURL:      rbe.URL,
+			ABFSCacheDir: t.TempDir(),
+			HTTPClient:   rbe.Client(),
+		})
+		if _, err := c.FindMissingBlobs(context.Background(), []project.RBEDigest{sampleDigest}); err != nil {
+			t.Fatalf("FindMissingBlobs with GCE metadata failed: %v", err)
+		}
+		hdrsMu.Lock()
+		got := append([]string(nil), (*gotHdrs)...)
+		hdrsMu.Unlock()
+		if diff := cmp.Diff([]string{"Bearer vm-default-sa-token"}, got); diff != "" {
+			t.Errorf("GCE metadata Authorization header mismatch (-want +got):\n%s", diff)
+		}
+		if calls.Load() != 1 {
+			t.Errorf("expected 1 GCE metadata call when helper is unset, got %d", calls.Load())
+		}
+	})
+}
+
+func TestLiveRBEClient_LUCIAuthCredentialHelper_CachingInvalidationAndNearExpiry(t *testing.T) {
+	sampleDigest := project.DigestBytes([]byte("cred-helper-cache"))
+
+	t.Run("reuse_and_invalidation_on_401_and_grpc_16", func(t *testing.T) {
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing-adc.json"))
+		metaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "unexpected metadata call", http.StatusInternalServerError)
+		}))
+		t.Cleanup(metaSrv.Close)
+		t.Cleanup(project.SetGCEMetadataTokenURLForTest(metaSrv.URL))
+
+		stateDir := t.TempDir()
+		countFile := filepath.Join(stateDir, "count")
+		callsLog := filepath.Join(stateDir, "calls")
+		expiry := time.Now().Add(time.Hour).UTC().Format(time.UnixDate)
+		helper := writeCredHelperScript(t, fmt.Sprintf(`
+n=0
+if [ -f %q ]; then
+  n=$(cat %q)
+fi
+n=$((n + 1))
+echo "$n" > %q
+echo "call-$n" >> %q
+printf '{"token":"helper-tok-%%d","headers":{"Authorization":"Bearer helper-tok-%%d"},"expiry":%q}\n' "$n" "$n"
+`, countFile, countFile, countFile, callsLog, expiry))
+		t.Setenv("LUCI_AUTH_CREDENTIAL_HELPER", helper)
+
+		var phase atomic.Int32
+		rbeSrv, seenTokens, seenMu := newTLSAuthCaptureRBEServer(t, func(_ int, authHdr string, w http.ResponseWriter) bool {
+			switch phase.Load() {
+			case 1:
+				if authHdr == "Bearer helper-tok-1" {
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return true
+				}
+			case 2:
+				if authHdr == "Bearer helper-tok-2" {
+					w.Header().Set("Content-Type", "application/grpc+proto")
+					w.Header().Set("Grpc-Status", "16")
+					w.Header().Set("Grpc-Message", "token invalidated")
+					return true
+				}
+			}
+			return false
+		})
+
+		client := project.NewLiveRBEClient(project.LiveRBEClientOptions{
+			InstanceName: "projects/test/instances/default",
+			BaseURL:      rbeSrv.URL,
+			ABFSCacheDir: t.TempDir(),
+			HTTPClient:   rbeSrv.Client(),
+		})
+
+		// First two RPCs should reuse the cached token (helper executed once).
+		for i := range 2 {
+			if _, err := client.FindMissingBlobs(context.Background(), []project.RBEDigest{sampleDigest}); err != nil {
+				t.Fatalf("RPC %d failed: %v", i+1, err)
+			}
+		}
+		callBytes, err := os.ReadFile(callsLog)
+		if err != nil {
+			t.Fatalf("read calls log: %v", err)
+		}
+		if gotCalls := len(strings.Split(strings.TrimSpace(string(callBytes)), "\n")); gotCalls != 1 {
+			t.Fatalf("expected helper to be executed once across 2 cached RPCs, got %d (%q)", gotCalls, string(callBytes))
+		}
+
+		// Phase 1: HTTP 401 must invalidate helper-tok-1, re-invoke helper, and retry with helper-tok-2.
+		phase.Store(1)
+		if _, err := client.FindMissingBlobs(context.Background(), []project.RBEDigest{sampleDigest}); err != nil {
+			t.Fatalf("RPC after HTTP 401 retry failed: %v", err)
+		}
+
+		// Phase 2: gRPC status 16 must invalidate helper-tok-2, re-invoke helper, and retry with helper-tok-3.
+		phase.Store(2)
+		if _, err := client.FindMissingBlobs(context.Background(), []project.RBEDigest{sampleDigest}); err != nil {
+			t.Fatalf("RPC after gRPC 16 retry failed: %v", err)
+		}
+
+		callBytes, err = os.ReadFile(callsLog)
+		if err != nil {
+			t.Fatalf("read calls log after retries: %v", err)
+		}
+		if gotCalls := len(strings.Split(strings.TrimSpace(string(callBytes)), "\n")); gotCalls != 3 {
+			t.Errorf("expected 3 total helper invocations after 401 and gRPC 16 invalidations, got %d (%q)", gotCalls, string(callBytes))
+		}
+		seenMu.Lock()
+		gotTokens := append([]string(nil), (*seenTokens)...)
+		seenMu.Unlock()
+		wantTokens := []string{
+			"Bearer helper-tok-1",
+			"Bearer helper-tok-1",
+			"Bearer helper-tok-1", // 401
+			"Bearer helper-tok-2", // retry succeeds
+			"Bearer helper-tok-2", // gRPC 16
+			"Bearer helper-tok-3", // retry succeeds
+		}
+		if diff := cmp.Diff(wantTokens, gotTokens); diff != "" {
+			t.Errorf("Authorization headers across caching/retry mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("near_expiry_triggers_refresh", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			offset time.Duration
+		}{
+			{name: "within_60s", offset: 30 * time.Second},
+			{name: "within_5m_safety_margin", offset: 5*time.Minute + 30*time.Second},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing-adc.json"))
+				metaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					http.Error(w, "unexpected metadata call", http.StatusInternalServerError)
+				}))
+				t.Cleanup(metaSrv.Close)
+				t.Cleanup(project.SetGCEMetadataTokenURLForTest(metaSrv.URL))
+
+				stateDir := t.TempDir()
+				countFile := filepath.Join(stateDir, "count")
+				expiry := time.Now().Add(tc.offset).UTC().Format(time.UnixDate)
+				helper := writeCredHelperScript(t, fmt.Sprintf(`
+n=0
+if [ -f %q ]; then
+  n=$(cat %q)
+fi
+n=$((n + 1))
+echo "$n" > %q
+printf '{"token":"near-tok-%%d","expiry":%q}\n' "$n"
+`, countFile, countFile, countFile, expiry))
+				t.Setenv("LUCI_AUTH_CREDENTIAL_HELPER", helper)
+
+				rbeSrv, seenTokens, seenMu := newTLSAuthCaptureRBEServer(t, nil)
+				client := project.NewLiveRBEClient(project.LiveRBEClientOptions{
+					InstanceName: "projects/test/instances/default",
+					BaseURL:      rbeSrv.URL,
+					ABFSCacheDir: t.TempDir(),
+					HTTPClient:   rbeSrv.Client(),
+				})
+
+				for i := range 2 {
+					if _, err := client.FindMissingBlobs(context.Background(), []project.RBEDigest{sampleDigest}); err != nil {
+						t.Fatalf("RPC %d failed: %v", i+1, err)
+					}
+				}
+				seenMu.Lock()
+				gotTokens := append([]string(nil), (*seenTokens)...)
+				seenMu.Unlock()
+				wantTokens := []string{"Bearer near-tok-1", "Bearer near-tok-2"}
+				if diff := cmp.Diff(wantTokens, gotTokens); diff != "" {
+					t.Errorf("expected near-expiry token to refresh on second RPC (-want +got):\n%s", diff)
+				}
+			})
+		}
+	})
+}
+
+func TestLiveRBEClient_LUCIAuthCredentialHelper_ExpiryFormats(t *testing.T) {
+	sampleDigest := project.DigestBytes([]byte("cred-helper-expiry-formats"))
+
+	cases := []struct {
+		name   string
+		expiry string
+	}{
+		{name: "unixdate", expiry: time.Now().Add(time.Hour).UTC().Format(time.UnixDate)},
+		{name: "rfc3339", expiry: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
+		{name: "empty_default_4m", expiry: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing-adc.json"))
+			metaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "unexpected metadata call", http.StatusInternalServerError)
+			}))
+			t.Cleanup(metaSrv.Close)
+			t.Cleanup(project.SetGCEMetadataTokenURLForTest(metaSrv.URL))
+
+			callsLog := filepath.Join(t.TempDir(), "calls")
+			helper := writeCredHelperScript(t, fmt.Sprintf(`
+echo call >> %q
+printf '{"token":"fmt-token","headers":{"Authorization":"Bearer fmt-token"},"expiry":%q}\n'
+`, callsLog, tc.expiry))
+			t.Setenv("LUCI_AUTH_CREDENTIAL_HELPER", helper)
+
+			rbeSrv, seenTokens, seenMu := newTLSAuthCaptureRBEServer(t, nil)
+			client := project.NewLiveRBEClient(project.LiveRBEClientOptions{
+				InstanceName: "projects/test/instances/default",
+				BaseURL:      rbeSrv.URL,
+				ABFSCacheDir: t.TempDir(),
+				HTTPClient:   rbeSrv.Client(),
+			})
+
+			for i := range 2 {
+				if _, err := client.FindMissingBlobs(context.Background(), []project.RBEDigest{sampleDigest}); err != nil {
+					t.Fatalf("RPC %d failed: %v", i+1, err)
+				}
+			}
+			callBytes, err := os.ReadFile(callsLog)
+			if err != nil {
+				t.Fatalf("read calls log: %v", err)
+			}
+			if gotCalls := len(strings.Split(strings.TrimSpace(string(callBytes)), "\n")); gotCalls != 1 {
+				t.Errorf("expected cached token reuse (1 helper invocation), got %d", gotCalls)
+			}
+			seenMu.Lock()
+			gotTokens := append([]string(nil), (*seenTokens)...)
+			seenMu.Unlock()
+			if diff := cmp.Diff([]string{"Bearer fmt-token", "Bearer fmt-token"}, gotTokens); diff != "" {
+				t.Errorf("Authorization headers mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestLiveRBEClient_LUCIAuthCredentialHelper_ADCTakesPrecedence(t *testing.T) {
+	sampleDigest := project.DigestBytes([]byte("cred-helper-adc-precedence"))
+
+	oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"adc-token","expires_in":3600}`)
+	}))
+	t.Cleanup(oauthSrv.Close)
+	t.Cleanup(project.SetGoogleOAuthTokenURLForTest(oauthSrv.URL))
+
+	adcFile := filepath.Join(t.TempDir(), "adc.json")
+	if err := os.WriteFile(adcFile, []byte(`{"type":"authorized_user","client_id":"cid","client_secret":"csec","refresh_token":"rtok"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adcFile)
+
+	helperLog := filepath.Join(t.TempDir(), "helper.called")
+	expiry := time.Now().Add(time.Hour).UTC().Format(time.UnixDate)
+	helper := writeCredHelperScript(t, fmt.Sprintf(`
+echo called >> %q
+printf '{"token":"helper-token","expiry":%q}\n'
+`, helperLog, expiry))
+	t.Setenv("LUCI_AUTH_CREDENTIAL_HELPER", helper)
+
+	var metaCalls atomic.Int32
+	metaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		metaCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"meta-token","expires_in":3600}`)
+	}))
+	t.Cleanup(metaSrv.Close)
+	t.Cleanup(project.SetGCEMetadataTokenURLForTest(metaSrv.URL))
+
+	rbeSrv, seenTokens, seenMu := newTLSAuthCaptureRBEServer(t, nil)
+	client := project.NewLiveRBEClient(project.LiveRBEClientOptions{
+		InstanceName: "projects/test/instances/default",
+		BaseURL:      rbeSrv.URL,
+		ABFSCacheDir: t.TempDir(),
+		HTTPClient:   rbeSrv.Client(),
+	})
+
+	if _, err := client.FindMissingBlobs(context.Background(), []project.RBEDigest{sampleDigest}); err != nil {
+		t.Fatalf("FindMissingBlobs failed: %v", err)
+	}
+
+	seenMu.Lock()
+	gotTokens := append([]string(nil), (*seenTokens)...)
+	seenMu.Unlock()
+	if diff := cmp.Diff([]string{"Bearer adc-token"}, gotTokens); diff != "" {
+		t.Errorf("expected ADC token to take precedence (-want +got):\n%s", diff)
+	}
+	if _, err := os.Stat(helperLog); !os.IsNotExist(err) {
+		t.Errorf("expected LUCI_AUTH_CREDENTIAL_HELPER not to be invoked when valid ADC exists")
+	}
+	if metaCalls.Load() != 0 {
+		t.Errorf("expected GCE metadata server not to be called when valid ADC exists, got %d calls", metaCalls.Load())
+	}
+}
+
+func TestLiveRBEClient_LUCIAuthCredentialHelper_FailureFallbackAndDiagnostics(t *testing.T) {
+	sampleDigest := project.DigestBytes([]byte("cred-helper-failures"))
+
+	futureExpiry := time.Now().Add(time.Hour).UTC().Format(time.UnixDate)
+	pastExpiry := time.Now().Add(-2 * time.Minute).UTC().Format(time.UnixDate)
+
+	failureCases := []struct {
+		name         string
+		helperBody   string
+		missingBin   bool
+		shortTimeout bool
+	}{
+		{
+			name:       "non_zero_exit",
+			helperBody: "echo 'helper exited badly' >&2\nexit 1\n",
+		},
+		{
+			name:       "invalid_json",
+			helperBody: "echo '{not-valid-json'\n",
+		},
+		{
+			name:       "empty_token",
+			helperBody: fmt.Sprintf("printf '{\"token\":\"\",\"expiry\":%q}\\n'\n", futureExpiry),
+		},
+		{
+			name:       "expired_token",
+			helperBody: fmt.Sprintf("printf '{\"token\":\"stale-tok\",\"expiry\":%q}\\n'\n", pastExpiry),
+		},
+		{
+			name:       "invalid_expiry",
+			helperBody: "echo '{\"token\":\"tok\",\"expiry\":\"not-a-timestamp\"}'\n",
+		},
+		{
+			name:       "mismatched_auth_header",
+			helperBody: fmt.Sprintf("printf '{\"token\":\"tok\",\"headers\":{\"Authorization\":\"Bearer other\"},\"expiry\":%q}\\n'\n", futureExpiry),
+		},
+		{
+			name:       "missing_binary",
+			missingBin: true,
+		},
+		{
+			name:         "timeout",
+			helperBody:   "exec sleep 10\n",
+			shortTimeout: true,
+		},
+	}
+
+	for _, tc := range failureCases {
+		t.Run("fallback_"+tc.name, func(t *testing.T) {
+			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing-adc.json"))
+			calledLog := filepath.Join(t.TempDir(), "helper.called")
+			if tc.missingBin {
+				t.Setenv("LUCI_AUTH_CREDENTIAL_HELPER", filepath.Join(t.TempDir(), "does-not-exist-helper"))
+			} else {
+				helper := writeCredHelperScript(t, fmt.Sprintf("echo called >> %q\n%s", calledLog, tc.helperBody))
+				t.Setenv("LUCI_AUTH_CREDENTIAL_HELPER", helper)
+			}
+			if tc.shortTimeout {
+				t.Cleanup(project.SetCredHelperTimeoutForTest(50 * time.Millisecond))
+			}
+
+			var metaCalls atomic.Int32
+			metaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				metaCalls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"access_token":"meta-fallback-token","expires_in":3600}`)
+			}))
+			t.Cleanup(metaSrv.Close)
+			t.Cleanup(project.SetGCEMetadataTokenURLForTest(metaSrv.URL))
+
+			rbeSrv, seenTokens, seenMu := newTLSAuthCaptureRBEServer(t, nil)
+			client := project.NewLiveRBEClient(project.LiveRBEClientOptions{
+				InstanceName: "projects/test/instances/default",
+				BaseURL:      rbeSrv.URL,
+				ABFSCacheDir: t.TempDir(),
+				HTTPClient:   rbeSrv.Client(),
+			})
+
+			if _, err := client.FindMissingBlobs(context.Background(), []project.RBEDigest{sampleDigest}); err != nil {
+				t.Fatalf("expected clean fallback to GCE metadata on %s, got err: %v", tc.name, err)
+			}
+			if !tc.missingBin {
+				if _, err := os.Stat(calledLog); err != nil {
+					t.Errorf("expected credential helper to be invoked before falling back (%s): %v", tc.name, err)
+				}
+			}
+			seenMu.Lock()
+			gotTokens := append([]string(nil), (*seenTokens)...)
+			seenMu.Unlock()
+			if diff := cmp.Diff([]string{"Bearer meta-fallback-token"}, gotTokens); diff != "" {
+				t.Errorf("fallback Authorization header mismatch (-want +got):\n%s", diff)
+			}
+			if metaCalls.Load() != 1 {
+				t.Errorf("expected 1 GCE metadata fallback call, got %d", metaCalls.Load())
+			}
+		})
+	}
+
+	t.Run("all_sources_fail_includes_helper_diagnostic", func(t *testing.T) {
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing-adc.json"))
+		helper := writeCredHelperScript(t, "echo 'helper boom diagnostic' >&2\nexit 2\n")
+		t.Setenv("LUCI_AUTH_CREDENTIAL_HELPER", helper)
+		t.Setenv("PATH", t.TempDir())
+
+		metaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "metadata unavailable", http.StatusNotFound)
+		}))
+		t.Cleanup(metaSrv.Close)
+		t.Cleanup(project.SetGCEMetadataTokenURLForTest(metaSrv.URL))
+
+		rbeSrv, _, _ := newTLSAuthCaptureRBEServer(t, nil)
+		client := project.NewLiveRBEClient(project.LiveRBEClientOptions{
+			InstanceName: "projects/test/instances/default",
+			BaseURL:      rbeSrv.URL,
+			ABFSCacheDir: t.TempDir(),
+			HTTPClient:   rbeSrv.Client(),
+		})
+
+		_, err := client.FindMissingBlobs(context.Background(), []project.RBEDigest{sampleDigest})
+		if err == nil {
+			t.Fatalf("expected error when all auth sources fail")
+		}
+		errStr := err.Error()
+		if !strings.Contains(errStr, "LUCI_AUTH_CREDENTIAL_HELPER") || !strings.Contains(errStr, "helper boom diagnostic") {
+			t.Errorf("expected final auth error to include LUCI_AUTH_CREDENTIAL_HELPER diagnostic detail, got: %q", errStr)
+		}
+	})
+}

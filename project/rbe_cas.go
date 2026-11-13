@@ -1328,6 +1328,10 @@ func isUnauthenticatedRBEError(err error) bool {
 var (
 	googleOAuthTokenURLMu sync.Mutex
 	googleOAuthTokenURL   = "https://oauth2.googleapis.com/token"
+	gceMetadataTokenURLMu sync.Mutex
+	gceMetadataTokenURL   = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+	credHelperTimeoutMu   sync.Mutex
+	credHelperTimeout     = 15 * time.Second
 )
 
 // SetGoogleOAuthTokenURLForTest overrides the OAuth2 token endpoint used by defaultTokenSource.
@@ -1341,6 +1345,111 @@ func SetGoogleOAuthTokenURLForTest(tokenURL string) (restore func()) {
 		googleOAuthTokenURL = prev
 		googleOAuthTokenURLMu.Unlock()
 	}
+}
+
+// SetGCEMetadataTokenURLForTest overrides the GCE metadata token endpoint used by defaultTokenSource.
+func SetGCEMetadataTokenURLForTest(tokenURL string) (restore func()) {
+	gceMetadataTokenURLMu.Lock()
+	prev := gceMetadataTokenURL
+	gceMetadataTokenURL = tokenURL
+	gceMetadataTokenURLMu.Unlock()
+	return func() {
+		gceMetadataTokenURLMu.Lock()
+		gceMetadataTokenURL = prev
+		gceMetadataTokenURLMu.Unlock()
+	}
+}
+
+// SetCredHelperTimeoutForTest overrides the credential helper subprocess timeout used by defaultTokenSource.
+func SetCredHelperTimeoutForTest(timeout time.Duration) (restore func()) {
+	credHelperTimeoutMu.Lock()
+	prev := credHelperTimeout
+	credHelperTimeout = timeout
+	credHelperTimeoutMu.Unlock()
+	return func() {
+		credHelperTimeoutMu.Lock()
+		credHelperTimeout = prev
+		credHelperTimeoutMu.Unlock()
+	}
+}
+
+const (
+	luciAuthCredentialHelperEnv = "LUCI_AUTH_CREDENTIAL_HELPER"
+	rbeOAuthScope               = "https://www.googleapis.com/auth/cloud-platform"
+)
+
+func parseCredentialHelperExpiry(raw string) (time.Time, error) {
+	if t, err := time.Parse(time.UnixDate, raw); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("invalid expiry %q (expected UnixDate or RFC3339)", raw)
+}
+
+func fetchTokenFromCredentialHelper(ctx context.Context, helper string) (string, time.Time, error) {
+	credHelperTimeoutMu.Lock()
+	timeout := credHelperTimeout
+	credHelperTimeoutMu.Unlock()
+
+	helperCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(helperCtx, helper, "-scopes", rbeOAuthScope)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = 200 * time.Millisecond
+
+	if err := cmd.Run(); err != nil {
+		if helperCtx.Err() != nil {
+			err = helperCtx.Err()
+		}
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return "", time.Time{}, fmt.Errorf("credential helper %q failed: %w: %s", helper, err, msg)
+		}
+		return "", time.Time{}, fmt.Errorf("credential helper %q failed: %w", helper, err)
+	}
+
+	var out struct {
+		Token   string            `json:"token"`
+		Headers map[string]string `json:"headers"`
+		Expiry  string            `json:"expiry"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		return "", time.Time{}, fmt.Errorf("credential helper %q returned invalid JSON: %w", helper, err)
+	}
+	token := strings.TrimSpace(out.Token)
+	if token == "" {
+		return "", time.Time{}, fmt.Errorf("credential helper %q returned empty token", helper)
+	}
+	if len(out.Headers) > 0 {
+		if auth, ok := out.Headers["Authorization"]; ok && auth != "" && auth != "Bearer "+token {
+			return "", time.Time{}, fmt.Errorf("credential helper %q returned mismatched Authorization header", helper)
+		}
+	}
+
+	now := time.Now()
+	rawExpiry := strings.TrimSpace(out.Expiry)
+	var tokenExpiry time.Time
+	if rawExpiry == "" {
+		tokenExpiry = now.Add(4 * time.Minute)
+	} else {
+		parsedExpiry, err := parseCredentialHelperExpiry(rawExpiry)
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("credential helper %q returned %w", helper, err)
+		}
+		if !parsedExpiry.After(now) {
+			return "", time.Time{}, fmt.Errorf("credential helper %q returned expired token (expired at %s)", helper, parsedExpiry.UTC().Format(time.RFC3339))
+		}
+		if parsedExpiry.Sub(now) > 5*time.Minute {
+			tokenExpiry = parsedExpiry.Add(-5 * time.Minute)
+		} else {
+			tokenExpiry = parsedExpiry
+		}
+	}
+	return token, tokenExpiry, nil
 }
 
 func (c *LiveRBEClient) invalidateCachedToken(failedToken string) {
@@ -1417,8 +1526,25 @@ func (c *LiveRBEClient) defaultTokenSource(ctx context.Context) (string, error) 
 		}
 	}
 
-	// 2. Fallback to GCE metadata server.
-	metaReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token", nil)
+	// 2. Check LUCI/Reclient credential helper ($LUCI_AUTH_CREDENTIAL_HELPER) before
+	// the GCE metadata server so environments configured with a credential helper do not
+	// fall back to an unprivileged VM default service account.
+	var credHelperErr error
+	if helper := strings.TrimSpace(os.Getenv(luciAuthCredentialHelperEnv)); helper != "" {
+		if tok, exp, err := fetchTokenFromCredentialHelper(ctx, helper); err == nil {
+			c.cachedToken = tok
+			c.tokenExpiry = exp
+			return c.cachedToken, nil
+		} else {
+			credHelperErr = err
+		}
+	}
+
+	// 3. Fallback to GCE metadata server.
+	gceMetadataTokenURLMu.Lock()
+	metaURL := gceMetadataTokenURL
+	gceMetadataTokenURLMu.Unlock()
+	metaReq, err := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
 	if err == nil {
 		metaReq.Header.Set("Metadata-Flavor", "Google")
 		hc := &http.Client{Timeout: 3 * time.Second}
@@ -1443,11 +1569,14 @@ func (c *LiveRBEClient) defaultTokenSource(ctx context.Context) (string, error) 
 		}
 	}
 
-	// 3. Fallback to gcloud CLI with a bounded subprocess timeout.
+	// 4. Fallback to gcloud CLI with a bounded subprocess timeout.
 	gcloudCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(gcloudCtx, "gcloud", "auth", "application-default", "print-access-token").Output()
 	if err != nil {
+		if credHelperErr != nil {
+			return "", fmt.Errorf("failed to obtain OAuth2 token from ADC, %s (%v), metadata server, or gcloud: %w", luciAuthCredentialHelperEnv, credHelperErr, err)
+		}
 		return "", fmt.Errorf("failed to obtain OAuth2 token from ADC, metadata server, or gcloud: %w", err)
 	}
 	c.cachedToken = strings.TrimSpace(string(out))
