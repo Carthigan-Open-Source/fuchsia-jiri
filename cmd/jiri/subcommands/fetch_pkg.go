@@ -8,15 +8,21 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/cmdline"
+	"go.fuchsia.dev/jiri/project"
 )
 
 type fetchPkgCmd struct {
 	cmdBase
+	fetchPkgTimeout uint
+	providerOpts    project.PrebuiltProviderOptions
 }
 
 func (c *fetchPkgCmd) Name() string { return "fetch-package" }
@@ -31,12 +37,12 @@ When on-demand packages are disabled (the current default), this command
 validates its arguments and exits 0 immediately, assuming that 'jiri update'
 has already downloaded all prebuilt packages.
 
-When on-demand packages are enabled (see b/566304584), this command will
-request the package(s) from a running 'jiri proxy' daemon or download them
-in-process if no proxy is running.
+When on-demand packages are enabled via JIRI_ON_DEMAND_PACKAGES=1 (see
+b/566304584), this command resolves the enclosing package(s) from the Jiri
+manifest and materializes them into prebuilt/.
 
 Usage:
-  jiri fetch-package <path> [<path>...]
+  jiri fetch-package [flags] <path> [<path>...]
 
 <path> is a checkout-relative path under 'prebuilt/' (e.g.
 'prebuilt/third_party/jq/linux-x64/bin/jq'), a '//prebuilt/...' path, or an
@@ -44,43 +50,132 @@ absolute path inside '<jiri-root>/prebuilt/'.
 `
 }
 
-func (c *fetchPkgCmd) SetFlags(f *flag.FlagSet) {}
+func (c *fetchPkgCmd) SetFlags(f *flag.FlagSet) {
+	f.UintVar(&c.fetchPkgTimeout, "fetch-packages-timeout", project.DefaultPackageTimeout, "Timeout in minutes for fetching prebuilt packages.")
+}
 
 func (c *fetchPkgCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subcommands.ExitStatus {
 	return errToExitStatus(ctx, c.run(ctx, f.Args()))
 }
 
-func (c *fetchPkgCmd) run(_ context.Context, args []string) error {
+func (c *fetchPkgCmd) run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("at least one prebuilt path is required")
 	}
 
-	var root string
+	var workingDir string
+	if env := cmdline.EnvFromContext(ctx); env != nil {
+		workingDir = env.WorkingDir
+	}
+	if workingDir == "" {
+		workingDir, _ = os.Getwd()
+	}
+
+	root, err := resolveCheckoutRoot(workingDir, c.topLevelFlags)
+	if err != nil {
+		return err
+	}
+
+	normPaths := make([]string, 0, len(args))
 	for _, arg := range args {
-		if filepath.IsAbs(arg) && root == "" {
-			var err error
-			root, err = jiri.FindRoot(c.topLevelFlags, nil)
-			if err != nil {
-				return err
+		norm, err := normalizePrebuiltPath(root, workingDir, arg)
+		if err != nil {
+			return err
+		}
+		normPaths = append(normPaths, norm)
+	}
+
+	// Fast path: This command runs on the hot path of every `fx` subcommand
+	// and build action that declares prebuilt dependencies. When on-demand
+	// packages are disabled (the current default), return immediately after
+	// validating arguments without initializing jiri.NewContext or parsing
+	// manifests.
+	if !isOnDemandPackagesEnabled(ctx) {
+		return nil
+	}
+
+	flags := c.topLevelFlags
+	flags.Root = root
+	if flags.Jobs == 0 {
+		flags.Jobs = jiri.DefaultJobs
+	}
+	if flags.Color == "" {
+		flags.Color = "auto"
+	}
+	if !flags.DebugVerbose && !flags.TraceVerbose {
+		flags.QuietVerbose = true
+		flags.ShowProgress = false
+	}
+
+	jiriCtx, err := jiri.NewContext(ctx, flags)
+	if err != nil {
+		return err
+	}
+	defer jiri.RunCleanup(jiriCtx)
+
+	return project.FetchPackagePaths(jiriCtx, normPaths, c.fetchPkgTimeout, c.providerOpts)
+}
+
+func resolveCheckoutRoot(workingDir string, flags jiri.TopLevelFlags) (string, error) {
+	if root := flags.Root; root != "" {
+		if !filepath.IsAbs(root) {
+			if workingDir != "" {
+				root = filepath.Join(workingDir, root)
+			} else if absRoot, err := filepath.Abs(root); err == nil {
+				root = absRoot
 			}
 		}
-		if _, err := normalizePrebuiltPath(root, arg); err != nil {
-			return err
+		if resolved, err := filepath.EvalSymlinks(root); err == nil {
+			return filepath.Clean(resolved), nil
+		}
+		return filepath.Clean(root), nil
+	}
+
+	if workingDir != "" {
+		dir := workingDir
+		if !filepath.IsAbs(dir) {
+			if absDir, err := filepath.Abs(dir); err == nil {
+				dir = absDir
+			}
+		}
+		if root, ok := findRootFromDir(dir); ok {
+			return root, nil
+		}
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil && resolved != dir {
+			if root, ok := findRootFromDir(resolved); ok {
+				return root, nil
+			}
 		}
 	}
 
-	// NOTE(b/567114481): This command runs on the hot path of every `fx`
-	// subcommand and build action that declares prebuilt dependencies.
-	// Keep the early-return path when on-demand packages are disabled cheap
-	// and silent on stdout (avoiding jiri.NewContext / analytics initialization,
-	// manifest loading, or lockfile parsing).
-	return nil
+	return jiri.FindRoot(flags, nil)
+}
+
+func findRootFromDir(startDir string) (string, bool) {
+	for cur := filepath.Clean(startDir); ; {
+		if fi, err := os.Stat(filepath.Join(cur, jiri.RootMetaDir)); err == nil && fi.IsDir() {
+			if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+				return filepath.Clean(resolved), true
+			}
+			return cur, true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+		cur = parent
+	}
+}
+
+func isOnDemandPackagesEnabled(ctx context.Context) bool {
+	val, err := strconv.ParseBool(strings.TrimSpace(jiri.EnvVars(ctx)["JIRI_ON_DEMAND_PACKAGES"]))
+	return err == nil && val
 }
 
 // normalizePrebuiltPath validates that rawPath refers to a location inside the
 // checkout's prebuilt/ directory and returns its cleaned checkout-relative path
 // (e.g. "prebuilt/third_party/jq/linux-x64/bin/jq").
-func normalizePrebuiltPath(root, rawPath string) (string, error) {
+func normalizePrebuiltPath(root, cwd, rawPath string) (string, error) {
 	if strings.TrimSpace(rawPath) == "" {
 		return "", fmt.Errorf("invalid prebuilt path %q: path must not be empty", rawPath)
 	}
@@ -92,17 +187,53 @@ func normalizePrebuiltPath(root, rawPath string) (string, error) {
 		if root == "" {
 			return "", fmt.Errorf("invalid prebuilt path %q: cannot resolve absolute path without jiri root", rawPath)
 		}
-		rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(p))
-		if err != nil {
-			return "", fmt.Errorf("invalid prebuilt path %q: %w", rawPath, err)
+		rel, ok := relPathUnderPrebuilt(root, p)
+		if !ok {
+			return "", fmt.Errorf("invalid prebuilt path %q: path must be under prebuilt/", rawPath)
 		}
 		p = rel
+	} else {
+		cleaned := filepath.Clean(p)
+		if !isUnderPrebuilt(cleaned) && cwd != "" && root != "" {
+			if rel, ok := relPathUnderPrebuilt(root, filepath.Join(cwd, p)); ok {
+				p = rel
+			} else if evalCwd, err := filepath.EvalSymlinks(cwd); err == nil {
+				if rel, ok := relPathUnderPrebuilt(root, filepath.Join(evalCwd, p)); ok {
+					p = rel
+				}
+			}
+		}
 	}
 
 	cleaned := filepath.Clean(p)
-	prebuiltPrefix := "prebuilt" + string(filepath.Separator)
-	if cleaned != "prebuilt" && !strings.HasPrefix(cleaned, prebuiltPrefix) {
+	if !isUnderPrebuilt(cleaned) {
 		return "", fmt.Errorf("invalid prebuilt path %q: path must be under prebuilt/", rawPath)
 	}
 	return cleaned, nil
+}
+
+func isUnderPrebuilt(rel string) bool {
+	prebuiltPrefix := "prebuilt" + string(filepath.Separator)
+	return rel == "prebuilt" || strings.HasPrefix(rel, prebuiltPrefix)
+}
+
+func relPathUnderPrebuilt(root, absTarget string) (string, bool) {
+	cleanRoot := filepath.Clean(root)
+	cleanTarget := filepath.Clean(absTarget)
+	if rel, err := filepath.Rel(cleanRoot, cleanTarget); err == nil && isUnderPrebuilt(rel) {
+		return rel, true
+	}
+	for dir := cleanTarget; ; {
+		if resolvedDir, err := filepath.EvalSymlinks(dir); err == nil && filepath.Clean(resolvedDir) == cleanRoot {
+			if rel, err := filepath.Rel(dir, cleanTarget); err == nil && isUnderPrebuilt(rel) {
+				return rel, true
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return "", false
 }
