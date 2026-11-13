@@ -1425,7 +1425,11 @@ func WorktreePrune(ctx context.Context) error {
 			}
 		}
 	}
-	if err := PackageGC(ctx); err != nil {
+	localManifestProjects, err := getDefaultLocalManifestProjects(ctx)
+	if err != nil {
+		return errors.Join(multiErr, err)
+	}
+	if err := PackageGC(ctx, localManifestProjects); err != nil {
 		log.Warningf(ctx, "Package garbage collection failed: %v", err)
 	}
 	return multiErr
@@ -1656,7 +1660,15 @@ func WorktreeListWithStatus(ctx context.Context) ([]WorktreeInfo, error) {
 	return list, nil
 }
 
-func PackageGC(ctx context.Context) error {
+// PackageGC removes obsolete prebuilts from the main checkout and all of its
+// worktrees.
+//
+// localManifestProjects is used when loading the manifest of the checkout in
+// ctx, so callers that just fetched packages (e.g. `jiri update
+// -local-manifest-project=foo`) don't have GC delete packages that only exist
+// in local manifest changes. All other workspaces use their default local
+// manifest projects.
+func PackageGC(ctx context.Context, localManifestProjects []string) error {
 	checkout := jiri.CheckoutFromContext(ctx)
 	mainRoot := checkout.Root
 	if checkout.WorktreeParentRoot != "" {
@@ -1666,9 +1678,9 @@ func PackageGC(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	cleanObsoletePrebuiltsForWorkspace(ctx, mainRoot)
+	cleanObsoletePrebuiltsForWorkspace(ctx, mainRoot, localManifestProjects)
 	for _, wt := range worktrees {
-		cleanObsoletePrebuiltsForWorkspace(ctx, wt)
+		cleanObsoletePrebuiltsForWorkspace(ctx, wt, localManifestProjects)
 	}
 	return nil
 }
@@ -1681,7 +1693,10 @@ func PackageGC(ctx context.Context) error {
 // operates on an already-resolved package list (e.g. during FetchPackages in the active checkout),
 // whereas cleanObsoletePrebuiltsForWorkspace resolves the workspace context and loads the manifest
 // for an arbitrary workspace root before invoking garbage collection.
-func cleanObsoletePrebuiltsForWorkspace(ctx context.Context, wsRoot string) {
+//
+// currentLocalManifestProjects is only used if wsRoot is the current
+// workspace; other workspaces use their default local manifest projects.
+func cleanObsoletePrebuiltsForWorkspace(ctx context.Context, wsRoot string, currentLocalManifestProjects []string) {
 	checkout := jiri.CheckoutFromContext(ctx)
 	prebuiltDir := filepath.Join(wsRoot, "prebuilt")
 	if _, err := os.Stat(prebuiltDir); err != nil {
@@ -1702,7 +1717,10 @@ func cleanObsoletePrebuiltsForWorkspace(ctx context.Context, wsRoot string) {
 	if err != nil {
 		return
 	}
-	localManifestProjects, _ := getDefaultLocalManifestProjects(jiri.WithCheckout(ctx, wsCheckout))
+	localManifestProjects := currentLocalManifestProjects
+	if wsCheckout.Root != checkout.Root {
+		localManifestProjects, _ = getDefaultLocalManifestProjects(jiri.WithCheckout(ctx, wsCheckout))
+	}
 	manifestProjects, _, pkgs, err := LoadManifestFile(jiri.WithCheckout(ctx, wsCheckout), manifestFile, projects, localManifestProjects)
 	if err != nil {
 		return

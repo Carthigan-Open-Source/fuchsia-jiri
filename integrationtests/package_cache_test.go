@@ -458,6 +458,66 @@ func TestPackageCache_WorktreeClangRoll_GCPreservationAndPrebuiltCleanup(t *test
 	}
 }
 
+// TestPackageCache_GCRespectsLocalManifestProjects checks that the package GC
+// at the end of `jiri update -local-manifest-project=<p>` loads <p>'s manifest
+// from the working tree, just like the package fetch does, so it doesn't
+// delete packages that only exist in local manifest changes. <p> is imported
+// indirectly so it's not one of the default local manifest projects.
+func TestPackageCache_GCRespectsLocalManifestProjects(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+
+	fooPkg := project.Package{Name: gnPkgName, Path: "prebuilt/foo", Version: gnV1}
+	barPkg := project.Package{Name: gnPkgName, Path: "prebuilt/bar", Version: gnV2}
+
+	bRemoteDir := t.TempDir()
+	setupGitRepo(t, bRemoteDir, map[string]any{
+		"b_manifest": project.Manifest{
+			Projects: []project.Project{{Name: "b", Path: "b", Remote: bRemoteDir}},
+			Packages: []project.Package{fooPkg},
+		},
+	})
+	aRemoteDir := t.TempDir()
+	setupGitRepo(t, aRemoteDir, map[string]any{
+		"a_manifest": project.Manifest{
+			Imports: []project.Import{{
+				Name:     "b",
+				Manifest: "b_manifest",
+				Remote:   bRemoteDir,
+				Revision: currentRevision(t, bRemoteDir),
+			}},
+			Projects: []project.Project{{Name: "a", Path: "a", Remote: aRemoteDir}},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root, "-enable-lockfile=false")
+	jiri("import", "-name", "a", "a_manifest", aRemoteDir)
+	jiri("update")
+
+	localManifest := filepath.Join(root, "b", "b_manifest")
+	m, err := project.ManifestFromFile(t.Context(), localManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Packages = append(m.Packages, barPkg)
+	b, err := m.ToBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, localManifest, string(b))
+
+	jiri("update", "-gc=true", "-local-manifest-project", "b")
+
+	for _, pkg := range []project.Package{fooPkg, barPkg} {
+		if _, err := os.Stat(filepath.Join(root, pkg.Path, ".jiri_cache_hash")); err != nil {
+			t.Errorf("Expected %s to be installed: %s", pkg.Path, err)
+		}
+	}
+}
+
 // TestWorktreePackageIndex_RawInstanceIDVersion verifies that packages pinned directly
 // to a raw CIPD instance ID in their manifest Version attribute (which therefore have
 // len(pkg.Instances) == 0 because they are not in jiri.lock) are populated directly

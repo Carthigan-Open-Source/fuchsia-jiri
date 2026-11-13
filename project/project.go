@@ -2753,7 +2753,7 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 	}
 
 	if params.GC {
-		if err := PackageGC(ctx); err != nil {
+		if err := PackageGC(ctx, params.LocalManifestProjects); err != nil {
 			log.Warningf(ctx, "Package garbage collection failed: %v", err)
 		}
 	}
