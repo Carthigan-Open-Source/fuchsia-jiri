@@ -8,6 +8,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"strings"
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
@@ -20,14 +21,22 @@ type worktreeCmd struct {
 
 func (c *worktreeCmd) Name() string     { return "worktree" }
 func (c *worktreeCmd) Synopsis() string { return "Manage Jiri worktrees" }
+
+// Usage lists the subcommands so that `jiri worktree -h` and `jiri help
+// worktree` are as helpful as running `jiri worktree` with no arguments.
 func (c *worktreeCmd) Usage() string {
-	return `Manage Jiri worktrees.
-`
+	var buf strings.Builder
+	c.commander(flag.NewFlagSet(c.Name(), flag.ContinueOnError)).Explain(&buf)
+	return buf.String()
 }
 
 func (c *worktreeCmd) SetFlags(f *flag.FlagSet) {}
 
 func (c *worktreeCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subcommands.ExitStatus {
+	return c.commander(f).Execute(ctx)
+}
+
+func (c *worktreeCmd) commander(f *flag.FlagSet) *subcommands.Commander {
 	cdr := subcommands.NewCommander(f, "jiri worktree")
 	cdr.Register(cdr.HelpCommand(), "")
 	cdr.Register(&worktreeAddCmd{cmdBase: c.cmdBase}, "")
@@ -35,8 +44,7 @@ func (c *worktreeCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) su
 	cdr.Register(&worktreeSyncCmd{cmdBase: c.cmdBase}, "")
 	cdr.Register(&worktreeRemoveCmd{cmdBase: c.cmdBase}, "")
 	cdr.Register(&worktreePruneCmd{cmdBase: c.cmdBase}, "")
-
-	return cdr.Execute(ctx)
+	return cdr
 }
 
 type worktreeAddCmd struct {
