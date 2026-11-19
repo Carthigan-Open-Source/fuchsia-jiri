@@ -39,7 +39,7 @@ func RunUnifiedPackageCachePipeline(ctx context.Context, activePkgs Packages, fe
 			}
 		}
 		var err error
-		dests, err = collectWorkspaceDestinations(ctx, activePkgs)
+		dests, err = collectWorkspaceDestinations(ctx, activePkgs.MaterializedInSource())
 		if err != nil {
 			return err
 		}
@@ -127,6 +127,9 @@ func garbageCollectObsoletePrebuilt(ctx context.Context, pkgs Packages) error {
 	checkout := jiri.CheckoutFromContext(ctx)
 	neededRelPaths := make(map[string]bool)
 	for _, p := range pkgs {
+		if !p.ShouldMaterializeInSource() {
+			continue
+		}
 		relPath, err := p.ResolvePath()
 		if err != nil {
 			continue
@@ -145,7 +148,8 @@ func garbageCollectObsoletePrebuilt(ctx context.Context, pkgs Packages) error {
 		cachePrefix = filepath.Clean(cacheDir) + string(filepath.Separator)
 	}
 
-	return filepath.WalkDir(prebuiltDir, func(path string, d os.DirEntry, err error) error {
+	var removedDirs []string
+	walkErr := filepath.WalkDir(prebuiltDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
@@ -170,8 +174,9 @@ func garbageCollectObsoletePrebuilt(ctx context.Context, pkgs Packages) error {
 				return nil
 			}
 
-			// If this directory is not an active package destination but has a cache stamp,
-			// it is an obsolete cached package directory and can be cleaned up.
+			// If this directory is not an active package destination and has a cache
+			// stamp (including packages newly marked materialize-in-source="false"),
+			// it is an obsolete prebuilt directory and can be cleaned up.
 			if NewCacheStamp(path).Exists() {
 				log.Debugf(ctx, "Removing obsolete cached prebuilt directory %s", path)
 				parentDir := filepath.Dir(path)
@@ -190,6 +195,8 @@ func garbageCollectObsoletePrebuilt(ctx context.Context, pkgs Packages) error {
 				makeDirectoriesWritable(path)
 				if err := os.RemoveAll(path); err != nil {
 					log.Warningf(ctx, "Failed to remove obsolete prebuilt %s: %v", path, err)
+				} else {
+					removedDirs = append(removedDirs, path)
 				}
 				return filepath.SkipDir
 			}
@@ -207,6 +214,27 @@ func garbageCollectObsoletePrebuilt(ctx context.Context, pkgs Packages) error {
 
 		return nil
 	})
+	if walkErr != nil {
+		return walkErr
+	}
+
+	sep := string(filepath.Separator)
+	for _, removed := range removedDirs {
+		for dir := filepath.Dir(removed); dir != prebuiltDir && strings.HasPrefix(dir, prebuiltDir+sep); dir = filepath.Dir(dir) {
+			rel, err := filepath.Rel(checkout.Root, dir)
+			if err != nil {
+				break
+			}
+			cleanRel := filepath.Clean(rel)
+			if neededRelPaths[cleanRel] || hasActiveAncestor(cleanRel, neededRelPaths) {
+				break
+			}
+			if err := os.Remove(dir); err != nil {
+				break
+			}
+		}
+	}
+	return nil
 }
 
 func hasActiveAncestor(cleanRel string, neededRelPaths map[string]bool) bool {

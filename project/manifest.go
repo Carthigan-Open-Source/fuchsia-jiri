@@ -536,6 +536,12 @@ type Package struct {
 	// be appended.
 	Attributes string `xml:"attributes,attr,omitempty"`
 
+	// MaterializeInSource controls whether jiri update and worktree sync
+	// unpack this package into the source tree under prebuilt/. When omitted,
+	// it defaults to true. When false, the package is still resolved in
+	// jiri.lock and can be extracted on demand via jiri fetch-package -output-dir.
+	MaterializeInSource *bool `xml:"materialize-in-source,attr,omitempty"`
+
 	// Instances store the known instance ids for this package.
 	// It is mainly used by snapshot file.
 	Instances []PackageInstance `xml:"instance"`
@@ -547,6 +553,13 @@ type Package struct {
 
 	// ManifestPath stores the absolute path of the manifest.
 	ManifestPath string `xml:"-"`
+}
+
+// ShouldMaterializeInSource reports whether checkout sync (jiri update /
+// worktree sync) should unpack this package into the source tree. Defaults to
+// true when materialize-in-source is omitted.
+func (p Package) ShouldMaterializeInSource() bool {
+	return p.MaterializeInSource == nil || *p.MaterializeInSource
 }
 
 // PackagesByKey implements the Sort interface. It sorts Packages by
@@ -620,6 +633,18 @@ func (p *Packages) FilterACL(ctx context.Context) (Packages, bool, error) {
 	return retPkgs, hasInternal, nil
 }
 
+// MaterializedInSource returns a new Packages map containing only packages
+// that should be unpacked into the source tree during checkout sync.
+func (p Packages) MaterializedInSource() Packages {
+	ret := make(Packages, len(p))
+	for k, pkg := range p {
+		if pkg.ShouldMaterializeInSource() {
+			ret[k] = pkg
+		}
+	}
+	return ret
+}
+
 type PackageInstance struct {
 	Name    string   `xml:"name,attr"`
 	ID      string   `xml:"id,attr"`
@@ -638,6 +663,9 @@ func (p *Package) FillDefaults() error {
 func (p *Package) unfillDefaults() error {
 	if cipd.IsPlatformSpecific(p.Name) && p.Platforms == p.defaultPlatforms() {
 		p.Platforms = ""
+	}
+	if p.MaterializeInSource != nil && *p.MaterializeInSource {
+		p.MaterializeInSource = nil
 	}
 	return nil
 }
@@ -991,7 +1019,8 @@ func FetchPackages(ctx context.Context, pkgs Packages, fetchTimeout uint) error 
 		}
 	}
 
-	if len(pkgs) > 0 && checkout != nil && checkout.PrebuiltProvider == "rbe-casfs" && checkout.WorktreeParentRoot == "" && allPackagesPinned(pkgs) {
+	materializedPkgs := pkgs.MaterializedInSource()
+	if len(pkgs) > 0 && checkout != nil && checkout.PrebuiltProvider == "rbe-casfs" && checkout.WorktreeParentRoot == "" && allPackagesPinned(materializedPkgs) {
 		canUseFastPath := !hasInternalPkgs
 		if hasInternalPkgs {
 			if cachedAccess, ok := readCachedInternalAccess(ctx); ok && cachedAccess {
@@ -999,7 +1028,7 @@ func FetchPackages(ctx context.Context, pkgs Packages, fetchTimeout uint) error 
 			}
 		}
 		if canUseFastPath {
-			if candidateDests, destErr := collectWorkspaceDestinations(ctx, pkgs); destErr == nil && areAllRBECasfsDestinationsUpToDate(checkout.Root, checkout.PrebuiltTTLRefresh, candidateDests) {
+			if candidateDests, destErr := collectWorkspaceDestinations(ctx, materializedPkgs); destErr == nil && (len(candidateDests) == 0 || areAllRBECasfsDestinationsUpToDate(checkout.Root, checkout.PrebuiltTTLRefresh, candidateDests)) {
 				if checkout.ABFSCacheDir != "" {
 					if err := ensureEmptyARIFile(checkout.ABFSCacheDir); err != nil {
 						return err

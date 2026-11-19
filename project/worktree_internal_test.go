@@ -1206,3 +1206,209 @@ func TestTryLinkPackagesFromParentCacheAttributesAndTrailingSlash(t *testing.T) 
 		})
 	}
 }
+
+func TestTryLinkPackagesFromParentCacheSkipsMaterializeInSourceFalse(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	parentCheckout := jiri.CheckoutFromContext(ctx)
+	parentRoot := parentCheckout.Root
+
+	if err := os.WriteFile(filepath.Join(parentCheckout.RootMetaDir(), jiri.AttrsJSON), []byte(`[]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	wtRoot := t.TempDir()
+	wtCheckout := &jiri.Checkout{
+		Root:               wtRoot,
+		WorktreeParentRoot: parentRoot,
+		Jobs:               1,
+	}
+	wtCtx := jiri.WithCheckout(ctx, wtCheckout)
+
+	cache := NewPackageCache(wtCheckout.PackageCacheDir())
+	if err := os.MkdirAll(cache.Root(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.writeFormatVersion(); err != nil {
+		t.Fatal(err)
+	}
+
+	falseVal := false
+	buildOnlyPkg := Package{
+		Name:                "fuchsia/tools/build_only",
+		Path:                "prebuilt/tools/build_only/linux-x64",
+		Version:             "version:1",
+		MaterializeInSource: &falseVal,
+		Instances:           []PackageInstance{{Name: "fuchsia/tools/build_only", ID: "build-only-iid-111111111111111111111111"}},
+	}
+	pkgs := Packages{buildOnlyPkg.Key(): buildOnlyPkg}
+
+	// Create a leftover stamped directory in wtRoot at the unmaterialized path to verify
+	// garbageCollectObsoletePrebuilt removes it and its empty parent directory.
+	leftoverDir := filepath.Join(wtRoot, "prebuilt", "tools", "build_only", "linux-x64")
+	if err := os.MkdirAll(leftoverDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leftoverDir, "old-bin"), []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewCacheStamp(leftoverDir).Write(WorkspaceDestination{
+		RelPath: buildOnlyPkg.Path,
+		Instances: []PackageCacheInstance{{
+			Name:       buildOnlyPkg.Name,
+			Version:    buildOnlyPkg.Version,
+			InstanceID: buildOnlyPkg.Instances[0].ID,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pkgsWAccess, changed, ok, err := tryLinkPackagesFromParentCache(wtCtx, parentCheckout, pkgs, false)
+	if err != nil {
+		t.Fatalf("tryLinkPackagesFromParentCache() error = %v", err)
+	}
+	if !ok {
+		t.Fatalf("tryLinkPackagesFromParentCache() ok = false, want true when package has materialize-in-source=false")
+	}
+	if changed {
+		t.Errorf("tryLinkPackagesFromParentCache() changed = true, want false")
+	}
+	if _, exists := pkgsWAccess[buildOnlyPkg.Key()]; !exists {
+		t.Errorf("expected buildOnlyPkg to be retained in pkgsWAccess")
+	}
+
+	if err := garbageCollectObsoletePrebuilt(wtCtx, pkgsWAccess); err != nil {
+		t.Fatalf("garbageCollectObsoletePrebuilt() error = %v", err)
+	}
+	if _, statErr := os.Stat(leftoverDir); !os.IsNotExist(statErr) {
+		t.Errorf("expected leftover unmaterialized dir %s to be removed, got %v", leftoverDir, statErr)
+	}
+	emptyParent := filepath.Join(wtRoot, "prebuilt", "tools", "build_only")
+	if _, statErr := os.Stat(emptyParent); !os.IsNotExist(statErr) {
+		t.Errorf("expected empty parent dir %s to be pruned, got %v", emptyParent, statErr)
+	}
+}
+
+func TestGarbageCollectObsoletePrebuiltMaterializeInSourceFalseNested(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	falseVal := false
+
+	t.Run("preserves unstamped subdirectory inside active parent when unmaterialized package shares path", func(t *testing.T) {
+		root := t.TempDir()
+		c := &jiri.Checkout{Root: root, Jobs: 1}
+		testCtx := jiri.WithCheckout(ctx, c)
+
+		parentDir := filepath.Join(root, "prebuilt", "foo")
+		archiveSubdir := filepath.Join(parentDir, "bar")
+		if err := os.MkdirAll(archiveSubdir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(archiveSubdir, "from_parent.txt"), []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := NewCacheStamp(parentDir).Write(WorkspaceDestination{
+			RelPath: "prebuilt/foo",
+			Instances: []PackageCacheInstance{{
+				Name:       "fuchsia/foo",
+				Version:    "v1",
+				InstanceID: "1111111111111111111111111111111111111111111",
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		activeParent := Package{
+			Name:    "fuchsia/foo",
+			Path:    "prebuilt/foo",
+			Version: "v1",
+		}
+		unmaterializedChild := Package{
+			Name:                "fuchsia/foo/bar",
+			Path:                "prebuilt/foo/bar",
+			Version:             "v1",
+			MaterializeInSource: &falseVal,
+		}
+		pkgs := Packages{
+			activeParent.Key():        activeParent,
+			unmaterializedChild.Key(): unmaterializedChild,
+		}
+
+		if err := garbageCollectObsoletePrebuilt(testCtx, pkgs); err != nil {
+			t.Fatalf("garbageCollectObsoletePrebuilt() error = %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(archiveSubdir, "from_parent.txt")); err != nil {
+			t.Errorf("expected active parent's unstamped subdir file to be preserved, got %v", err)
+		}
+	})
+
+	t.Run("cleans stamped parent transitioning to materialize-in-source=false while preserving active child", func(t *testing.T) {
+		root := checkout.Root
+		parentDir := filepath.Join(root, "prebuilt", "parent")
+		childDir := filepath.Join(parentDir, "child")
+		if err := os.MkdirAll(childDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(parentDir, "parent.txt"), []byte("old-parent"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(childDir, "child.txt"), []byte("keep-child"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := NewCacheStamp(parentDir).Write(WorkspaceDestination{
+			RelPath: "prebuilt/parent",
+			Instances: []PackageCacheInstance{{
+				Name:       "fuchsia/parent",
+				Version:    "v1",
+				InstanceID: "1111111111111111111111111111111111111111111",
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := NewCacheStamp(childDir).Write(WorkspaceDestination{
+			RelPath: "prebuilt/parent/child",
+			Instances: []PackageCacheInstance{{
+				Name:       "fuchsia/parent/child",
+				Version:    "v1",
+				InstanceID: "2222222222222222222222222222222222222222222",
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		unmaterializedParent := Package{
+			Name:                "fuchsia/parent",
+			Path:                "prebuilt/parent",
+			Version:             "v1",
+			MaterializeInSource: &falseVal,
+		}
+		activeChild := Package{
+			Name:    "fuchsia/parent/child",
+			Path:    "prebuilt/parent/child",
+			Version: "v1",
+		}
+		pkgs := Packages{
+			unmaterializedParent.Key(): unmaterializedParent,
+			activeChild.Key():          activeChild,
+		}
+
+		if err := garbageCollectObsoletePrebuilt(ctx, pkgs); err != nil {
+			t.Fatalf("garbageCollectObsoletePrebuilt() error = %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(parentDir, "parent.txt")); !os.IsNotExist(err) {
+			t.Errorf("expected old parent file to be removed, got %v", err)
+		}
+		if NewCacheStamp(parentDir).Exists() {
+			t.Errorf("expected old parent stamp to be removed")
+		}
+		if _, err := os.Stat(filepath.Join(childDir, "child.txt")); err != nil {
+			t.Errorf("expected active child file to be preserved, got %v", err)
+		}
+		if !NewCacheStamp(childDir).Exists() {
+			t.Errorf("expected active child stamp to be preserved")
+		}
+	})
+}

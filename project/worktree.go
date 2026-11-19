@@ -1279,11 +1279,16 @@ func tryLinkPackagesFromParentCache(ctx context.Context, parentCheckout *jiri.Ch
 	}
 
 	groups := make(map[string][]Package)
+	pkgsWAccess := make(Packages, len(pkgs))
 	for _, pkgKey := range slices.SortedFunc(maps.Keys(pkgs), func(a, b PackageKey) int {
 		return cmp.Or(cmp.Compare(a.path, b.path), cmp.Compare(a.name, b.name))
 	}) {
 		pkg := pkgs[pkgKey]
 		if pkg.Internal && !parentInternalAccess {
+			continue
+		}
+		if !pkg.ShouldMaterializeInSource() {
+			pkgsWAccess[pkg.Key()] = pkg
 			continue
 		}
 		relPath, err := pkg.ResolvePath()
@@ -1293,7 +1298,6 @@ func tryLinkPackagesFromParentCache(ctx context.Context, parentCheckout *jiri.Ch
 		groups[relPath] = append(groups[relPath], pkg)
 	}
 
-	pkgsWAccess := make(Packages, len(pkgs))
 	destinations := make([]WorkspaceDestination, 0, len(groups))
 
 	for _, relPath := range slices.Sorted(maps.Keys(groups)) {

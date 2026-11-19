@@ -385,3 +385,219 @@ func TestFetchPackagePaths(t *testing.T) {
 		}
 	})
 }
+
+func TestPackageMaterializeInSourceManifestRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	rawXML := `<manifest>
+  <packages>
+    <package name="fuchsia/pkg/default" version="v1" path="prebuilt/default"/>
+    <package name="fuchsia/pkg/explicit_true" version="v1" path="prebuilt/true" materialize-in-source="true"/>
+    <package name="fuchsia/pkg/build_only" version="v1" path="prebuilt/build_only" materialize-in-source="false"/>
+  </packages>
+</manifest>
+`
+	m, err := project.ManifestFromBytes([]byte(rawXML))
+	if err != nil {
+		t.Fatalf("ManifestFromBytes failed: %v", err)
+	}
+	if len(m.Packages) != 3 {
+		t.Fatalf("got %d packages, want 3", len(m.Packages))
+	}
+	byName := make(map[string]project.Package, len(m.Packages))
+	for _, p := range m.Packages {
+		byName[p.Name] = p
+	}
+	if !byName["fuchsia/pkg/default"].ShouldMaterializeInSource() {
+		t.Errorf("expected default package ShouldMaterializeInSource() = true")
+	}
+	if !byName["fuchsia/pkg/explicit_true"].ShouldMaterializeInSource() {
+		t.Errorf("expected explicit_true package ShouldMaterializeInSource() = true")
+	}
+	if byName["fuchsia/pkg/build_only"].ShouldMaterializeInSource() {
+		t.Errorf("expected build_only package ShouldMaterializeInSource() = false")
+	}
+
+	serialized, err := m.ToBytes()
+	if err != nil {
+		t.Fatalf("ToBytes failed: %v", err)
+	}
+	serializedStr := string(serialized)
+	if !strings.Contains(serializedStr, `materialize-in-source="false"`) {
+		t.Errorf("expected ToBytes output to preserve materialize-in-source=\"false\", got:\n%s", serializedStr)
+	}
+	if strings.Contains(serializedStr, `materialize-in-source="true"`) {
+		t.Errorf("expected ToBytes output to omit default materialize-in-source=\"true\", got:\n%s", serializedStr)
+	}
+}
+
+func TestLoadWorktreePackageIndexMaterializeInSourceFalse(t *testing.T) {
+	t.Parallel()
+
+	cipdPlatStr := cipd.CurrentPlatform.String()
+	const (
+		inSourceIID  = "1111111111111111111111111111111111111111111"
+		buildOnlyIID = "2222222222222222222222222222222222222222222"
+	)
+
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+
+	falseVal := false
+	inSourcePkg := project.Package{
+		Name:      "fuchsia/third_party/in_source",
+		Version:   "git_revision:1",
+		Path:      "prebuilt/third_party/in_source",
+		Platforms: cipdPlatStr,
+		Instances: []project.PackageInstance{{Name: "fuchsia/third_party/in_source", ID: inSourceIID}},
+	}
+	buildOnlyPkg := project.Package{
+		Name:                "fuchsia/third_party/build_only",
+		Version:             "git_revision:2",
+		Path:                "prebuilt/third_party/build_only/nested",
+		Platforms:           cipdPlatStr,
+		MaterializeInSource: &falseVal,
+		Instances:           []project.PackageInstance{{Name: "fuchsia/third_party/build_only", ID: buildOnlyIID}},
+	}
+	pkgs := project.Packages{
+		inSourcePkg.Key():  inSourcePkg,
+		buildOnlyPkg.Key(): buildOnlyPkg,
+	}
+
+	// Before buildOnlyPkg is cached on disk, LoadWorktreePackageIndex excludes it from both
+	// DestinationsByWorkspace and Instances.
+	idx, err := project.LoadWorktreePackageIndex(ctx, pkgs)
+	if err != nil {
+		t.Fatalf("LoadWorktreePackageIndex failed: %v", err)
+	}
+	dests := idx.DestinationsFor(checkout.Root)
+	if len(dests) != 1 || dests[0].RelPath != "prebuilt/third_party/in_source" {
+		t.Fatalf("expected only in_source destination, got %+v", dests)
+	}
+	if len(idx.Instances) != 1 || idx.Instances[0].InstanceID != inSourceIID {
+		t.Fatalf("expected only inSourceIID in Instances when buildOnlyIID is not cached, got %+v", idx.Instances)
+	}
+
+	// Once buildOnlyIID exists in .jiri_root/packages/instances/, LoadWorktreePackageIndex
+	// retains buildOnlyIID in Instances so jiri update will not prune it, while still
+	// excluding it from DestinationsByWorkspace.
+	cache := project.NewPackageCache(checkout.PackageCacheDir())
+	buildOnlyInst := project.PackageCacheInstance{
+		Name:       "fuchsia/third_party/build_only",
+		Version:    "git_revision:2",
+		InstanceID: buildOnlyIID,
+	}
+	if err := os.MkdirAll(cache.InstanceDir(buildOnlyInst), 0755); err != nil {
+		t.Fatal(err)
+	}
+	idxWithCached, err := project.LoadWorktreePackageIndex(ctx, pkgs)
+	if err != nil {
+		t.Fatalf("LoadWorktreePackageIndex with cached instance failed: %v", err)
+	}
+	if len(idxWithCached.DestinationsFor(checkout.Root)) != 1 {
+		t.Fatalf("expected DestinationsFor to still exclude buildOnlyPkg, got %+v", idxWithCached.DestinationsFor(checkout.Root))
+	}
+	if len(idxWithCached.Instances) != 2 {
+		t.Fatalf("expected both inSourceIID and cached buildOnlyIID in Instances, got %+v", idxWithCached.Instances)
+	}
+
+	// An unpinned materialize-in-source="false" package that is not installed in .cipd/pkgs
+	// must be skipped without invoking cipd ensure-file-resolve (even when another instance
+	// exists in instances/).
+	// Remove any hardlinked shared test CIPD binary before writing the fake script
+	// so os.TempDir()'s cached binary is not overwritten.
+	if err := os.Remove(checkout.CIPDPath()); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(checkout.CIPDPath()), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(checkout.CIPDPath(), []byte("#!/bin/sh\necho 'cipd should not be invoked' >&2\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	unpinnedBuildOnlyPkg := project.Package{
+		Name:                "fuchsia/third_party/unpinned_build_only",
+		Version:             "latest",
+		Path:                "prebuilt/third_party/unpinned_build_only",
+		Platforms:           cipdPlatStr,
+		MaterializeInSource: &falseVal,
+	}
+	pkgs[unpinnedBuildOnlyPkg.Key()] = unpinnedBuildOnlyPkg
+	idxWithUnpinned, err := project.LoadWorktreePackageIndex(ctx, pkgs)
+	if err != nil {
+		t.Fatalf("LoadWorktreePackageIndex with uncached unpinned build-only pkg failed: %v", err)
+	}
+	if len(idxWithUnpinned.Instances) != 2 {
+		t.Fatalf("expected uncached unpinned build-only pkg not to alter Instances, got %+v", idxWithUnpinned.Instances)
+	}
+}
+
+func TestCIPDPrebuiltProviderPrunesRolledUnmaterializedCacheWhenIndexEmpty(t *testing.T) {
+	t.Parallel()
+
+	cipdPlatStr := cipd.CurrentPlatform.String()
+	const (
+		oldBuildOnlyIID = "3333333333333333333333333333333333333333333"
+		newBuildOnlyIID = "4444444444444444444444444444444444444444444"
+	)
+
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	cache := project.NewPackageCache(checkout.PackageCacheDir())
+
+	// Seed cache with a previously fetched build-only instance (including a read-only
+	// directory and .cipd/pkgs metadata) and a current format version stamp.
+	oldInst := project.PackageCacheInstance{
+		Name:       "fuchsia/third_party/build_only",
+		Version:    "git_revision:old",
+		InstanceID: oldBuildOnlyIID,
+	}
+	roDir := filepath.Join(cache.InstanceDir(oldInst), "ro")
+	if err := os.MkdirAll(roDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(roDir, "tool"), []byte("old-tool"), 0444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roDir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roDir, 0755) })
+
+	cipdSlotDir := filepath.Join(cache.Root(), ".cipd", "pkgs", "0")
+	if err := os.MkdirAll(cipdSlotDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	desc := fmt.Sprintf(`{"subdir":"instances/%s","package_name":"fuchsia/third_party/build_only"}`, oldBuildOnlyIID)
+	if err := os.WriteFile(filepath.Join(cipdSlotDir, "description.json"), []byte(desc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache.Root(), project.PackageCacheFormatVersionFileName), []byte(fmt.Sprintf("%d\n", project.CurrentPackageCacheFormatVersion)), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Active manifest only contains the rolled unfetched materialize-in-source="false" package.
+	falseVal := false
+	rolledPkg := project.Package{
+		Name:                "fuchsia/third_party/build_only",
+		Version:             "git_revision:new",
+		Path:                "prebuilt/third_party/build_only",
+		Platforms:           cipdPlatStr,
+		MaterializeInSource: &falseVal,
+		Instances:           []project.PackageInstance{{Name: "fuchsia/third_party/build_only", ID: newBuildOnlyIID}},
+	}
+	pkgs := project.Packages{rolledPkg.Key(): rolledPkg}
+
+	if err := project.RunUnifiedPackageCachePipeline(ctx, pkgs, 5); err != nil {
+		t.Fatalf("RunUnifiedPackageCachePipeline failed: %v", err)
+	}
+	if _, err := os.Stat(cache.InstanceDir(oldInst)); !os.IsNotExist(err) {
+		t.Errorf("expected stale rolled instance %s to be pruned, got err=%v", oldBuildOnlyIID, err)
+	}
+	if installed := cache.InstalledInstances(); len(installed) != 0 {
+		t.Errorf("expected no installed instances after pruning empty index, got %+v", installed)
+	}
+	if _, err := os.Stat(filepath.Join(cache.Root(), project.PackageCacheFormatVersionFileName)); err != nil {
+		t.Errorf("expected format version file to remain after pruning, got err=%v", err)
+	}
+}

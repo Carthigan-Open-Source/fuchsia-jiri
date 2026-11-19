@@ -68,6 +68,23 @@ func LoadWorktreePackageIndex(ctx context.Context, activePkgs Packages) (*Worktr
 	workspaces, loadErrs := loadWorkspacePackages(ctx, roots, activePkgs)
 	instanceMap := make(map[string]PackageCacheInstance)
 
+	var (
+		cache             *PackageCache
+		cachedIDs         map[string]bool
+		installedPkgNames map[string]bool
+	)
+	if checkout != nil && checkout.PackageCacheDir() != "" {
+		cache = NewPackageCache(checkout.PackageCacheDir())
+		if entries, err := os.ReadDir(filepath.Join(cache.Root(), "instances")); err == nil && len(entries) > 0 {
+			cachedIDs = make(map[string]bool, len(entries))
+			for _, e := range entries {
+				if e.IsDir() {
+					cachedIDs[e.Name()] = true
+				}
+			}
+		}
+	}
+
 	// Report load failures, filter ACLs and collect destinations serially,
 	// in roots order, so that warnings are logged in a deterministic order,
 	// each package's ACL is checked at most once (see jiri.CIPDReadAccess),
@@ -94,7 +111,8 @@ func LoadWorktreePackageIndex(ctx context.Context, activePkgs Packages) (*Worktr
 			}
 		}
 
-		wsDests, err := collectWorkspaceDestinations(jiri.WithCheckout(ctx, ws.checkout), pkgsToUse)
+		materializedPkgs := pkgsToUse.MaterializedInSource()
+		wsDests, err := collectWorkspaceDestinations(jiri.WithCheckout(ctx, ws.checkout), materializedPkgs)
 		if err != nil {
 			return nil, err
 		}
@@ -103,6 +121,64 @@ func LoadWorktreePackageIndex(ctx context.Context, activePkgs Packages) (*Worktr
 		for _, wd := range wsDests {
 			for _, inst := range wd.Instances {
 				instanceMap[inst.InstanceID] = inst
+			}
+		}
+
+		// Retain any already-cached instances for build-only (materialize-in-source="false")
+		// packages so jiri update does not prune instances that were previously fetched
+		// on demand via jiri fetch-package while their version remains current.
+		if len(cachedIDs) > 0 {
+			unmaterializedPkgs := make(Packages)
+			for k, pkg := range pkgsToUse {
+				if pkg.ShouldMaterializeInSource() {
+					continue
+				}
+				if len(pkg.Instances) > 0 {
+					for _, inst := range pkg.Instances {
+						if cachedIDs[inst.ID] {
+							unmaterializedPkgs[k] = pkg
+							break
+						}
+					}
+				} else if cipd.IsInstanceID(pkg.Version) {
+					if cachedIDs[pkg.Version] {
+						unmaterializedPkgs[k] = pkg
+					}
+				} else {
+					if installedPkgNames == nil {
+						installed := cache.InstalledInstances()
+						installedPkgNames = make(map[string]bool, len(installed))
+						for _, inst := range installed {
+							installedPkgNames[inst.Name] = true
+						}
+					}
+					if len(installedPkgNames) == 0 {
+						continue
+					}
+					expandedNames, err := cipd.ResolvePlatforms(pkg.Name, []cipd.Platform{cipd.CurrentPlatform})
+					if err != nil {
+						return nil, err
+					}
+					for _, name := range expandedNames {
+						if installedPkgNames[name] {
+							unmaterializedPkgs[k] = pkg
+							break
+						}
+					}
+				}
+			}
+			if len(unmaterializedPkgs) > 0 {
+				unmaterializedDests, err := collectWorkspaceDestinations(jiri.WithCheckout(ctx, ws.checkout), unmaterializedPkgs)
+				if err != nil {
+					return nil, err
+				}
+				for _, wd := range unmaterializedDests {
+					for _, inst := range wd.Instances {
+						if cachedIDs[inst.InstanceID] {
+							instanceMap[inst.InstanceID] = inst
+						}
+					}
+				}
 			}
 		}
 	}

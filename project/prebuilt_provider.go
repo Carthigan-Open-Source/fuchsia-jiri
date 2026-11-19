@@ -123,6 +123,14 @@ func (p *CIPDPrebuiltProvider) EnsureDestinations(ctx context.Context, wsRoot st
 			if err := p.cache.Sync(ctx, worktreeIndex.EnsureFile(), fetchTimeout); err != nil {
 				return err
 			}
+		} else if p.fullCheckoutSync && len(dests) == 0 && (len(p.fullSyncPackages) > 0 || len(p.cache.InstalledInstances()) > 0) && p.cache.hasCachedData() {
+			// When no worktree requires any cached instances (e.g., all packages
+			// are materialize-in-source="false" and previously cached instances
+			// have rolled or been removed), prune stale cached instances while
+			// preserving .cache.lock and the format version file.
+			if err := p.cache.reset(); err != nil {
+				return err
+			}
 		}
 	} else {
 		var missing []PackageCacheInstance

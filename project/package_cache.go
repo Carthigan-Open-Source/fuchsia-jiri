@@ -91,11 +91,33 @@ func (c *PackageCache) reset() error {
 		if entry.Name() == ".cache.lock" {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(c.root, entry.Name())); err != nil {
+		target := filepath.Join(c.root, entry.Name())
+		if entry.IsDir() {
+			makeDirectoriesWritable(target)
+		}
+		if err := os.RemoveAll(target); err != nil {
 			return err
 		}
 	}
 	return c.writeFormatVersion()
+}
+
+// hasCachedData reports whether the cache directory contains any entries
+// other than .cache.lock and PackageCacheFormatVersionFileName.
+func (c *PackageCache) hasCachedData() bool {
+	entries, err := os.ReadDir(c.root)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		switch entry.Name() {
+		case ".cache.lock", PackageCacheFormatVersionFileName:
+			continue
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // Sync runs CIPD cache synchronization using the provided CIPDEnsureFile.
