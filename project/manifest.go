@@ -687,6 +687,9 @@ func (p *Package) ResolvePathForPlatform(plat cipd.Platform) (string, error) {
 
 	// Resolve {{.OS}} and {{.Arch}} template variables, if any, in the raw
 	// path.
+	if !strings.Contains(p.Path, "{{") {
+		return p.Path, nil
+	}
 	tmpl, err := template.New("packagepath").Parse(p.Path)
 	if err != nil {
 		return "", fmt.Errorf("parsing package path %q failed", p.Path)

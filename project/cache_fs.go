@@ -37,7 +37,7 @@ func linkDirectoryTreeWithOverwrite(src, dst string) error {
 			}
 			return os.MkdirAll(targetPath, 0755)
 		}
-		if fi, err := os.Lstat(targetPath); err == nil && fi.IsDir() && containsNestedCacheStamp(targetPath, true) {
+		if fi, err := os.Lstat(targetPath); err == nil && fi.IsDir() && containsNestedCacheStamp(targetPath) {
 			return nil
 		}
 		if info.Mode()&os.ModeSymlink != 0 {

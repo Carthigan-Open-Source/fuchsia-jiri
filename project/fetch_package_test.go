@@ -15,6 +15,7 @@ import (
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cipd"
+	"go.fuchsia.dev/jiri/jiritest"
 	"go.fuchsia.dev/jiri/jiritest/xtest"
 	"go.fuchsia.dev/jiri/project"
 )
@@ -255,6 +256,132 @@ func TestFetchPackagePaths(t *testing.T) {
 		}
 		if err := project.FetchPackagePaths(wtCtx, []string{reqFile}, 5, opts); err != nil {
 			t.Fatalf("warm FetchPackagePaths for internal package without prebuilt.json failed: %v", err)
+		}
+	})
+
+	t.Run("skips packages with constrained CIPD template names excluding current platform", func(t *testing.T) {
+		ctx := xtest.NewContext(t)
+		checkout := jiri.CheckoutFromContext(ctx)
+		// Include current platform in platforms="..." so GetPlatforms() passes on all
+		// host architectures (including arm64), while the inline CIPD template
+		// constrains the package to a non-host OS.
+		otherOS := "windows"
+		if cipd.CurrentPlatform.OS == "windows" {
+			otherOS = "linux"
+		}
+		constrainedXML := fmt.Sprintf(`<manifest version="1.1">
+  <packages>
+    <package name="fuchsia/third_party/edk2" version="git_revision:edk2" path="prebuilt/third_party/edk2" platforms="%s">
+      <instance name="fuchsia/third_party/edk2" id="%s"></instance>
+    </package>
+    <package name="fuchsia/third_party/other/${os=%s}-${arch}" version="git_revision:other" path="prebuilt/third_party/other" platforms="%s">
+      <instance name="fuchsia/third_party/other/%s-amd64" id="CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"></instance>
+    </package>
+  </packages>
+</manifest>
+`, cipdPlatStr, edk2IID, otherOS, cipdPlatStr, otherOS)
+		updateHistoryDir := filepath.Join(checkout.Root, jiri.RootMetaDir, "update_history")
+		if err := os.MkdirAll(updateHistoryDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(updateHistoryDir, "latest"), []byte(constrainedXML), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Direct request for the excluded platform package must report not found.
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/third_party/other"}, 5, opts); err == nil || !strings.Contains(err.Error(), "no prebuilt package found in manifest") {
+			t.Fatalf("expected missing package error for platform-excluded constrained template, got %v", err)
+		}
+
+		// Umbrella request must materialize edk2 without attempting to fetch the excluded package.
+		fetchCalls.Store(0)
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/third_party"}, 5, opts); err != nil {
+			t.Fatalf("umbrella FetchPackagePaths with platform-excluded sibling failed: %v", err)
+		}
+		if got := fetchCalls.Load(); got != 1 {
+			t.Errorf("expected 1 fetch call (edk2 only), got %d", got)
+		}
+	})
+
+	t.Run("falls back to .jiri_manifest on snapshot miss when attributes match", func(t *testing.T) {
+		ctx := xtest.NewContext(t)
+		checkout := jiri.CheckoutFromContext(ctx)
+		checkout.LockfileEnabled = false
+
+		// Snapshot has matching empty attributes but only contains edk2.
+		staleSnapshotXML := fmt.Sprintf(`<manifest version="1.1">
+  <packages>
+    <package name="fuchsia/third_party/edk2" version="git_revision:edk2" path="prebuilt/third_party/edk2" platforms="%s">
+      <instance name="fuchsia/third_party/edk2" id="%s"></instance>
+    </package>
+  </packages>
+</manifest>
+`, cipdPlatStr, edk2IID)
+		updateHistoryDir := filepath.Join(checkout.Root, jiri.RootMetaDir, "update_history")
+		if err := os.MkdirAll(updateHistoryDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(updateHistoryDir, "latest"), []byte(staleSnapshotXML), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Local .jiri_manifest adds qemu.
+		localManifestXML := fmt.Sprintf(`<manifest>
+  <packages>
+    <package name="fuchsia/third_party/edk2" version="%s" path="prebuilt/third_party/edk2" platforms="%s"/>
+    <package name="fuchsia/third_party/qemu/${platform}" version="%s" path="prebuilt/third_party/qemu/{{.OS}}-{{.Arch}}" platforms="%s"/>
+  </packages>
+</manifest>
+`, edk2IID, cipdPlatStr, qemuIID, cipdPlatStr)
+		if err := os.WriteFile(checkout.JiriManifestFile(), []byte(localManifestXML), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		qemuBinRel := filepath.Join("prebuilt", "third_party", "qemu", platSubdir, "bin", "qemu-system-x86_64")
+		if err := project.FetchPackagePaths(ctx, []string{qemuBinRel}, 5, opts); err != nil {
+			t.Fatalf("FetchPackagePaths(%s) with local .jiri_manifest addition failed: %v", qemuBinRel, err)
+		}
+		if _, err := os.Stat(filepath.Join(checkout.Root, qemuBinRel)); err != nil {
+			t.Errorf("expected %s to be materialized via .jiri_manifest fallback: %v", qemuBinRel, err)
+		}
+	})
+
+	t.Run("preserves cipd auth-login hint when up-to-date public package is batched with ACL-filtered internal package", func(t *testing.T) {
+		ctx := xtest.NewContext(t)
+		checkout := jiri.CheckoutFromContext(ctx)
+		jiritest.InstallFakeCIPDACL(t, checkout.CIPDPath())
+
+		mixedXML := fmt.Sprintf(`<manifest version="1.1">
+  <packages>
+    <package name="fuchsia/third_party/edk2" version="git_revision:edk2" path="prebuilt/third_party/edk2" platforms="%s">
+      <instance name="fuchsia/third_party/edk2" id="%s"></instance>
+    </package>
+    <package name="denied/internal_tool" version="git_revision:internal" path="prebuilt/internal/tool" internal="true" platforms="%s">
+      <instance name="denied/internal_tool" id="%s"></instance>
+    </package>
+  </packages>
+</manifest>
+`, cipdPlatStr, edk2IID, cipdPlatStr, childIID)
+		updateHistoryDir := filepath.Join(checkout.Root, jiri.RootMetaDir, "update_history")
+		if err := os.MkdirAll(updateHistoryDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(updateHistoryDir, "latest"), []byte(mixedXML), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Pre-materialize edk2 so the remaining public destination is already up to date.
+		edk2File := "prebuilt/third_party/edk2/qemu-x64/OVMF_CODE.fd"
+		if err := project.FetchPackagePaths(ctx, []string{edk2File}, 5, opts); err != nil {
+			t.Fatalf("pre-fetch edk2 failed: %v", err)
+		}
+
+		err := project.FetchPackagePaths(ctx, []string{edk2File, "prebuilt/internal/tool/bin"}, 5, opts)
+		if err == nil {
+			t.Fatalf("expected error for ACL-filtered internal package, got nil")
+		}
+		if !strings.Contains(err.Error(), "cipd auth-login") {
+			t.Errorf("expected 'cipd auth-login' hint in error, got: %v", err)
 		}
 	})
 }

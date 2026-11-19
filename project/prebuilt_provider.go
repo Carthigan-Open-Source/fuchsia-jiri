@@ -139,22 +139,8 @@ func (p *CIPDPrebuiltProvider) EnsureDestinations(ctx context.Context, wsRoot st
 			}
 		}
 		if len(missing) > 0 {
-			if p.instanceFetcher != nil {
-				wasEmpty := p.cache.isEmptyExceptLock()
-				for _, inst := range missing {
-					if err := p.instanceFetcher(ctx, inst, p.cache.InstanceDir(inst), fetchTimeout); err != nil {
-						return err
-					}
-				}
-				if wasEmpty {
-					if err := p.cache.writeFormatVersion(); err != nil {
-						return err
-					}
-				}
-			} else {
-				if err := p.cache.SyncSubset(ctx, missing, fetchTimeout); err != nil {
-					return err
-				}
+			if err := p.cache.syncMissingInstances(ctx, missing, fetchTimeout, p.instanceFetcher); err != nil {
+				return err
 			}
 		}
 	}

@@ -656,11 +656,9 @@ func defaultSetCasfsXattr(path, attr string, data []byte) error {
 	return err
 }
 
-func containsNestedCacheStamp(dir string, includeSelf bool) bool {
-	if includeSelf {
-		if _, err := os.Lstat(filepath.Join(dir, CacheStampFileName)); err == nil {
-			return true
-		}
+func containsNestedCacheStamp(dir string) bool {
+	if NewCacheStamp(dir).Exists() {
+		return true
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -670,7 +668,7 @@ func containsNestedCacheStamp(dir string, includeSelf bool) bool {
 		if !entry.IsDir() {
 			continue
 		}
-		if containsNestedCacheStamp(filepath.Join(dir, entry.Name()), true) {
+		if containsNestedCacheStamp(filepath.Join(dir, entry.Name())) {
 			return true
 		}
 	}
@@ -703,7 +701,7 @@ func MaterializeRBETreeVirtual(destDir string, tree *RBETree, setXattr func(path
 		}
 		for _, f := range dir.Files {
 			filePath := filepath.Join(curDir, f.Name)
-			if fi, err := os.Lstat(filePath); err == nil && fi.IsDir() && containsNestedCacheStamp(filePath, true) {
+			if fi, err := os.Lstat(filePath); err == nil && fi.IsDir() && containsNestedCacheStamp(filePath) {
 				continue
 			}
 			if err := os.RemoveAll(filePath); err != nil {
@@ -733,7 +731,7 @@ func MaterializeRBETreeVirtual(destDir string, tree *RBETree, setXattr func(path
 		}
 		for _, sym := range dir.Symlinks {
 			symPath := filepath.Join(curDir, sym.Name)
-			if fi, err := os.Lstat(symPath); err == nil && fi.IsDir() && containsNestedCacheStamp(symPath, true) {
+			if fi, err := os.Lstat(symPath); err == nil && fi.IsDir() && containsNestedCacheStamp(symPath) {
 				continue
 			}
 			if err := os.RemoveAll(symPath); err != nil {

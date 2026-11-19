@@ -146,6 +146,7 @@ func resolveCheckoutRoot(workingDir string, flags jiri.TopLevelFlags) (string, e
 				return root, nil
 			}
 		}
+		return "", fmt.Errorf("cannot find %v", jiri.RootMetaDir)
 	}
 
 	return jiri.FindRoot(flags, nil)

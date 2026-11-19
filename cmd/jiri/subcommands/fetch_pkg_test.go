@@ -129,6 +129,33 @@ func TestFetchPackage(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("fails outside jiri checkout without -root even when on-demand packages disabled", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		noRootCmd := &fetchPkgCmd{}
+		var stdout, stderr bytes.Buffer
+		env := &cmdline.Env{
+			Stdout:     &stdout,
+			Stderr:     &stderr,
+			WorkingDir: outsideDir,
+			Vars: map[string]string{
+				"PATH":               os.Getenv("PATH"),
+				jiri.PreservePathEnv: "1",
+			},
+		}
+		ctx := cmdline.AddEnvToContext(context.Background(), env)
+		fs := flag.NewFlagSet("fetch-package", flag.ContinueOnError)
+		noRootCmd.SetFlags(fs)
+		if err := fs.Parse([]string{"prebuilt/third_party/jq/linux-x64/bin/jq"}); err != nil {
+			t.Fatalf("fs.Parse failed: %v", err)
+		}
+		if status := noRootCmd.Execute(ctx, fs); status == subcommands.ExitSuccess {
+			t.Fatalf("expected non-zero exit status outside jiri checkout without -root, got ExitSuccess")
+		}
+		if !strings.Contains(stderr.String(), jiri.RootMetaDir) {
+			t.Errorf("expected stderr to mention %q, got %q", jiri.RootMetaDir, stderr.String())
+		}
+	})
 }
 
 func TestFetchPackageMaterialization(t *testing.T) {

@@ -201,13 +201,25 @@ func (c *PackageCache) BuildSubsetEnsureFile(missing []PackageCacheInstance) *CI
 // without pruning already-cached instances in .cipd/pkgs.
 // The caller must hold the cache lock before calling SyncSubset.
 func (c *PackageCache) SyncSubset(ctx context.Context, missing []PackageCacheInstance, timeout uint) error {
+	return c.syncMissingInstances(ctx, missing, timeout, nil)
+}
+
+func (c *PackageCache) syncMissingInstances(ctx context.Context, missing []PackageCacheInstance, timeout uint, fetcher InstanceFetcher) error {
 	if len(missing) == 0 {
 		return nil
 	}
 	wasEmpty := c.isEmptyExceptLock()
-	ensureFile := c.BuildSubsetEnsureFile(missing)
-	if err := c.Sync(ctx, ensureFile, timeout); err != nil {
-		return err
+	if fetcher != nil {
+		for _, inst := range missing {
+			if err := fetcher(ctx, inst, c.InstanceDir(inst), timeout); err != nil {
+				return err
+			}
+		}
+	} else {
+		ensureFile := c.BuildSubsetEnsureFile(missing)
+		if err := c.Sync(ctx, ensureFile, timeout); err != nil {
+			return err
+		}
 	}
 	if wasEmpty {
 		if err := c.writeFormatVersion(); err != nil {

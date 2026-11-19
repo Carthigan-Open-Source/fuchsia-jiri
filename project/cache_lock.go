@@ -22,14 +22,29 @@ func wrapCacheLockWaitError(lockPath string, err error) error {
 	return fmt.Errorf("canceled while waiting for package cache lock at %s: %w", lockPath, err)
 }
 
-// AcquireCacheLock implements fail-fast concurrency control across worktrees.
-// If another worktree is currently synchronizing the shared cache, it returns an immediate error.
-func AcquireCacheLock(cacheRoot string) (unlock func(), err error) {
+func openCacheLockFile(cacheRoot string) (*os.File, string, error) {
 	if err := os.MkdirAll(cacheRoot, 0755); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	lockPath := filepath.Join(cacheRoot, ".cache.lock")
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0644)
+	if err != nil {
+		return nil, "", err
+	}
+	return f, lockPath, nil
+}
+
+func unlockCacheLockFile(f *os.File) func() {
+	return sync.OnceFunc(func() {
+		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+	})
+}
+
+// AcquireCacheLock implements fail-fast concurrency control across worktrees.
+// If another worktree is currently synchronizing the shared cache, it returns an immediate error.
+func AcquireCacheLock(cacheRoot string) (unlock func(), err error) {
+	f, lockPath, err := openCacheLockFile(cacheRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -38,10 +53,7 @@ func AcquireCacheLock(cacheRoot string) (unlock func(), err error) {
 		f.Close()
 		return nil, fmt.Errorf("another Jiri process is currently synchronizing the package cache (lock held at %s); please wait and retry (error: %v)", lockPath, err)
 	}
-	return sync.OnceFunc(func() {
-		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		f.Close()
-	}), nil
+	return unlockCacheLockFile(f), nil
 }
 
 // AcquireCacheLockWithContext acquires an exclusive lock on .cache.lock within
@@ -53,10 +65,7 @@ func AcquireCacheLockWithContext(ctx context.Context, cacheRoot string) (unlock 
 	if err := ctx.Err(); err != nil {
 		return nil, wrapCacheLockWaitError(lockPath, err)
 	}
-	if err := os.MkdirAll(cacheRoot, 0755); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0644)
+	f, lockPath, err := openCacheLockFile(cacheRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -76,8 +85,5 @@ func AcquireCacheLockWithContext(ctx context.Context, cacheRoot string) (unlock 
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	return sync.OnceFunc(func() {
-		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		f.Close()
-	}), nil
+	return unlockCacheLockFile(f), nil
 }

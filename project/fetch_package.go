@@ -75,24 +75,6 @@ func FetchPackagePaths(ctx context.Context, relPaths []string, fetchTimeout uint
 		return true
 	}
 
-	if allPackagesPinned(subsetPkgs) {
-		if candidateDests, destErr := collectDestsWithRequiredPaths(ctx, subsetPkgs, cleanedPaths); destErr == nil && areAllDestsUpToDate(candidateDests) {
-			if provider.Name() == "rbe-casfs" {
-				if abfsCacheDir := resolveABFSCacheDir(ctx, opts.RBEClient); abfsCacheDir != "" {
-					if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
-						return err
-					}
-				}
-			}
-			for _, reqPath := range cleanedPaths {
-				if _, err := os.Stat(filepath.Join(checkout.Root, reqPath)); err != nil {
-					return fmt.Errorf("prebuilt path %q does not exist: %w", reqPath, err)
-				}
-			}
-			return nil
-		}
-	}
-
 	hasInternal := false
 	for _, pkg := range subsetPkgs {
 		if pkg.Internal {
@@ -100,16 +82,30 @@ func FetchPackagePaths(ctx context.Context, relPaths []string, fetchTimeout uint
 			break
 		}
 	}
-	filteredInternal := false
+	needsACLFilter := false
 	if hasInternal {
-		if cachedAccess, ok := readCachedInternalAccess(ctx); !ok || !cachedAccess {
-			preCount := len(subsetPkgs)
-			subsetPkgs, _, err = subsetPkgs.FilterACL(ctx)
-			if err != nil {
-				return err
-			}
-			filteredInternal = len(subsetPkgs) < preCount
+		cachedAccess, ok := readCachedInternalAccess(ctx)
+		needsACLFilter = !ok || !cachedAccess
+	}
+
+	// Fast path: when an uncached CIPD ACL check would otherwise be required
+	// and all matched packages have pinned instance IDs, check whether their
+	// destinations are already materialized and up to date on disk so we can
+	// skip the network RPC in FilterACL.
+	if needsACLFilter && allPackagesPinned(subsetPkgs) {
+		if candidateDests, destErr := collectDestsWithRequiredPaths(ctx, subsetPkgs, cleanedPaths); destErr == nil && areAllDestsUpToDate(candidateDests) {
+			return finalizeUpToDateFetch(ctx, checkout.Root, provider.Name(), opts.RBEClient, cleanedPaths, false)
 		}
+	}
+
+	filteredInternal := false
+	if needsACLFilter {
+		preCount := len(subsetPkgs)
+		subsetPkgs, _, err = subsetPkgs.FilterACL(ctx)
+		if err != nil {
+			return err
+		}
+		filteredInternal = len(subsetPkgs) < preCount
 	}
 
 	dests, err := collectDestsWithRequiredPaths(ctx, subsetPkgs, cleanedPaths)
@@ -124,25 +120,38 @@ func FetchPackagePaths(ctx context.Context, relPaths []string, fetchTimeout uint
 	}
 
 	if areAllDestsUpToDate(dests) {
-		if provider.Name() == "rbe-casfs" {
-			if abfsCacheDir := resolveABFSCacheDir(ctx, opts.RBEClient); abfsCacheDir != "" {
-				if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
-					return err
-				}
-			}
-		}
-	} else {
-		if err := provider.EnsureDestinations(ctx, checkout.Root, dests, fetchTimeout); err != nil {
-			return err
-		}
+		return finalizeUpToDateFetch(ctx, checkout.Root, provider.Name(), opts.RBEClient, cleanedPaths, filteredInternal)
 	}
 
-	for _, reqPath := range cleanedPaths {
-		if _, err := os.Stat(filepath.Join(checkout.Root, reqPath)); err != nil {
-			if filteredInternal {
-				return fmt.Errorf("prebuilt path %q does not exist after fetching package(s) (internal package(s) were skipped due to lack of CIPD access; try running 'cipd auth-login'): %w", reqPath, err)
+	if err := provider.EnsureDestinations(ctx, checkout.Root, dests, fetchTimeout); err != nil {
+		return err
+	}
+
+	return verifyRequiredPaths(checkout.Root, cleanedPaths, true, filteredInternal)
+}
+
+func finalizeUpToDateFetch(ctx context.Context, wsRoot, providerName string, rbeClient RBEClient, cleanedPaths []string, filteredInternal bool) error {
+	if providerName == "rbe-casfs" {
+		if abfsCacheDir := resolveABFSCacheDir(ctx, rbeClient); abfsCacheDir != "" {
+			if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
+				return err
 			}
-			return fmt.Errorf("prebuilt path %q does not exist after fetching package(s): %w", reqPath, err)
+		}
+	}
+	return verifyRequiredPaths(wsRoot, cleanedPaths, false, filteredInternal)
+}
+
+func verifyRequiredPaths(targetRoot string, cleanedPaths []string, afterFetch, filteredInternal bool) error {
+	suffix := ""
+	if afterFetch {
+		suffix = " after fetching package(s)"
+	}
+	for _, reqPath := range cleanedPaths {
+		if _, err := os.Stat(filepath.Join(targetRoot, reqPath)); err != nil {
+			if filteredInternal {
+				return fmt.Errorf("prebuilt path %q does not exist%s (internal package(s) were skipped due to lack of CIPD access; try running 'cipd auth-login'): %w", reqPath, suffix, err)
+			}
+			return fmt.Errorf("prebuilt path %q does not exist%s: %w", reqPath, suffix, err)
 		}
 	}
 	return nil
@@ -243,12 +252,14 @@ func matchPackagesForPaths(wsRoot string, pkgs Packages, relPaths []string) (Pac
 		if len(plats) > 0 && !slices.Contains(plats, cipd.CurrentPlatform) {
 			continue
 		}
-		expandedNames, err := cipd.ResolvePlatforms(pkg.Name, []cipd.Platform{cipd.CurrentPlatform})
-		if err != nil {
-			return nil, err
-		}
-		if len(expandedNames) == 0 {
-			continue
+		if strings.Contains(pkg.Name, "$") {
+			expandedNames, err := cipd.ResolvePlatforms(pkg.Name, []cipd.Platform{cipd.CurrentPlatform})
+			if err != nil {
+				return nil, err
+			}
+			if len(expandedNames) == 0 {
+				continue
+			}
 		}
 		resolvedPath, err := pkg.ResolvePath()
 		if err != nil {
