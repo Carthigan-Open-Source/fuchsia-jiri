@@ -10,8 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"go.fuchsia.dev/jiri/osutil"
 )
 
 // WorkspaceDestination represents a specific destination directory inside a workspace
@@ -84,6 +82,10 @@ func (d WorkspaceDestination) IsUpToDate(wsRoot string, cache *PackageCache) boo
 // Overwriting files in manifest order preserves CIPD package overlay semantics.
 // Finally, an atomic JSON verification stamp (.jiri_cache_hash) is recorded.
 func (d WorkspaceDestination) Link(ctx context.Context, wsRoot string, cache *PackageCache) error {
+	return d.linkWith(ctx, wsRoot, cache, linkDirectoryTreeWithOverwrite)
+}
+
+func (d WorkspaceDestination) linkWith(ctx context.Context, wsRoot string, cache *PackageCache, linkTree func(src, dst string) error) error {
 	destDir := d.AbsDir(wsRoot)
 	stamp := d.Stamp(wsRoot)
 
@@ -107,7 +109,7 @@ func (d WorkspaceDestination) Link(ctx context.Context, wsRoot string, cache *Pa
 	fallbackErr := error(nil)
 	for _, inst := range d.Instances {
 		instDir := cache.InstanceDir(inst)
-		if err := linkDirectoryTreeWithOverwrite(instDir, destDir); err != nil {
+		if err := linkTree(instDir, destDir); err != nil {
 			fallbackErr = err
 			break
 		}
@@ -119,7 +121,7 @@ func (d WorkspaceDestination) Link(ctx context.Context, wsRoot string, cache *Pa
 		}
 		for _, inst := range d.Instances {
 			instDir := cache.InstanceDir(inst)
-			if copyErr := osutil.CopyPath(instDir, destDir); copyErr != nil {
+			if copyErr := copyDirectoryTreeWithOverwrite(instDir, destDir); copyErr != nil {
 				return fmt.Errorf("failed to link (%w) and fallback copy (%v)", fallbackErr, copyErr)
 			}
 		}

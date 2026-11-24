@@ -7,6 +7,7 @@ package project
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,17 @@ var errBrokenSymlink = fmt.Errorf("broken symlink found")
 // linkDirectoryTreeWithOverwrite hard-links files from src into dst, overwriting
 // any colliding files at dst. This enables multi-package destination layering.
 func linkDirectoryTreeWithOverwrite(src, dst string) error {
+	return projectDirectoryTreeWithOverwrite(src, dst, os.Link)
+}
+
+// copyDirectoryTreeWithOverwrite copies files from src into dst, overwriting
+// any colliding files at dst while creating writable directories and preserving
+// nested cache-stamped child destinations.
+func copyDirectoryTreeWithOverwrite(src, dst string) error {
+	return projectDirectoryTreeWithOverwrite(src, dst, copyRegularFile)
+}
+
+func projectDirectoryTreeWithOverwrite(src, dst string, transferFile func(srcPath, dstPath string) error) error {
 	if err := os.MkdirAll(dst, 0755); err != nil {
 		return err
 	}
@@ -32,25 +44,99 @@ func linkDirectoryTreeWithOverwrite(src, dst string) error {
 		}
 		targetPath := filepath.Join(dst, rel)
 		if info.IsDir() {
-			if rel != "." && NewCacheStamp(targetPath).Exists() {
-				return filepath.SkipDir
+			if rel != "." {
+				if fi, lErr := os.Lstat(targetPath); lErr == nil {
+					if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+						if err := os.Remove(targetPath); err != nil {
+							return err
+						}
+					} else if NewCacheStamp(targetPath).Exists() {
+						return filepath.SkipDir
+					}
+				} else if !os.IsNotExist(lErr) {
+					return lErr
+				}
 			}
 			return os.MkdirAll(targetPath, 0755)
 		}
-		if fi, err := os.Lstat(targetPath); err == nil && fi.IsDir() && containsNestedCacheStamp(targetPath) {
-			return nil
+		if info.Mode()&os.ModeSymlink == 0 && !info.Mode().IsRegular() {
+			return fmt.Errorf("cannot copy non-regular file %s (mode %s)", path, info.Mode().Type())
+		}
+		if fi, err := os.Lstat(targetPath); err == nil && fi.IsDir() {
+			if containsNestedCacheStamp(targetPath) {
+				return nil
+			}
+			makeDirectoriesWritable(targetPath)
+			if err := os.RemoveAll(targetPath); err != nil {
+				return err
+			}
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			target, err := os.Readlink(path)
 			if err != nil {
 				return err
 			}
-			os.Remove(targetPath)
+			if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
+				return err
+			}
 			return os.Symlink(target, targetPath)
 		}
-		os.Remove(targetPath)
-		return os.Link(path, targetPath)
+		if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return transferFile(path, targetPath)
 	})
+}
+
+func copyRegularFile(srcPath, dstPath string) error {
+	linfo, err := os.Lstat(srcPath)
+	if err != nil {
+		return err
+	}
+	if !linfo.Mode().IsRegular() {
+		return fmt.Errorf("cannot copy non-regular file %s (mode %s)", srcPath, linfo.Mode().Type())
+	}
+
+	in, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("cannot copy non-regular file %s (mode %s)", srcPath, info.Mode().Type())
+	}
+
+	perm := info.Mode().Perm()
+	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, perm|0200)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dstPath)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(dstPath)
+		return err
+	}
+	mtime := info.ModTime()
+	if err := os.Chtimes(dstPath, mtime, mtime); err != nil {
+		_ = os.Remove(dstPath)
+		return err
+	}
+	if perm&0200 == 0 {
+		if err := os.Chmod(dstPath, perm); err != nil {
+			_ = os.Remove(dstPath)
+			return err
+		}
+	}
+	return nil
 }
 
 // fixSymlinksAfterRestoration inspects symlinks in a restored or hard-linked workspace
