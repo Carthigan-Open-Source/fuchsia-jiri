@@ -5,6 +5,7 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -42,10 +43,11 @@ func FetchPackagePaths(ctx context.Context, relPaths []string, fetchTimeout uint
 		}
 	}
 
-	subsetPkgs, err := resolvePackagesForFetchPackage(ctx, checkout, cleanedPaths)
+	matched, err := resolvePackagesForFetchPackage(ctx, checkout, cleanedPaths, true)
 	if err != nil {
 		return err
 	}
+	subsetPkgs := matched.pkgs
 
 	provider, err := NewPrebuiltProvider(checkout, opts, nil)
 	if err != nil {
@@ -76,10 +78,13 @@ func FetchPackagePaths(ctx context.Context, relPaths []string, fetchTimeout uint
 	}
 
 	hasInternal := false
+	hasUnmaterialized := false
 	for _, pkg := range subsetPkgs {
 		if pkg.Internal {
 			hasInternal = true
-			break
+		}
+		if !pkg.ShouldMaterializeInSource() {
+			hasUnmaterialized = true
 		}
 	}
 	needsACLFilter := false
@@ -91,10 +96,12 @@ func FetchPackagePaths(ctx context.Context, relPaths []string, fetchTimeout uint
 	// Fast path: when an uncached CIPD ACL check would otherwise be required
 	// and all matched packages have pinned instance IDs, check whether their
 	// destinations are already materialized and up to date on disk so we can
-	// skip the network RPC in FilterACL.
-	if needsACLFilter && allPackagesPinned(subsetPkgs) {
+	// skip the network RPC in FilterACL. Skip this fast path when an in-source
+	// request includes materialize-in-source="false" packages so those are
+	// always rejected (or ACL-filtered) rather than satisfied by stale files.
+	if needsACLFilter && allPackagesPinned(subsetPkgs) && !hasUnmaterialized {
 		if candidateDests, destErr := collectDestsWithRequiredPaths(ctx, subsetPkgs, cleanedPaths); destErr == nil && areAllDestsUpToDate(candidateDests) {
-			return finalizeUpToDateFetch(ctx, checkout.Root, provider.Name(), opts.RBEClient, cleanedPaths, false)
+			return finalizeUpToDateFetch(ctx, checkout.Root, provider.Name(), opts.RBEClient, cleanedPaths, false, matched.skippedBuildOnlyByReq)
 		}
 	}
 
@@ -106,6 +113,32 @@ func FetchPackagePaths(ctx context.Context, relPaths []string, fetchTimeout uint
 			return err
 		}
 		filteredInternal = len(subsetPkgs) < preCount
+	}
+	if filteredInternal {
+		for _, reqPath := range cleanedPaths {
+			reqKeys := matched.keysByReq[reqPath]
+			if len(reqKeys) == 0 {
+				continue
+			}
+			anySurviving := false
+			for _, k := range reqKeys {
+				if _, ok := subsetPkgs[k]; ok {
+					anySurviving = true
+					break
+				}
+			}
+			if !anySurviving {
+				return fmt.Errorf("no prebuilt package destinations resolved for %q (internal package(s) were skipped due to lack of CIPD access; try running 'cipd auth-login')", reqPath)
+			}
+		}
+	}
+
+	if unmatPkg, ok := firstUnmaterializedPackage(subsetPkgs); ok {
+		relPath, err := unmatPkg.ResolvePath()
+		if err != nil || relPath == "" {
+			relPath = unmatPkg.Path
+		}
+		return fmt.Errorf("package %q at %q has materialize-in-source=\"false\" and cannot be materialized in the source tree", unmatPkg.Name, relPath)
 	}
 
 	dests, err := collectDestsWithRequiredPaths(ctx, subsetPkgs, cleanedPaths)
@@ -120,17 +153,17 @@ func FetchPackagePaths(ctx context.Context, relPaths []string, fetchTimeout uint
 	}
 
 	if areAllDestsUpToDate(dests) {
-		return finalizeUpToDateFetch(ctx, checkout.Root, provider.Name(), opts.RBEClient, cleanedPaths, filteredInternal)
+		return finalizeUpToDateFetch(ctx, checkout.Root, provider.Name(), opts.RBEClient, cleanedPaths, filteredInternal, matched.skippedBuildOnlyByReq)
 	}
 
 	if err := provider.EnsureDestinations(ctx, checkout.Root, dests, fetchTimeout); err != nil {
 		return err
 	}
 
-	return verifyRequiredPaths(checkout.Root, cleanedPaths, true, filteredInternal)
+	return verifyRequiredPaths(checkout.Root, cleanedPaths, true, filteredInternal, matched.skippedBuildOnlyByReq)
 }
 
-func finalizeUpToDateFetch(ctx context.Context, wsRoot, providerName string, rbeClient RBEClient, cleanedPaths []string, filteredInternal bool) error {
+func finalizeUpToDateFetch(ctx context.Context, wsRoot, providerName string, rbeClient RBEClient, cleanedPaths []string, filteredInternal bool, skippedBuildOnly map[string]bool) error {
 	if providerName == "rbe-casfs" {
 		if abfsCacheDir := resolveABFSCacheDir(ctx, rbeClient); abfsCacheDir != "" {
 			if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
@@ -138,23 +171,45 @@ func finalizeUpToDateFetch(ctx context.Context, wsRoot, providerName string, rbe
 			}
 		}
 	}
-	return verifyRequiredPaths(wsRoot, cleanedPaths, false, filteredInternal)
+	return verifyRequiredPaths(wsRoot, cleanedPaths, false, filteredInternal, skippedBuildOnly)
 }
 
-func verifyRequiredPaths(targetRoot string, cleanedPaths []string, afterFetch, filteredInternal bool) error {
+func verifyRequiredPaths(targetRoot string, cleanedPaths []string, afterFetch, filteredInternal bool, skippedBuildOnly map[string]bool) error {
 	suffix := ""
 	if afterFetch {
 		suffix = " after fetching package(s)"
 	}
 	for _, reqPath := range cleanedPaths {
 		if _, err := os.Stat(filepath.Join(targetRoot, reqPath)); err != nil {
-			if filteredInternal {
+			buildOnlySkipped := skippedBuildOnly[reqPath]
+			switch {
+			case filteredInternal && buildOnlySkipped:
+				return fmt.Errorf("prebuilt path %q does not exist%s (internal package(s) were skipped due to lack of CIPD access, and a materialize-in-source=\"false\" package was skipped; try running 'cipd auth-login'): %w", reqPath, suffix, err)
+			case filteredInternal:
 				return fmt.Errorf("prebuilt path %q does not exist%s (internal package(s) were skipped due to lack of CIPD access; try running 'cipd auth-login'): %w", reqPath, suffix, err)
+			case buildOnlySkipped:
+				return fmt.Errorf("prebuilt path %q does not exist%s (a materialize-in-source=\"false\" package at this destination was skipped): %w", reqPath, suffix, err)
+			default:
+				return fmt.Errorf("prebuilt path %q does not exist%s: %w", reqPath, suffix, err)
 			}
-			return fmt.Errorf("prebuilt path %q does not exist%s: %w", reqPath, suffix, err)
 		}
 	}
 	return nil
+}
+
+func firstUnmaterializedPackage(pkgs Packages) (Package, bool) {
+	var best Package
+	found := false
+	for _, pkg := range pkgs {
+		if pkg.ShouldMaterializeInSource() {
+			continue
+		}
+		if !found || cmp.Or(cmp.Compare(pkg.Path, best.Path), cmp.Compare(pkg.Name, best.Name)) < 0 {
+			best = pkg
+			found = true
+		}
+	}
+	return best, found
 }
 
 func collectDestsWithRequiredPaths(ctx context.Context, pkgs Packages, cleanedPaths []string) ([]WorkspaceDestination, error) {
@@ -182,7 +237,13 @@ func collectDestsWithRequiredPaths(ctx context.Context, pkgs Packages, cleanedPa
 	return dests, nil
 }
 
-func resolvePackagesForFetchPackage(ctx context.Context, checkout *jiri.Checkout, relPaths []string) (Packages, error) {
+type fetchPackageMatch struct {
+	pkgs                  Packages
+	keysByReq             map[string][]PackageKey
+	skippedBuildOnlyByReq map[string]bool
+}
+
+func resolvePackagesForFetchPackage(ctx context.Context, checkout *jiri.Checkout, relPaths []string, inSourceMode bool) (fetchPackageMatch, error) {
 	snapshotPath := checkout.UpdateHistoryLatestLink()
 	if _, err := os.Stat(snapshotPath); err != nil && checkout.WorktreeParentRoot != "" {
 		snapshotPath = filepath.Join(checkout.WorktreeParentRoot, jiri.RootMetaDir, "update_history", "latest")
@@ -193,7 +254,7 @@ func resolvePackagesForFetchPackage(ctx context.Context, checkout *jiri.Checkout
 	if _, err := os.Stat(snapshotPath); err == nil {
 		m, err := ManifestFromFile(ctx, snapshotPath)
 		if err != nil {
-			return nil, err
+			return fetchPackageMatch{}, err
 		}
 		if m.Attributes == checkout.FetchingAttrs || manifestStatErr != nil {
 			pkgs := make(Packages, len(m.Packages))
@@ -203,9 +264,9 @@ func resolvePackagesForFetchPackage(ctx context.Context, checkout *jiri.Checkout
 				pkgs[pkg.Key()] = pkg
 			}
 			if err := FilterOptionalProjectsPackages(ctx, checkout.FetchingAttrs, nil, pkgs); err != nil {
-				return nil, err
+				return fetchPackageMatch{}, err
 			}
-			matched, matchErr := matchPackagesForPaths(checkout.Root, pkgs, relPaths)
+			matched, matchErr := matchPackagesForPaths(checkout.Root, pkgs, relPaths, inSourceMode)
 			if matchErr == nil || manifestStatErr != nil {
 				return matched, matchErr
 			}
@@ -213,22 +274,22 @@ func resolvePackagesForFetchPackage(ctx context.Context, checkout *jiri.Checkout
 	}
 
 	if manifestStatErr != nil {
-		return nil, fmt.Errorf("cannot resolve prebuilt packages: neither %s nor %s exists", checkout.UpdateHistoryLatestLink(), manifestFile)
+		return fetchPackageMatch{}, fmt.Errorf("cannot resolve prebuilt packages: neither %s nor %s exists", checkout.UpdateHistoryLatestLink(), manifestFile)
 	}
 
 	localProjects, err := LocalProjects(ctx, FastScan)
 	if err != nil {
-		return nil, err
+		return fetchPackageMatch{}, err
 	}
 	localManifestProjects, _ := getDefaultLocalManifestProjects(ctx)
 	manifestProjects, _, pkgs, err := LoadManifestFile(ctx, manifestFile, localProjects, localManifestProjects)
 	if err != nil {
-		return nil, err
+		return fetchPackageMatch{}, err
 	}
 	if err := FilterOptionalProjectsPackages(ctx, checkout.FetchingAttrs, manifestProjects, pkgs); err != nil {
-		return nil, err
+		return fetchPackageMatch{}, err
 	}
-	return matchPackagesForPaths(checkout.Root, pkgs, relPaths)
+	return matchPackagesForPaths(checkout.Root, pkgs, relPaths, inSourceMode)
 }
 
 // matchPackagesForPaths matches each checkout-relative path in relPaths to one
@@ -239,15 +300,23 @@ func resolvePackagesForFetchPackage(ctx context.Context, checkout *jiri.Checkout
 //   - D is inside P (strings.HasPrefix(D, P+"/"), e.g. P is an umbrella
 //     directory containing sub-package D)
 //
+// When inSourceMode is true and a matched request (umbrella descendants or a
+// layered enclosing destination) includes both materialize-in-source="true"
+// and materialize-in-source="false" packages, the materialize-in-source="false"
+// packages are skipped. Requests that match only materialize-in-source="false"
+// packages are preserved so FetchPackagePaths can run FilterACL and return
+// either a CIPD auth error or the materialize-in-source="false" error.
+//
 // In addition, if any matched destination D has a nested child destination D'
-// that is already materialized on disk under wsRoot, D' is included so that
+// that is already materialized on disk under wsRoot, D' is included (excluding
+// materialize-in-source="false" packages when inSourceMode is true) so that
 // re-linking D in an earlier wave does not clobber D'.
-func matchPackagesForPaths(wsRoot string, pkgs Packages, relPaths []string) (Packages, error) {
+func matchPackagesForPaths(wsRoot string, pkgs Packages, relPaths []string, inSourceMode bool) (fetchPackageMatch, error) {
 	pkgsByDest := make(map[string][]Package)
 	for _, pkg := range pkgs {
 		plats, err := pkg.GetPlatforms()
 		if err != nil {
-			return nil, err
+			return fetchPackageMatch{}, err
 		}
 		if len(plats) > 0 && !slices.Contains(plats, cipd.CurrentPlatform) {
 			continue
@@ -255,7 +324,7 @@ func matchPackagesForPaths(wsRoot string, pkgs Packages, relPaths []string) (Pac
 		if strings.Contains(pkg.Name, "$") {
 			expandedNames, err := cipd.ResolvePlatforms(pkg.Name, []cipd.Platform{cipd.CurrentPlatform})
 			if err != nil {
-				return nil, err
+				return fetchPackageMatch{}, err
 			}
 			if len(expandedNames) == 0 {
 				continue
@@ -263,13 +332,16 @@ func matchPackagesForPaths(wsRoot string, pkgs Packages, relPaths []string) (Pac
 		}
 		resolvedPath, err := pkg.ResolvePath()
 		if err != nil {
-			return nil, err
+			return fetchPackageMatch{}, err
 		}
 		cleanDest := filepath.Clean(resolvedPath)
 		pkgsByDest[cleanDest] = append(pkgsByDest[cleanDest], pkg)
 	}
 
 	sep := string(filepath.Separator)
+	subset := make(Packages)
+	keysByReq := make(map[string][]PackageKey, len(relPaths))
+	skippedBuildOnlyByReq := make(map[string]bool)
 	matchedDests := make(map[string]bool)
 	for _, reqPath := range relPaths {
 		cleanReq := filepath.Clean(reqPath)
@@ -287,39 +359,69 @@ func matchPackagesForPaths(wsRoot string, pkgs Packages, relPaths []string) (Pac
 				found = true
 			}
 		}
+		if !found {
+			return fetchPackageMatch{}, fmt.Errorf("no prebuilt package found in manifest for path %q", reqPath)
+		}
+
+		candidateDests := descendants
 		if bestEnclosing != "" {
-			matchedDests[bestEnclosing] = true
-		} else {
-			for _, desc := range descendants {
-				matchedDests[desc] = true
+			candidateDests = []string{bestEnclosing}
+		}
+
+		hasMaterialized := false
+		if inSourceMode {
+			for _, destRel := range candidateDests {
+				for _, pkg := range pkgsByDest[destRel] {
+					if pkg.ShouldMaterializeInSource() {
+						hasMaterialized = true
+						break
+					}
+				}
+				if hasMaterialized {
+					break
+				}
 			}
 		}
-		if !found {
-			return nil, fmt.Errorf("no prebuilt package found in manifest for path %q", reqPath)
+
+		for _, destRel := range candidateDests {
+			added := false
+			for _, pkg := range pkgsByDest[destRel] {
+				if inSourceMode && hasMaterialized && !pkg.ShouldMaterializeInSource() {
+					skippedBuildOnlyByReq[cleanReq] = true
+					continue
+				}
+				key := pkg.Key()
+				subset[key] = pkg
+				keysByReq[cleanReq] = append(keysByReq[cleanReq], key)
+				added = true
+			}
+			if added && (!inSourceMode || hasMaterialized) {
+				matchedDests[destRel] = true
+			}
 		}
 	}
 
 	// Include any nested child destination that already exists on disk under a
 	// matched parent destination so wave-ordered linking preserves the child.
-	var childDests []string
 	for parentDest := range matchedDests {
-		for candDest := range pkgsByDest {
+		for candDest, candPkgs := range pkgsByDest {
 			if !matchedDests[candDest] && strings.HasPrefix(candDest, parentDest+sep) {
-				if NewCacheStamp(filepath.Join(wsRoot, candDest)).Exists() {
-					childDests = append(childDests, candDest)
+				if !NewCacheStamp(filepath.Join(wsRoot, candDest)).Exists() {
+					continue
+				}
+				for _, pkg := range candPkgs {
+					if inSourceMode && !pkg.ShouldMaterializeInSource() {
+						continue
+					}
+					subset[pkg.Key()] = pkg
 				}
 			}
 		}
 	}
-	for _, childDest := range childDests {
-		matchedDests[childDest] = true
-	}
 
-	subset := make(Packages)
-	for destRel := range matchedDests {
-		for _, pkg := range pkgsByDest[destRel] {
-			subset[pkg.Key()] = pkg
-		}
-	}
-	return subset, nil
+	return fetchPackageMatch{
+		pkgs:                  subset,
+		keysByReq:             keysByReq,
+		skippedBuildOnlyByReq: skippedBuildOnlyByReq,
+	}, nil
 }

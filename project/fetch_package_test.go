@@ -601,3 +601,322 @@ func TestCIPDPrebuiltProviderPrunesRolledUnmaterializedCacheWhenIndexEmpty(t *te
 		t.Errorf("expected format version file to remain after pruning, got err=%v", err)
 	}
 }
+
+func TestFetchPackagePaths_MaterializeInSourceFalse(t *testing.T) {
+	t.Parallel()
+
+	cipdPlatStr := cipd.CurrentPlatform.String()
+	const (
+		inSourceIID      = "1111111111111111111111111111111111111111111"
+		buildOnlyIID     = "2222222222222222222222222222222222222222222"
+		parentIID        = "3333333333333333333333333333333333333333333"
+		buildOnlyChildID = "4444444444444444444444444444444444444444444"
+		layeredInSrcIID  = "5555555555555555555555555555555555555555555"
+		layeredBuildIID  = "6666666666666666666666666666666666666666666"
+		publicChildIID   = "7777777777777777777777777777777777777777777"
+		internalChildIID = "8888888888888888888888888888888888888888888"
+	)
+
+	mixedXML := fmt.Sprintf(`<manifest version="1.1">
+  <packages>
+    <package name="fuchsia/third_party/in_source" version="git_revision:1" path="prebuilt/third_party/in_source" platforms="%s">
+      <instance name="fuchsia/third_party/in_source" id="%s"></instance>
+    </package>
+    <package name="fuchsia/third_party/build_only" version="git_revision:2" path="prebuilt/third_party/build_only" platforms="%s" materialize-in-source="false">
+      <instance name="fuchsia/third_party/build_only" id="%s"></instance>
+    </package>
+    <package name="fuchsia/only_build/tool" version="git_revision:3" path="prebuilt/only_build/tool" platforms="%s" materialize-in-source="false">
+      <instance name="fuchsia/only_build/tool" id="%s"></instance>
+    </package>
+    <package name="denied/internal_build_only" version="git_revision:4" path="prebuilt/internal/build_only" internal="true" platforms="%s" materialize-in-source="false">
+      <instance name="denied/internal_build_only" id="%s"></instance>
+    </package>
+    <package name="allowed/internal_build_only" version="git_revision:5" path="prebuilt/internal/allowed_build_only" internal="true" platforms="%s" materialize-in-source="false">
+      <instance name="allowed/internal_build_only" id="%s"></instance>
+    </package>
+    <package name="fuchsia/nested/parent" version="git_revision:6" path="prebuilt/nested/parent" platforms="%s">
+      <instance name="fuchsia/nested/parent" id="%s"></instance>
+    </package>
+    <package name="fuchsia/nested/build_only_child" version="git_revision:7" path="prebuilt/nested/parent/build_only_child" platforms="%s" materialize-in-source="false">
+      <instance name="fuchsia/nested/build_only_child" id="%s"></instance>
+    </package>
+    <package name="fuchsia/layered/in_source" version="git_revision:8" path="prebuilt/layered/shared" platforms="%s">
+      <instance name="fuchsia/layered/in_source" id="%s"></instance>
+    </package>
+    <package name="fuchsia/layered/build_only" version="git_revision:9" path="prebuilt/layered/shared" platforms="%s" materialize-in-source="false">
+      <instance name="fuchsia/layered/build_only" id="%s"></instance>
+    </package>
+    <package name="denied/build_only_parent" version="git_revision:10" path="prebuilt/bo_parent" internal="true" platforms="%s" materialize-in-source="false">
+      <instance name="denied/build_only_parent" id="%s"></instance>
+    </package>
+    <package name="fuchsia/public_child" version="git_revision:11" path="prebuilt/bo_parent/public_child" platforms="%s">
+      <instance name="fuchsia/public_child" id="%s"></instance>
+    </package>
+    <package name="fuchsia/public_bo_parent" version="git_revision:12" path="prebuilt/pub_bo_parent" platforms="%s" materialize-in-source="false">
+      <instance name="fuchsia/public_bo_parent" id="%s"></instance>
+    </package>
+    <package name="denied/internal_child" version="git_revision:13" path="prebuilt/pub_bo_parent/internal_child" internal="true" platforms="%s">
+      <instance name="denied/internal_child" id="%s"></instance>
+    </package>
+  </packages>
+</manifest>
+`, cipdPlatStr, inSourceIID,
+		cipdPlatStr, buildOnlyIID,
+		cipdPlatStr, buildOnlyIID,
+		cipdPlatStr, buildOnlyIID,
+		cipdPlatStr, buildOnlyIID,
+		cipdPlatStr, parentIID,
+		cipdPlatStr, buildOnlyChildID,
+		cipdPlatStr, layeredInSrcIID,
+		cipdPlatStr, layeredBuildIID,
+		cipdPlatStr, buildOnlyIID,
+		cipdPlatStr, publicChildIID,
+		cipdPlatStr, buildOnlyIID,
+		cipdPlatStr, internalChildIID)
+
+	setupEnv := func(t *testing.T) (context.Context, *jiri.Checkout, *atomic.Int32, func(context.Context, project.PackageCacheInstance, string, uint) error, func() map[string]int) {
+		t.Helper()
+		var fetchCalls atomic.Int32
+		mockFetcher := func(_ context.Context, inst project.PackageCacheInstance, destDir string, _ uint) error {
+			fetchCalls.Add(1)
+			if err := os.MkdirAll(destDir, 0755); err != nil {
+				return err
+			}
+			switch inst.InstanceID {
+			case inSourceIID:
+				return os.WriteFile(filepath.Join(destDir, "in_source.txt"), []byte("in-source"), 0644)
+			case buildOnlyIID:
+				return os.WriteFile(filepath.Join(destDir, "tool"), []byte("tool"), 0755)
+			case parentIID:
+				return os.WriteFile(filepath.Join(destDir, "parent.txt"), []byte("parent"), 0644)
+			case buildOnlyChildID:
+				return os.WriteFile(filepath.Join(destDir, "child.txt"), []byte("child"), 0644)
+			case layeredInSrcIID:
+				return os.WriteFile(filepath.Join(destDir, "in_source_layer.txt"), []byte("in-source-layer"), 0644)
+			case layeredBuildIID:
+				return os.WriteFile(filepath.Join(destDir, "build_only_layer.txt"), []byte("build-only-layer"), 0644)
+			case publicChildIID:
+				return os.WriteFile(filepath.Join(destDir, "pub_child.txt"), []byte("pub-child"), 0644)
+			case internalChildIID:
+				return os.WriteFile(filepath.Join(destDir, "int_child.txt"), []byte("int-child"), 0644)
+			default:
+				return fmt.Errorf("unexpected instance %+v", inst)
+			}
+		}
+
+		ctx := xtest.NewContext(t)
+		checkout := jiri.CheckoutFromContext(ctx)
+		aclCalls := jiritest.InstallFakeCIPDACL(t, checkout.CIPDPath())
+		uhDir := filepath.Join(checkout.Root, jiri.RootMetaDir, "update_history")
+		if err := os.MkdirAll(uhDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(uhDir, "latest"), []byte(mixedXML), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return ctx, checkout, &fetchCalls, mockFetcher, aclCalls
+	}
+
+	writeStaleStampedDest := func(t *testing.T, checkout *jiri.Checkout, relPath, pkgName, version, iid, fileName string) {
+		t.Helper()
+		dir := filepath.Join(checkout.Root, relPath)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if fileName != "" {
+			if err := os.WriteFile(filepath.Join(dir, fileName), []byte("stale"), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cache := project.NewPackageCache(checkout.PackageCacheDir())
+		inst := project.PackageCacheInstance{
+			Name:       pkgName,
+			Version:    version,
+			InstanceID: iid,
+		}
+		if err := os.MkdirAll(cache.InstanceDir(inst), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := project.NewCacheStamp(dir).Write(project.WorkspaceDestination{
+			RelPath:   relPath,
+			Instances: []project.PackageCacheInstance{inst},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("direct build-only request fails without fetching", func(t *testing.T) {
+		t.Parallel()
+		ctx, checkout, fetchCalls, mockFetcher, _ := setupEnv(t)
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/third_party/build_only/tool"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+		}); err == nil || !strings.Contains(err.Error(), `materialize-in-source="false"`) {
+			t.Fatalf("expected materialize-in-source=\"false\" error, got %v", err)
+		}
+		if got := fetchCalls.Load(); got != 0 {
+			t.Errorf("expected 0 fetch calls, got %d", got)
+		}
+		if _, err := os.Stat(filepath.Join(checkout.Root, "prebuilt", "third_party", "build_only")); !os.IsNotExist(err) {
+			t.Errorf("expected build_only not to be created in source tree, got %v", err)
+		}
+	})
+
+	t.Run("umbrella materializes in-source and skips build-only", func(t *testing.T) {
+		t.Parallel()
+		ctx, checkout, _, mockFetcher, _ := setupEnv(t)
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/third_party"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+		}); err != nil {
+			t.Fatalf("umbrella prebuilt/third_party failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(checkout.Root, "prebuilt", "third_party", "in_source", "in_source.txt")); err != nil {
+			t.Errorf("expected in_source.txt to be materialized: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(checkout.Root, "prebuilt", "third_party", "build_only")); !os.IsNotExist(err) {
+			t.Errorf("expected build_only to be skipped by umbrella in-source fetch, got %v", err)
+		}
+	})
+
+	t.Run("umbrella containing only build-only packages fails", func(t *testing.T) {
+		t.Parallel()
+		ctx, _, fetchCalls, mockFetcher, _ := setupEnv(t)
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/only_build"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+		}); err == nil || !strings.Contains(err.Error(), `materialize-in-source="false"`) {
+			t.Fatalf("expected materialize-in-source=\"false\" for build-only umbrella, got %v", err)
+		}
+		if got := fetchCalls.Load(); got != 0 {
+			t.Errorf("expected 0 fetch calls, got %d", got)
+		}
+	})
+
+	t.Run("direct mixed in-source and build-only request fails without fetching", func(t *testing.T) {
+		t.Parallel()
+		ctx, checkout, fetchCalls, mockFetcher, _ := setupEnv(t)
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/third_party/in_source", "prebuilt/third_party/build_only"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+		}); err == nil || !strings.Contains(err.Error(), `materialize-in-source="false"`) {
+			t.Fatalf("expected materialize-in-source=\"false\" when build-only path is explicitly requested, got %v", err)
+		}
+		if got := fetchCalls.Load(); got != 0 {
+			t.Errorf("expected 0 fetch calls on rejected mixed request, got %d", got)
+		}
+		if _, err := os.Stat(filepath.Join(checkout.Root, "prebuilt", "third_party", "in_source")); !os.IsNotExist(err) {
+			t.Errorf("expected in_source not to be materialized on rejected mixed request, got %v", err)
+		}
+	})
+
+	t.Run("mixed layered destination skips build-only layer and hints on missing build-only file", func(t *testing.T) {
+		t.Parallel()
+		ctx, checkout, fetchCalls, mockFetcher, _ := setupEnv(t)
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/layered/shared/in_source_layer.txt"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+		}); err != nil {
+			t.Fatalf("mixed layered destination in-source file fetch failed: %v", err)
+		}
+		if got := fetchCalls.Load(); got != 1 {
+			t.Errorf("expected only in-source layer to be fetched (1 call), got %d", got)
+		}
+		if _, err := os.Stat(filepath.Join(checkout.Root, "prebuilt", "layered", "shared", "in_source_layer.txt")); err != nil {
+			t.Errorf("expected in_source_layer.txt to exist: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(checkout.Root, "prebuilt", "layered", "shared", "build_only_layer.txt")); !os.IsNotExist(err) {
+			t.Errorf("expected build_only_layer.txt not to be materialized, got %v", err)
+		}
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/layered/shared/build_only_layer.txt"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+		}); err == nil || !strings.Contains(err.Error(), `materialize-in-source="false"`) {
+			t.Fatalf("expected missing build-only layer file to hint materialize-in-source=\"false\", got %v", err)
+		}
+	})
+
+	t.Run("ACL-denied internal build-only reports cipd auth-login even with stale stamped files", func(t *testing.T) {
+		t.Parallel()
+		ctx, checkout, fetchCalls, mockFetcher, _ := setupEnv(t)
+		writeStaleStampedDest(t, checkout, "prebuilt/internal/build_only", "denied/internal_build_only", "git_revision:4", buildOnlyIID, "tool")
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/internal/build_only"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+		}); err == nil || !strings.Contains(err.Error(), "cipd auth-login") {
+			t.Fatalf("expected 'cipd auth-login' for ACL-denied internal build-only package, got %v", err)
+		}
+		if got := fetchCalls.Load(); got != 0 {
+			t.Errorf("expected 0 fetch calls, got %d", got)
+		}
+	})
+
+	t.Run("ACL-allowed internal build-only rejects even with stale stamped files", func(t *testing.T) {
+		t.Parallel()
+		ctx, checkout, fetchCalls, mockFetcher, aclCalls := setupEnv(t)
+		writeStaleStampedDest(t, checkout, "prebuilt/internal/allowed_build_only", "allowed/internal_build_only", "git_revision:5", buildOnlyIID, "tool")
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/internal/allowed_build_only"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+		}); err == nil || !strings.Contains(err.Error(), `materialize-in-source="false"`) {
+			t.Fatalf("expected materialize-in-source=\"false\" for ACL-allowed internal build-only package, got %v", err)
+		}
+		if got := fetchCalls.Load(); got != 0 {
+			t.Errorf("expected 0 fetch calls, got %d", got)
+		}
+		if len(aclCalls()) == 0 {
+			t.Errorf("expected FilterACL to run instead of hitting stale up-to-date fast path")
+		}
+	})
+
+	t.Run("batched in-source and ACL-denied build-only with stale files reports cipd auth-login", func(t *testing.T) {
+		t.Parallel()
+		ctx, checkout, fetchCalls, mockFetcher, _ := setupEnv(t)
+		writeStaleStampedDest(t, checkout, "prebuilt/internal/build_only", "denied/internal_build_only", "git_revision:4", buildOnlyIID, "tool")
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/third_party/in_source", "prebuilt/internal/build_only"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+		}); err == nil || !strings.Contains(err.Error(), "cipd auth-login") {
+			t.Fatalf("expected 'cipd auth-login' for batched stale ACL-denied build-only request, got %v", err)
+		}
+		if got := fetchCalls.Load(); got != 0 {
+			t.Errorf("expected 0 fetch calls, got %d", got)
+		}
+	})
+
+	t.Run("in-source parent ignores stale stamped build-only child", func(t *testing.T) {
+		t.Parallel()
+		ctx, checkout, fetchCalls, mockFetcher, _ := setupEnv(t)
+		writeStaleStampedDest(t, checkout, "prebuilt/nested/parent/build_only_child", "fuchsia/nested/build_only_child", "git_revision:7", buildOnlyChildID, "")
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/nested/parent/parent.txt"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+		}); err != nil {
+			t.Fatalf("fetching in-source parent with stale build-only child failed: %v", err)
+		}
+		if got := fetchCalls.Load(); got != 1 {
+			t.Errorf("expected only parent to be fetched (1 call), got %d calls", got)
+		}
+	})
+
+	t.Run("ACL-denied build-only parent over stamped public child reports cipd auth-login", func(t *testing.T) {
+		t.Parallel()
+		ctx, checkout, fetchCalls, mockFetcher, _ := setupEnv(t)
+		writeStaleStampedDest(t, checkout, "prebuilt/bo_parent/public_child", "fuchsia/public_child", "git_revision:11", publicChildIID, "pub_child.txt")
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/bo_parent"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+		}); err == nil || !strings.Contains(err.Error(), "cipd auth-login") {
+			t.Fatalf("expected 'cipd auth-login' for ACL-denied build-only parent over stamped public child, got %v", err)
+		}
+		if got := fetchCalls.Load(); got != 0 {
+			t.Errorf("expected 0 fetch calls, got %d", got)
+		}
+	})
+
+	t.Run("public build-only parent over stamped internal child rejects without FilterACL RPC", func(t *testing.T) {
+		t.Parallel()
+		ctx, checkout, fetchCalls, mockFetcher, aclCalls := setupEnv(t)
+		writeStaleStampedDest(t, checkout, "prebuilt/pub_bo_parent/internal_child", "denied/internal_child", "git_revision:13", internalChildIID, "int_child.txt")
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/pub_bo_parent"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+		}); err == nil || !strings.Contains(err.Error(), `materialize-in-source="false"`) {
+			t.Fatalf("expected materialize-in-source=\"false\" for public build-only parent, got %v", err)
+		}
+		if got := fetchCalls.Load(); got != 0 {
+			t.Errorf("expected 0 fetch calls, got %d", got)
+		}
+		if calls := aclCalls(); len(calls) != 0 {
+			t.Errorf("expected 0 FilterACL calls for public build-only parent, got %v", calls)
+		}
+	})
+}
