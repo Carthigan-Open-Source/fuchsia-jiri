@@ -2999,6 +2999,9 @@ func cleanDirPreservingNestedStamps(dir string, isRoot bool) (hasPreservedChild 
 		return false, err
 	}
 	for _, entry := range entries {
+		if isRoot && entry.Name() == overrideInProgressFileName {
+			continue
+		}
 		entryPath := filepath.Join(dir, entry.Name())
 		if entry.IsDir() {
 			childPreserved, err := cleanDirPreservingNestedStamps(entryPath, false)
@@ -3124,6 +3127,9 @@ func EnsureDestinationViaRBE(
 ) (cacheHits, cacheMisses int, err error) {
 	if len(dest.Instances) == 0 {
 		return 0, 0, nil
+	}
+	if dest.OverrideAbsDir != "" {
+		return 0, 0, fmt.Errorf("rbe-casfs prebuilt provider does not support OverrideAbsDir (%q)", dest.OverrideAbsDir)
 	}
 	if err := dest.validatePath(wsRoot); err != nil {
 		return 0, 0, err

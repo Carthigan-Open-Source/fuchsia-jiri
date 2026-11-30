@@ -459,3 +459,640 @@ func TestWorkspaceDestinationLink_CrossFSFallbackCopy(t *testing.T) {
 		t.Errorf("expected destination to be up to date after fallback copy")
 	}
 }
+
+func TestWorkspaceDestinationLink_OverrideAbsDirDereferencesCIPDCacheSymlinks(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	cache := NewPackageCache(checkout.PackageCacheDir())
+
+	inst := PackageCacheInstance{
+		Name:       "fuchsia/tools/sympkg",
+		Version:    "v1",
+		InstanceID: "5555555555555555555555555555555555555555555",
+	}
+
+	// Host files/dirs outside cache.Root() used to ensure external package symlinks
+	// are preserved verbatim rather than dereferenced/copied from the host.
+	hostDir := filepath.Join(t.TempDir(), "host_dir")
+	if err := os.MkdirAll(hostDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	hostFile := filepath.Join(hostDir, "secret.txt")
+	if err := os.WriteFile(hostFile, []byte("host-secret"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	danglingHostPath := filepath.Join(t.TempDir(), "does-not-exist", "libc.so.6")
+
+	// Simulate a CIPD symlink-mode package store under .jiri_root/packages/.cipd/pkgs/0/<iid>/
+	// with a _current symlink, a symlinked bin/ directory containing an intra-package relative
+	// symlink, a symlinked top-level regular file, an intra-package symlink via _current,
+	// package-authored escaping relative symlinks, a package-authored symlink named "_current",
+	// and external (live + dangling) package-authored symlinks.
+	slotDir := filepath.Join(cache.Root(), ".cipd", "pkgs", "0")
+	verDir := filepath.Join(slotDir, inst.InstanceID)
+	if err := os.MkdirAll(filepath.Join(verDir, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(slotDir, "description.json"), []byte(`{"package":"fuchsia/tools/sympkg"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(verDir, "bin", "tool.real"), []byte("#!/bin/sh\necho hi\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("tool.real", filepath.Join(verDir, "bin", "tool")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(verDir, "standalone.bin"), []byte("payload"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("standalone.bin", filepath.Join(verDir, "alias.bin")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hostDir, filepath.Join(verDir, "ext_dir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hostFile, filepath.Join(verDir, "ext_file")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(danglingHostPath, filepath.Join(verDir, "ext_dangling")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("..", filepath.Join(verDir, "esc_parent")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../description.json", filepath.Join(verDir, "esc_meta")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("standalone.bin", filepath.Join(verDir, "_current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(inst.InstanceID, filepath.Join(slotDir, "_current")); err != nil {
+		t.Fatal(err)
+	}
+
+	instDir := cache.InstanceDir(inst)
+	if err := os.MkdirAll(instDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// CIPD symlink-mode entries under instances/<iid>/ point via ../../.cipd/pkgs/0/_current/...
+	for _, name := range []string{"bin", "standalone.bin", "alias.bin", "ext_dir", "ext_file", "ext_dangling", "esc_parent", "esc_meta", "_current"} {
+		if err := os.Symlink(filepath.Join("..", "..", ".cipd", "pkgs", "0", "_current", name), filepath.Join(instDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. With OverrideAbsDir (-output-dir), cache symlinks are materialized standalone
+	// inside OverrideAbsDir, intra-package relative symlinks stay relative, and external
+	// or escaping package symlinks are preserved verbatim (never copying host files/dirs
+	// or .cipd/pkgs internals and never leaving ../../.cipd/pkgs/... symlinks behind).
+	overrideDir := filepath.Join(t.TempDir(), "prebuilt", "tools", "sympkg")
+	overrideDest := WorkspaceDestination{
+		RelPath:        "prebuilt/tools/sympkg",
+		Instances:      []PackageCacheInstance{inst},
+		OverrideAbsDir: overrideDir,
+	}
+	if err := overrideDest.Link(ctx, checkout.Root, cache); err != nil {
+		t.Fatalf("overrideDest.Link failed: %v", err)
+	}
+
+	if fi, err := os.Lstat(filepath.Join(overrideDir, "bin")); err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		t.Errorf("expected overrideDir/bin to be a real directory, got fi=%v err=%v", fi, err)
+	}
+	if target, err := os.Readlink(filepath.Join(overrideDir, "bin", "tool")); err != nil || target != "tool.real" {
+		t.Errorf("expected intra-package symlink bin/tool -> tool.real, got %q (err=%v)", target, err)
+	}
+	if fi, err := os.Lstat(filepath.Join(overrideDir, "standalone.bin")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		t.Errorf("expected overrideDir/standalone.bin to be a real file (not symlink), got fi=%v err=%v", fi, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(overrideDir, "standalone.bin")); err != nil || string(got) != "payload" {
+		t.Errorf("standalone.bin content = %q (err=%v), want %q", string(got), err, "payload")
+	}
+	for name, wantTarget := range map[string]string{
+		"alias.bin":    "standalone.bin",
+		"_current":     "standalone.bin",
+		"esc_parent":   "..",
+		"esc_meta":     "../description.json",
+		"ext_dir":      hostDir,
+		"ext_file":     hostFile,
+		"ext_dangling": danglingHostPath,
+	} {
+		target, err := os.Readlink(filepath.Join(overrideDir, name))
+		if err != nil || target != wantTarget {
+			t.Errorf("expected symlink %s -> %q (preserved verbatim), got %q (err=%v)", name, wantTarget, target, err)
+		}
+	}
+	// Verify no symlink anywhere inside overrideDir points into cache.Root().
+	canonCache := canonicalizePath(cache.Root())
+	if err := filepath.WalkDir(overrideDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			resolved := target
+			if !filepath.IsAbs(resolved) {
+				resolved = filepath.Join(filepath.Dir(path), target)
+			}
+			if isPathWithin(canonCache, canonicalizePath(resolved)) || strings.Contains(target, ".cipd") {
+				t.Errorf("symlink %s -> %s points into package cache", path, target)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Missing target inside .cipd/pkgs returns an error instead of leaving a broken
+	// ../../.cipd/pkgs/... symlink behind.
+	missingInst := PackageCacheInstance{
+		Name:       "fuchsia/tools/missing",
+		Version:    "v1",
+		InstanceID: "6666666666666666666666666666666666666666666",
+	}
+	missingInstDir := cache.InstanceDir(missingInst)
+	if err := os.MkdirAll(missingInstDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "..", ".cipd", "pkgs", "0", "_current", "missing.bin"), filepath.Join(missingInstDir, "missing.bin")); err != nil {
+		t.Fatal(err)
+	}
+	missingDest := WorkspaceDestination{
+		RelPath:        "prebuilt/tools/missing",
+		Instances:      []PackageCacheInstance{missingInst},
+		OverrideAbsDir: filepath.Join(t.TempDir(), "prebuilt", "tools", "missing"),
+	}
+	if err := missingDest.Link(ctx, checkout.Root, cache); err == nil {
+		t.Errorf("expected missing .cipd/pkgs target to return error, got nil")
+	}
+
+	// 3. Symlink traversing an escaping parent inside .cipd/pkgs fails closed without copying host files.
+	escapeParentInst := PackageCacheInstance{
+		Name:       "fuchsia/tools/escapeparent",
+		Version:    "v1",
+		InstanceID: "6767676767676767676767676767676767676767676",
+	}
+	escapeParentInstDir := cache.InstanceDir(escapeParentInst)
+	if err := os.MkdirAll(escapeParentInstDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "..", ".cipd", "pkgs", "0", "_current", "ext_dir", "secret.txt"), filepath.Join(escapeParentInstDir, "stolen.txt")); err != nil {
+		t.Fatal(err)
+	}
+	escapeParentOut := filepath.Join(t.TempDir(), "prebuilt", "tools", "escapeparent")
+	escapeParentDest := WorkspaceDestination{
+		RelPath:        "prebuilt/tools/escapeparent",
+		Instances:      []PackageCacheInstance{escapeParentInst},
+		OverrideAbsDir: escapeParentOut,
+	}
+	if err := escapeParentDest.Link(ctx, checkout.Root, cache); err == nil {
+		t.Errorf("expected symlink through escaping parent dir inside .cipd/pkgs to fail closed, got nil")
+	}
+	if _, err := os.Stat(filepath.Join(escapeParentOut, "stolen.txt")); !os.IsNotExist(err) {
+		t.Errorf("expected stolen.txt not to be materialized from hostDir, got err=%v", err)
+	}
+
+	// 4. CIPD copy-mode escaping relative symlinks (1, 2, and 3+ levels) are preserved
+	// verbatim under OverrideAbsDir rather than failing ENOENT, copying cache dirs, or
+	// rewriting into .jiri_root.
+	copyModeInst := PackageCacheInstance{
+		Name:       "fuchsia/tools/copymode",
+		Version:    "v1",
+		InstanceID: "6868686868686868686868686868686868686868686",
+	}
+	copyModeInstDir := cache.InstanceDir(copyModeInst)
+	if err := os.MkdirAll(copyModeInstDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	copyModeLinks := map[string]string{
+		"rel1": "../sibling/bar",
+		"up1":  "..",
+		"up2":  "../..",
+		"rel3": "../../../other/bar",
+	}
+	for name, target := range copyModeLinks {
+		if err := os.Symlink(target, filepath.Join(copyModeInstDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copyModeOut := filepath.Join(t.TempDir(), "prebuilt", "tools", "copymode")
+	copyModeDest := WorkspaceDestination{
+		RelPath:        "prebuilt/tools/copymode",
+		Instances:      []PackageCacheInstance{copyModeInst},
+		OverrideAbsDir: copyModeOut,
+	}
+	if err := copyModeDest.Link(ctx, checkout.Root, cache); err != nil {
+		t.Fatalf("copyModeDest.Link failed: %v", err)
+	}
+	for name, wantTarget := range copyModeLinks {
+		gotTarget, err := os.Readlink(filepath.Join(copyModeOut, name))
+		if err != nil || gotTarget != wantTarget {
+			t.Errorf("copy-mode escaping symlink %s = %q (err=%v), want %q", name, gotTarget, err, wantTarget)
+		}
+	}
+
+	// 5. Symlinked cache root still dereferences absolute cache symlinks.
+	symCacheLink := filepath.Join(t.TempDir(), "cache-link")
+	if err := os.Symlink(cache.Root(), symCacheLink); err != nil {
+		t.Fatal(err)
+	}
+	absInst := PackageCacheInstance{
+		Name:       "fuchsia/tools/abssym",
+		Version:    "v1",
+		InstanceID: "7777777777777777777777777777777777777777777",
+	}
+	absInstDir := cache.InstanceDir(absInst)
+	if err := os.MkdirAll(absInstDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(canonCache, ".cipd", "pkgs", "0", "_current", "standalone.bin"), filepath.Join(absInstDir, "abs.bin")); err != nil {
+		t.Fatal(err)
+	}
+	absOverrideDir := filepath.Join(t.TempDir(), "prebuilt", "tools", "abssym")
+	absDest := WorkspaceDestination{
+		RelPath:        "prebuilt/tools/abssym",
+		Instances:      []PackageCacheInstance{absInst},
+		OverrideAbsDir: absOverrideDir,
+	}
+	if err := absDest.Link(ctx, checkout.Root, NewPackageCache(symCacheLink)); err != nil {
+		t.Fatalf("absDest.Link via symlinked cache root failed: %v", err)
+	}
+	if fi, err := os.Lstat(filepath.Join(absOverrideDir, "abs.bin")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		t.Errorf("expected abs.bin to be materialized via symlinked cache root, got fi=%v err=%v", fi, err)
+	}
+
+	// 6. Without OverrideAbsDir (standard in-source link), relative symlinks into .cipd/pkgs are preserved.
+	inSourceDest := WorkspaceDestination{
+		RelPath:   "prebuilt/tools/sympkg",
+		Instances: []PackageCacheInstance{inst},
+	}
+	if err := inSourceDest.Link(ctx, checkout.Root, cache); err != nil {
+		t.Fatalf("inSourceDest.Link failed: %v", err)
+	}
+	inSourceBin := filepath.Join(checkout.Root, "prebuilt", "tools", "sympkg", "bin")
+	if fi, err := os.Lstat(inSourceBin); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("expected in-source bin to remain a symlink into .cipd/pkgs, got fi=%v err=%v", fi, err)
+	}
+}
+
+func TestValidateOverrideOutputDir_ProtectedAndSymlinks(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+
+	// 1. If <wsRoot>/prebuilt is itself a symlink to an external directory, both
+	// <wsRoot>/prebuilt and its canonical target must be rejected.
+	realPrebuilt := filepath.Join(t.TempDir(), "fast_prebuilt")
+	if err := os.MkdirAll(realPrebuilt, 0755); err != nil {
+		t.Fatal(err)
+	}
+	wsPrebuilt := filepath.Join(checkout.Root, "prebuilt")
+	if err := os.Symlink(realPrebuilt, wsPrebuilt); err != nil {
+		t.Fatal(err)
+	}
+	for _, cand := range []string{wsPrebuilt, realPrebuilt, filepath.Join(realPrebuilt, "pkg")} {
+		if err := validateOverrideOutputDir(checkout.Root, cand); err == nil {
+			t.Errorf("expected symlinked prebuilt candidate %q to be rejected", cand)
+		}
+	}
+
+	// 2. A symlink inside <wsRoot>/prebuilt pointing outside must still be rejected
+	// via its lexical cleanOut path, and an ancestor of a symlinked wsRoot must be rejected.
+	outsideTarget := filepath.Join(t.TempDir(), "outside")
+	if err := os.MkdirAll(outsideTarget, 0755); err != nil {
+		t.Fatal(err)
+	}
+	extLinkInPrebuilt := filepath.Join(realPrebuilt, "ext_link")
+	if err := os.Symlink(outsideTarget, extLinkInPrebuilt); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateOverrideOutputDir(checkout.Root, filepath.Join(wsPrebuilt, "ext_link")); err == nil {
+		t.Errorf("expected symlink inside protected prebuilt/ pointing outside to be rejected")
+	}
+	symBase := t.TempDir()
+	symParent := filepath.Join(symBase, "link_parent")
+	if err := os.Symlink(filepath.Dir(checkout.Root), symParent); err != nil {
+		t.Fatal(err)
+	}
+	symWsRoot := filepath.Join(symParent, filepath.Base(checkout.Root))
+	if err := validateOverrideOutputDir(symWsRoot, symBase); err == nil {
+		t.Errorf("expected ancestor %q of symlinked wsRoot %q to be rejected", symBase, symWsRoot)
+	}
+
+	// 3. Dangling symlink at <wsRoot>/prebuilt (or candidate traversing a dangling
+	// symlink into <wsRoot>/prebuilt) must still be canonicalized and rejected.
+	danglingCtx := xtest.NewContext(t)
+	danglingCheckout := jiri.CheckoutFromContext(danglingCtx)
+	uncreatedPrebuilt := filepath.Join(t.TempDir(), "uncreated_prebuilt")
+	if err := os.Symlink(uncreatedPrebuilt, filepath.Join(danglingCheckout.Root, "prebuilt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateOverrideOutputDir(danglingCheckout.Root, filepath.Join(uncreatedPrebuilt, "pkg")); err == nil {
+		t.Errorf("expected target of dangling <wsRoot>/prebuilt symlink to be rejected")
+	}
+	danglingCandStage := t.TempDir()
+	if err := os.Symlink(filepath.Join(danglingCheckout.Root, "prebuilt"), filepath.Join(danglingCandStage, "link_to_prebuilt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateOverrideOutputDir(danglingCheckout.Root, filepath.Join(danglingCandStage, "link_to_prebuilt", "pkg")); err == nil {
+		t.Errorf("expected candidate traversing dangling symlink to <wsRoot>/prebuilt to be rejected")
+	}
+
+	// 4. extraProtectedDirs are enforced even when wsRoot is empty.
+	extCache := filepath.Join(t.TempDir(), "ext_cache")
+	if err := os.MkdirAll(extCache, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateOverrideOutputDir("", filepath.Join(extCache, "sub"), extCache); err == nil {
+		t.Errorf("expected extraProtectedDir to be rejected even when wsRoot is empty")
+	}
+
+	// 5. WorkspaceDestination.Link rejects OverrideAbsDir resolving through a
+	// symlink into an external cache.Root(), and IsUpToDate returns false on
+	// forbidden OverrideAbsDir or out-of-bounds RequiredRelPaths.
+	cache := NewPackageCache(extCache)
+	inst := PackageCacheInstance{
+		Name:       "fuchsia/pkg",
+		Version:    "v1",
+		InstanceID: "8888888888888888888888888888888888888888888",
+	}
+	if err := os.MkdirAll(cache.InstanceDir(inst), 0755); err != nil {
+		t.Fatal(err)
+	}
+	stageRoot := t.TempDir()
+	if err := os.Symlink(extCache, filepath.Join(stageRoot, "prebuilt")); err != nil {
+		t.Fatal(err)
+	}
+	dest := WorkspaceDestination{
+		RelPath:        "prebuilt/pkg",
+		Instances:      []PackageCacheInstance{inst},
+		OverrideAbsDir: filepath.Join(stageRoot, "prebuilt", "pkg"),
+	}
+	if err := dest.Link(ctx, checkout.Root, cache); err == nil {
+		t.Errorf("expected Link to reject OverrideAbsDir resolving into cache.Root()")
+	}
+
+	// AbsDir cleans trailing slashes and symlink/.. paths so trailing-slash
+	// OverrideAbsDir symlinks cannot bypass os.Lstat symlink checks.
+	symTargetDir := filepath.Join(t.TempDir(), "real_target")
+	if err := os.MkdirAll(symTargetDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(symTargetDir, "keep.txt"), []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	trailingSym := filepath.Join(t.TempDir(), "out_link")
+	if err := os.Symlink(symTargetDir, trailingSym); err != nil {
+		t.Fatal(err)
+	}
+	trailingDest := WorkspaceDestination{
+		RelPath:        "prebuilt/pkg",
+		Instances:      []PackageCacheInstance{inst},
+		OverrideAbsDir: trailingSym + string(filepath.Separator),
+	}
+	if got := trailingDest.AbsDir(checkout.Root); got != trailingSym {
+		t.Errorf("AbsDir() = %q, want cleaned %q", got, trailingSym)
+	}
+	if err := trailingDest.Link(ctx, checkout.Root, cache); err == nil {
+		t.Errorf("expected trailing-slash symlink OverrideAbsDir to be rejected")
+	}
+	if got, err := os.ReadFile(filepath.Join(symTargetDir, "keep.txt")); err != nil || string(got) != "keep" {
+		t.Errorf("expected symlink target to remain intact, got %q (err=%v)", string(got), err)
+	}
+
+	// IsUpToDate rejects escaping RequiredRelPaths and forbidden OverrideAbsDir.
+	validOut := filepath.Join(t.TempDir(), "prebuilt", "pkg")
+	if err := os.MkdirAll(validOut, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(validOut), "sibling.txt"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	validDest := WorkspaceDestination{
+		RelPath:          "prebuilt/pkg",
+		Instances:        []PackageCacheInstance{inst},
+		OverrideAbsDir:   validOut,
+		RequiredRelPaths: []string{"prebuilt/sibling.txt"},
+	}
+	if err := NewCacheStamp(validOut).Write(validDest); err != nil {
+		t.Fatal(err)
+	}
+	if validDest.IsUpToDate(checkout.Root, cache) {
+		t.Errorf("expected IsUpToDate to return false for escaping RequiredRelPaths")
+	}
+	protectedStamped := filepath.Join(realPrebuilt, "stamped_pkg")
+	if err := os.MkdirAll(protectedStamped, 0755); err != nil {
+		t.Fatal(err)
+	}
+	forbiddenDest := WorkspaceDestination{
+		RelPath:        "prebuilt/stamped_pkg",
+		Instances:      []PackageCacheInstance{inst},
+		OverrideAbsDir: protectedStamped,
+	}
+	if err := NewCacheStamp(protectedStamped).Write(forbiddenDest); err != nil {
+		t.Fatal(err)
+	}
+	if forbiddenDest.IsUpToDate(checkout.Root, cache) {
+		t.Errorf("expected IsUpToDate to return false for forbidden OverrideAbsDir under prebuilt/")
+	}
+}
+
+func TestCheckSafeToCleanOverrideDir(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	cache := NewPackageCache(checkout.PackageCacheDir())
+
+	parentInst := PackageCacheInstance{
+		Name:       "fuchsia/parent",
+		Version:    "v1",
+		InstanceID: "9999999999999999999999999999999999999999999",
+	}
+	childInst := PackageCacheInstance{
+		Name:       "fuchsia/child",
+		Version:    "v1",
+		InstanceID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	}
+	if err := os.MkdirAll(filepath.Join(cache.InstanceDir(parentInst), "child"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache.InstanceDir(parentInst), "parent.txt"), []byte("p"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache.InstanceDir(parentInst), "child", "placeholder.txt"), []byte("from-parent"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cache.InstanceDir(childInst), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache.InstanceDir(childInst), "child.txt"), []byte("c"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Unstamped parent containing a stamped child PLUS an unrelated user file
+	// must be rejected without wiping the user file.
+	stage1 := t.TempDir()
+	parentDir1 := filepath.Join(stage1, "prebuilt", "parent")
+	childDir1 := filepath.Join(parentDir1, "child")
+	if err := os.MkdirAll(childDir1, 0755); err != nil {
+		t.Fatal(err)
+	}
+	precious := filepath.Join(parentDir1, "precious.txt")
+	if err := os.WriteFile(precious, []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewCacheStamp(childDir1).Write(WorkspaceDestination{
+		RelPath:   "prebuilt/parent/child",
+		Instances: []PackageCacheInstance{childInst},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSafeToCleanOverrideDir(parentDir1, "prebuilt/parent"); err == nil {
+		t.Errorf("expected unstamped dir with sibling user file alongside nested stamp to be rejected")
+	}
+	// Also reject unstamped sibling subdir alongside nested stamp.
+	if err := os.Remove(precious); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(parentDir1, "user_dir"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSafeToCleanOverrideDir(parentDir1, "prebuilt/parent"); err == nil {
+		t.Errorf("expected unstamped dir with unstamped sibling subdir alongside nested stamp to be rejected")
+	}
+	// Once only the stamped nested child remains, parent cleaning is allowed.
+	if err := os.RemoveAll(filepath.Join(parentDir1, "user_dir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSafeToCleanOverrideDir(parentDir1, "prebuilt/parent"); err != nil {
+		t.Errorf("expected dir containing exclusively a nested stamped child to be allowed, got %v", err)
+	}
+
+	// 2. Wave 0 parent populating child/ followed by Wave 1 child succeeds because
+	// the parent carries a matching .jiri_cache_hash stamp.
+	stage2 := t.TempDir()
+	parentDest := WorkspaceDestination{
+		RelPath:        "prebuilt/parent",
+		Instances:      []PackageCacheInstance{parentInst},
+		OverrideAbsDir: filepath.Join(stage2, "prebuilt", "parent"),
+	}
+	childDest := WorkspaceDestination{
+		RelPath:        "prebuilt/parent/child",
+		Instances:      []PackageCacheInstance{childInst},
+		OverrideAbsDir: filepath.Join(stage2, "prebuilt", "parent", "child"),
+	}
+	if err := parentDest.Link(ctx, checkout.Root, cache); err != nil {
+		t.Fatalf("Wave 0 parent Link failed: %v", err)
+	}
+	if err := childDest.Link(ctx, checkout.Root, cache); err != nil {
+		t.Fatalf("Wave 1 child Link after parent populated child/ failed: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(childDest.OverrideAbsDir, "child.txt")); err != nil || string(got) != "c" {
+		t.Errorf("child.txt = %q (err=%v), want %q", string(got), err, "c")
+	}
+	if _, err := os.Stat(filepath.Join(childDest.OverrideAbsDir, "placeholder.txt")); !os.IsNotExist(err) {
+		t.Errorf("expected parent placeholder.txt to be cleaned by Wave 1 child Link, got %v", err)
+	}
+
+	// 3. Stamped parent with an intermediate symlink sub -> externalDir must NOT
+	// authorize wiping externalDir/child via hasMatchingStampedAncestor.
+	externalUserDir := filepath.Join(t.TempDir(), "user_external")
+	externalChildDir := filepath.Join(externalUserDir, "child")
+	if err := os.MkdirAll(externalChildDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	externalKeep := filepath.Join(externalChildDir, "important.txt")
+	if err := os.WriteFile(externalKeep, []byte("do-not-wipe"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(externalUserDir, filepath.Join(parentDest.OverrideAbsDir, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSafeToCleanOverrideDir(filepath.Join(parentDest.OverrideAbsDir, "sub", "child"), "prebuilt/parent/sub/child"); err == nil {
+		t.Errorf("expected intermediate symlink inside stamped parent not to authorize wiping external child dir")
+	}
+
+	// 4. Interrupted extraction leaving partial files + read-only .jiri_cache_in_progress
+	// (no .jiri_cache_hash) recovers cleanly on retry and removes the marker.
+	stage3 := t.TempDir()
+	retryDir := filepath.Join(stage3, "prebuilt", "parent", "child")
+	if err := os.MkdirAll(retryDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(retryDir, "partial.tmp"), []byte("partial"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := markOverrideInProgress(retryDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(retryDir, overrideInProgressFileName), 0444); err != nil {
+		t.Fatal(err)
+	}
+	retryDest := WorkspaceDestination{
+		RelPath:        "prebuilt/parent/child",
+		Instances:      []PackageCacheInstance{childInst},
+		OverrideAbsDir: retryDir,
+	}
+	if err := retryDest.Link(ctx, checkout.Root, cache); err != nil {
+		t.Fatalf("retry Link after interrupted extraction failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(retryDir, overrideInProgressFileName)); !os.IsNotExist(err) {
+		t.Errorf("expected %s to be removed after successful Link, got %v", overrideInProgressFileName, err)
+	}
+	if _, err := os.Stat(filepath.Join(retryDir, "partial.tmp")); !os.IsNotExist(err) {
+		t.Errorf("expected stale partial.tmp to be cleaned on retry, got %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(retryDir, "child.txt")); err != nil || string(got) != "c" {
+		t.Errorf("child.txt after retry = %q (err=%v), want %q", string(got), err, "c")
+	}
+
+	// 5. A symlink named .jiri_cache_in_progress must not pass checkSafeToCleanOverrideDir
+	// and must not have its target truncated by markOverrideInProgress.
+	stage4 := t.TempDir()
+	symMarkerDir := filepath.Join(stage4, "prebuilt", "parent", "child")
+	if err := os.MkdirAll(symMarkerDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	targetFile := filepath.Join(t.TempDir(), "do_not_truncate.txt")
+	if err := os.WriteFile(targetFile, []byte("precious-data"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetFile, filepath.Join(symMarkerDir, overrideInProgressFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSafeToCleanOverrideDir(symMarkerDir, "prebuilt/parent/child"); err == nil {
+		t.Errorf("expected symlinked %s marker to be rejected", overrideInProgressFileName)
+	}
+	if err := markOverrideInProgress(symMarkerDir); err == nil {
+		t.Errorf("expected markOverrideInProgress to reject symlinked marker")
+	}
+	if got, err := os.ReadFile(targetFile); err != nil || string(got) != "precious-data" {
+		t.Errorf("symlink marker target was modified: got %q (err=%v)", string(got), err)
+	}
+}
+
+func TestEnsureDestinationViaRBE_RejectsOverrideAbsDir(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	dest := WorkspaceDestination{
+		RelPath: "prebuilt/tools/pkg",
+		Instances: []PackageCacheInstance{{
+			Name:       "fuchsia/tools/pkg",
+			Version:    "v1",
+			InstanceID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		}},
+		OverrideAbsDir: filepath.Join(t.TempDir(), "prebuilt", "tools", "pkg"),
+	}
+	_, _, err := EnsureDestinationViaRBE(ctx, checkout.Root, dest, nil, nil, nil, 5, 0)
+	if err == nil || !strings.Contains(err.Error(), "OverrideAbsDir") {
+		t.Fatalf("expected EnsureDestinationViaRBE to reject OverrideAbsDir, got %v", err)
+	}
+}

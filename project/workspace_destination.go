@@ -9,8 +9,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"go.fuchsia.dev/jiri"
 )
+
+// overrideInProgressFileName is written inside an OverrideAbsDir destination
+// while Jiri is cleaning/populating it and removed once .jiri_cache_hash is
+// written. If extraction fails or is killed mid-flight, its presence lets
+// checkSafeToCleanOverrideDir distinguish a partial Jiri extraction from
+// unrelated user files so retries recover cleanly.
+const overrideInProgressFileName = ".jiri_cache_in_progress"
 
 // WorkspaceDestination represents a specific destination directory inside a workspace
 // checkout that receives one or more package instances.
@@ -31,11 +41,24 @@ type WorkspaceDestination struct {
 	// RequiredRelPaths lists optional workspace-relative paths under RelPath that must
 	// exist on disk for this destination to be considered up-to-date.
 	RequiredRelPaths []string
+	// OverrideAbsDir, when non-empty, overrides the on-disk target directory where this
+	// destination is materialized instead of filepath.Join(wsRoot, RelPath).
+	OverrideAbsDir string
 }
 
 func (d WorkspaceDestination) hasRequiredPaths(wsRoot string) bool {
+	destDir := d.AbsDir(wsRoot)
+	cleanDestRel := filepath.Clean(d.RelPath)
+	sep := string(filepath.Separator)
 	for _, relPath := range d.RequiredRelPaths {
-		if _, err := os.Stat(filepath.Join(wsRoot, relPath)); err != nil {
+		if filepath.IsAbs(relPath) {
+			return false
+		}
+		relSub, err := filepath.Rel(cleanDestRel, filepath.Clean(relPath))
+		if err != nil || relSub == ".." || strings.HasPrefix(relSub, ".."+sep) {
+			return false
+		}
+		if _, err := os.Stat(filepath.Join(destDir, relSub)); err != nil {
 			return false
 		}
 	}
@@ -44,6 +67,9 @@ func (d WorkspaceDestination) hasRequiredPaths(wsRoot string) bool {
 
 // AbsDir returns the absolute path to this destination directory within the given workspace root.
 func (d WorkspaceDestination) AbsDir(wsRoot string) string {
+	if d.OverrideAbsDir != "" {
+		return filepath.Clean(d.OverrideAbsDir)
+	}
 	return filepath.Join(wsRoot, d.RelPath)
 }
 
@@ -58,6 +84,15 @@ func (d WorkspaceDestination) Stamp(wsRoot string) CacheStamp {
 func (d WorkspaceDestination) IsUpToDate(wsRoot string, cache *PackageCache) bool {
 	if len(d.Instances) == 0 {
 		return false
+	}
+	if d.OverrideAbsDir != "" {
+		var extraProtected []string
+		if cache != nil && cache.Root() != "" {
+			extraProtected = append(extraProtected, cache.Root())
+		}
+		if err := d.validatePath(wsRoot, extraProtected...); err != nil {
+			return false
+		}
 	}
 	destDir := d.AbsDir(wsRoot)
 	fi, err := os.Lstat(destDir)
@@ -93,7 +128,11 @@ func (d WorkspaceDestination) linkWith(ctx context.Context, wsRoot string, cache
 		return nil
 	}
 
-	if err := d.validatePath(wsRoot); err != nil {
+	var extraProtected []string
+	if cache != nil && cache.Root() != "" {
+		extraProtected = append(extraProtected, cache.Root())
+	}
+	if err := d.validatePath(wsRoot, extraProtected...); err != nil {
 		return err
 	}
 
@@ -102,8 +141,26 @@ func (d WorkspaceDestination) linkWith(ctx context.Context, wsRoot string, cache
 		return nil
 	}
 
+	if d.OverrideAbsDir != "" {
+		if err := checkSafeToCleanOverrideDir(destDir, d.RelPath); err != nil {
+			return err
+		}
+		// If destDir already exists as a directory, mark it in-progress before
+		// cleaning so even a failure or signal during clean remains recoverable.
+		if fi, err := os.Lstat(destDir); err == nil && fi.IsDir() {
+			if err := markOverrideInProgress(destDir); err != nil {
+				return err
+			}
+		}
+	}
+
 	if err := cleanDestinationPreservingNestedDestinations(destDir); err != nil {
 		return err
+	}
+	if d.OverrideAbsDir != "" {
+		if err := markOverrideInProgress(destDir); err != nil {
+			return err
+		}
 	}
 
 	fallbackErr := error(nil)
@@ -127,27 +184,39 @@ func (d WorkspaceDestination) linkWith(ctx context.Context, wsRoot string, cache
 		}
 	}
 
-	if err := fixSymlinksAfterRestoration(ctx, destDir, cache); err != nil && err != errBrokenSymlink {
+	if err := fixSymlinksAfterRestoration(ctx, destDir, cache, d.OverrideAbsDir != ""); err != nil && err != errBrokenSymlink {
 		return err
 	}
 
-	// Record atomic completion stamp
-	return stamp.Write(d)
+	// Record atomic completion stamp before clearing the in-progress marker.
+	if err := stamp.Write(d); err != nil {
+		return err
+	}
+	if d.OverrideAbsDir != "" {
+		_ = os.Remove(filepath.Join(destDir, overrideInProgressFileName))
+	}
+	return nil
 }
 
 // validatePath ensures that d.RelPath does not attempt path traversal or resolve to the
 // workspace root itself, preventing accidental deletion of the entire repository or escaping wsRoot.
-func (d WorkspaceDestination) validatePath(wsRoot string) error {
+func (d WorkspaceDestination) validatePath(wsRoot string, extraProtectedDirs ...string) error {
 	relClean := filepath.Clean(d.RelPath)
 	if relClean == "" || relClean == "." || filepath.IsAbs(d.RelPath) || strings.HasPrefix(relClean, ".."+string(filepath.Separator)) || relClean == ".." {
 		return fmt.Errorf("invalid destination relative path: %q", d.RelPath)
 	}
-	destDir := d.AbsDir(wsRoot)
-	cleanWsRoot := filepath.Clean(wsRoot)
-	cleanDestDir := filepath.Clean(destDir)
-	relToWs, err := filepath.Rel(cleanWsRoot, cleanDestDir)
-	if err != nil || relToWs == "." || relToWs == ".." || strings.HasPrefix(relToWs, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("destination directory %q is outside workspace root %q", destDir, wsRoot)
+	if d.OverrideAbsDir != "" {
+		if err := validateOverrideOutputDir(wsRoot, d.OverrideAbsDir, extraProtectedDirs...); err != nil {
+			return err
+		}
+	} else {
+		destDir := d.AbsDir(wsRoot)
+		cleanWsRoot := filepath.Clean(wsRoot)
+		cleanDestDir := filepath.Clean(destDir)
+		relToWs, err := filepath.Rel(cleanWsRoot, cleanDestDir)
+		if err != nil || relToWs == "." || relToWs == ".." || strings.HasPrefix(relToWs, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("destination directory %q is outside workspace root %q", destDir, wsRoot)
+		}
 	}
 	for _, reqPath := range d.RequiredRelPaths {
 		reqClean := filepath.Clean(reqPath)
@@ -159,4 +228,248 @@ func (d WorkspaceDestination) validatePath(wsRoot string) error {
 		}
 	}
 	return nil
+}
+
+func markOverrideInProgress(destDir string) error {
+	if fi, err := os.Lstat(destDir); err == nil && fi.IsDir() && fi.Mode().Perm()&0200 == 0 {
+		_ = os.Chmod(destDir, fi.Mode().Perm()|0700)
+	}
+	markerPath := filepath.Join(destDir, overrideInProgressFileName)
+	if mfi, err := os.Lstat(markerPath); err == nil {
+		if mfi.Mode().IsRegular() {
+			return nil
+		}
+		return fmt.Errorf("refusing to overwrite non-regular in-progress marker %q", markerPath)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return os.WriteFile(markerPath, nil, 0644)
+}
+
+// canonicalizePath resolves symlinks along p—including dangling symlinks whose
+// targets do not yet exist—and re-joins any non-existent trailing path components.
+func canonicalizePath(p string) string {
+	const maxSymlinkHops = 40
+	cur := filepath.Clean(p)
+	for range maxSymlinkHops {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Clean(resolved)
+		}
+		var suffix []string
+		probe := cur
+		advanced := false
+		for {
+			if fi, lErr := os.Lstat(probe); lErr == nil {
+				if fi.Mode()&os.ModeSymlink != 0 {
+					target, readErr := os.Readlink(probe)
+					if readErr != nil {
+						return cur
+					}
+					parent := filepath.Dir(probe)
+					if resolvedParent, evalErr := filepath.EvalSymlinks(parent); evalErr == nil {
+						parent = filepath.Clean(resolvedParent)
+					}
+					var next string
+					if filepath.IsAbs(target) {
+						next = filepath.Clean(target)
+					} else {
+						next = filepath.Join(parent, target)
+					}
+					if len(suffix) > 0 {
+						parts := make([]string, 0, 1+len(suffix))
+						parts = append(parts, next)
+						for _, seg := range slices.Backward(suffix) {
+							parts = append(parts, seg)
+						}
+						next = filepath.Join(parts...)
+					}
+					if next == cur {
+						return cur
+					}
+					cur = next
+					advanced = true
+					break
+				}
+				resolved := probe
+				if r, evalErr := filepath.EvalSymlinks(probe); evalErr == nil {
+					resolved = filepath.Clean(r)
+				}
+				if len(suffix) == 0 {
+					return resolved
+				}
+				parts := make([]string, 0, 1+len(suffix))
+				parts = append(parts, resolved)
+				for _, seg := range slices.Backward(suffix) {
+					parts = append(parts, seg)
+				}
+				return filepath.Join(parts...)
+			}
+			parent := filepath.Dir(probe)
+			if parent == probe {
+				return cur
+			}
+			suffix = append(suffix, filepath.Base(probe))
+			probe = parent
+		}
+		if !advanced {
+			return cur
+		}
+	}
+	return cur
+}
+
+func isStrictAncestor(ancestor, descendant string) bool {
+	sep := string(filepath.Separator)
+	if ancestor == sep {
+		return descendant != sep && strings.HasPrefix(descendant, sep)
+	}
+	return strings.HasPrefix(descendant, ancestor+sep)
+}
+
+// validateOverrideOutputDir verifies that candidate is an absolute non-root path
+// that does not resolve (even across symlinks) to wsRoot, an ancestor of wsRoot,
+// or any protected checkout directory (.jiri_root, .git, prebuilt, or extraProtectedDirs).
+func validateOverrideOutputDir(wsRoot, candidate string, extraProtectedDirs ...string) error {
+	cleanOut := filepath.Clean(candidate)
+	if !filepath.IsAbs(cleanOut) || filepath.Dir(cleanOut) == cleanOut {
+		return fmt.Errorf("invalid output directory %q", candidate)
+	}
+	canonOut := canonicalizePath(cleanOut)
+	if filepath.Dir(canonOut) == canonOut {
+		return fmt.Errorf("invalid output directory %q", candidate)
+	}
+
+	outCandidates := []string{canonOut}
+	if cleanOut != canonOut {
+		outCandidates = append(outCandidates, cleanOut)
+	}
+
+	protected := make([]string, 0, 12+2*len(extraProtectedDirs))
+	if wsRoot != "" {
+		cleanWsRoot := filepath.Clean(wsRoot)
+		canonWsRoot := canonicalizePath(cleanWsRoot)
+		wsRoots := []string{canonWsRoot}
+		if cleanWsRoot != canonWsRoot {
+			wsRoots = append(wsRoots, cleanWsRoot)
+		}
+		for _, out := range outCandidates {
+			for _, root := range wsRoots {
+				if out == root || isStrictAncestor(out, root) {
+					return fmt.Errorf("invalid output directory %q: must not be checkout root %q or its ancestor", candidate, wsRoot)
+				}
+			}
+		}
+		for _, root := range wsRoots {
+			for _, name := range []string{jiri.RootMetaDir, ".git", "prebuilt"} {
+				lexProt := filepath.Join(root, name)
+				canonProt := canonicalizePath(lexProt)
+				protected = append(protected, lexProt)
+				if canonProt != lexProt {
+					protected = append(protected, canonProt)
+				}
+			}
+		}
+	}
+	for _, extra := range extraProtectedDirs {
+		if extra == "" {
+			continue
+		}
+		cleanExtra := filepath.Clean(extra)
+		canonExtra := canonicalizePath(cleanExtra)
+		protected = append(protected, canonExtra)
+		if cleanExtra != canonExtra {
+			protected = append(protected, cleanExtra)
+		}
+	}
+	for _, prot := range protected {
+		for _, out := range outCandidates {
+			if out == prot || isStrictAncestor(prot, out) || isStrictAncestor(out, prot) {
+				return fmt.Errorf("invalid output directory %q: must not overlap protected checkout directory %q", candidate, prot)
+			}
+		}
+	}
+	return nil
+}
+
+// checkSafeToCleanOverrideDir refuses to wipe a pre-existing non-empty directory
+// (or non-directory path) at an override destination unless it is Jiri-managed:
+// stamped with .jiri_cache_hash, marked in-progress from an interrupted Jiri
+// extraction, inside a matching stamped parent destination (within relPath's
+// depth), or containing exclusively preserved nested stamped destinations.
+func checkSafeToCleanOverrideDir(destDir, relPath string) error {
+	fi, err := os.Lstat(destDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if fi.IsDir() {
+		if NewCacheStamp(destDir).Exists() {
+			return nil
+		}
+		if mfi, err := os.Lstat(filepath.Join(destDir, overrideInProgressFileName)); err == nil && mfi.Mode().IsRegular() {
+			return nil
+		}
+	}
+	if hasMatchingStampedAncestor(destDir, relPath) {
+		return nil
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("output destination %q already exists and is not a directory", destDir)
+	}
+	unstamped, err := hasUnstampedEntries(destDir, true)
+	if err != nil {
+		return err
+	}
+	if unstamped {
+		return fmt.Errorf("refusing to overwrite non-empty unstamped output directory %q", destDir)
+	}
+	return nil
+}
+
+func hasMatchingStampedAncestor(destDir, relPath string) bool {
+	cleanRel := filepath.Clean(relPath)
+	curDir := filepath.Dir(filepath.Clean(destDir))
+	curRel := filepath.Dir(cleanRel)
+	for curRel != "." && curRel != "" && curRel != string(filepath.Separator) && curDir != filepath.Dir(curDir) {
+		fi, err := os.Lstat(curDir)
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return false
+		}
+		if data, err := NewCacheStamp(curDir).ReadData(); err == nil && filepath.Clean(data.TargetPath) == curRel {
+			return true
+		}
+		curDir = filepath.Dir(curDir)
+		curRel = filepath.Dir(curRel)
+	}
+	return false
+}
+
+// hasUnstampedEntries reports whether dir contains any entry that
+// cleanDestinationPreservingNestedDestinations would delete (any file/symlink
+// outside a preserved nested stamped destination, or any unstamped directory
+// lacking a nested stamp).
+func hasUnstampedEntries(dir string, isRoot bool) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	if !isRoot && len(entries) == 0 {
+		return true, nil
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			return true, nil
+		}
+		childPath := filepath.Join(dir, entry.Name())
+		if NewCacheStamp(childPath).Exists() {
+			continue
+		}
+		unstamped, err := hasUnstampedEntries(childPath, false)
+		if err != nil || unstamped {
+			return unstamped, err
+		}
+	}
+	return false, nil
 }
