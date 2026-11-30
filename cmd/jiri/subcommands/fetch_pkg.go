@@ -22,6 +22,8 @@ import (
 type fetchPkgCmd struct {
 	cmdBase
 	fetchPkgTimeout uint
+	outputDir       string
+	outputDirSet    bool
 	providerOpts    project.PrebuiltProviderOptions
 }
 
@@ -33,13 +35,20 @@ func (c *fetchPkgCmd) Usage() string {
 	return `Ensure that the CIPD package(s) providing the given prebuilt path(s) are
 downloaded and available in the checkout.
 
-When on-demand packages are disabled (the current default), this command
-validates its arguments and exits 0 immediately, assuming that 'jiri update'
-has already downloaded all prebuilt packages.
+When on-demand packages are disabled (the current default) and -output-dir is
+not set, this command validates its arguments and exits 0 immediately, assuming
+that 'jiri update' has already downloaded all prebuilt packages.
 
 When on-demand packages are enabled via JIRI_ON_DEMAND_PACKAGES=1 (see
-b/566304584), this command resolves the enclosing package(s) from the Jiri
-manifest and materializes them into prebuilt/.
+b/566304584) or when -output-dir is specified, this command resolves the
+enclosing package(s) from the Jiri manifest and materializes them into
+prebuilt/ (or into -output-dir when specified).
+
+When -output-dir <dir> is set, <dir> acts as a checkout-mirror root: each
+requested <path> is materialized at <dir>/<path> (for example, fetching
+'prebuilt/third_party/jq/linux-x64/bin/jq' with '-output-dir /tmp/stage'
+materializes the package at '/tmp/stage/prebuilt/third_party/jq/linux-x64').
+Packages marked materialize-in-source="false" require -output-dir.
 
 Usage:
   jiri fetch-package [flags] <path> [<path>...]
@@ -52,9 +61,16 @@ absolute path inside '<jiri-root>/prebuilt/'.
 
 func (c *fetchPkgCmd) SetFlags(f *flag.FlagSet) {
 	f.UintVar(&c.fetchPkgTimeout, "fetch-packages-timeout", project.DefaultPackageTimeout, "Timeout in minutes for fetching prebuilt packages.")
+	f.StringVar(&c.outputDir, "output-dir", "", "Checkout-mirror root directory to materialize fetched package(s) into instead of the source tree (each <path> lands at <output-dir>/<path>).")
 }
 
 func (c *fetchPkgCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subcommands.ExitStatus {
+	c.outputDirSet = false
+	f.Visit(func(fl *flag.Flag) {
+		if fl.Name == "output-dir" {
+			c.outputDirSet = true
+		}
+	})
 	return errToExitStatus(ctx, c.run(ctx, f.Args()))
 }
 
@@ -85,12 +101,27 @@ func (c *fetchPkgCmd) run(ctx context.Context, args []string) error {
 		normPaths = append(normPaths, norm)
 	}
 
+	outputDir := strings.TrimSpace(c.outputDir)
+	if (c.outputDirSet || c.outputDir != "") && outputDir == "" {
+		return fmt.Errorf("invalid output directory %q: path must not be empty", c.outputDir)
+	}
+	if outputDir != "" {
+		if !filepath.IsAbs(outputDir) {
+			if workingDir != "" {
+				outputDir = filepath.Join(workingDir, outputDir)
+			} else if absOut, err := filepath.Abs(outputDir); err == nil {
+				outputDir = absOut
+			}
+		}
+		outputDir = filepath.Clean(outputDir)
+	}
+
 	// Fast path: This command runs on the hot path of every `fx` subcommand
-	// and build action that declares prebuilt dependencies. When on-demand
-	// packages are disabled (the current default), return immediately after
-	// validating arguments without initializing jiri.NewContext or parsing
-	// manifests.
-	if !isOnDemandPackagesEnabled(ctx) {
+	// and build action that declares prebuilt dependencies. When -output-dir
+	// is not set and on-demand packages are disabled (the current default),
+	// return immediately after validating arguments without initializing
+	// jiri.NewContext or parsing manifests.
+	if outputDir == "" && !isOnDemandPackagesEnabled(ctx) {
 		return nil
 	}
 
@@ -113,7 +144,9 @@ func (c *fetchPkgCmd) run(ctx context.Context, args []string) error {
 	}
 	defer jiri.RunCleanup(jiriCtx)
 
-	return project.FetchPackagePaths(jiriCtx, normPaths, c.fetchPkgTimeout, c.providerOpts)
+	opts := c.providerOpts
+	opts.OutputDir = outputDir
+	return project.FetchPackagePaths(jiriCtx, normPaths, c.fetchPkgTimeout, opts)
 }
 
 func resolveCheckoutRoot(workingDir string, flags jiri.TopLevelFlags) (string, error) {

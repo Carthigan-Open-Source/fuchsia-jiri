@@ -920,3 +920,597 @@ func TestFetchPackagePaths_MaterializeInSourceFalse(t *testing.T) {
 		}
 	})
 }
+
+func TestFetchPackageOutputDir(t *testing.T) {
+	t.Parallel()
+
+	fuchsiaPlat := cipd.FuchsiaPlatform(cipd.CurrentPlatform)
+	platSubdir := fmt.Sprintf("%s-%s", fuchsiaPlat.OS, fuchsiaPlat.Arch)
+	cipdPlatStr := cipd.CurrentPlatform.String()
+
+	const (
+		inSourceIID   = "1111111111111111111111111111111111111111111"
+		buildOnlyIID  = "2222222222222222222222222222222222222222222"
+		buildOnlyIID2 = "2222222222222222222222222222222222222222223"
+		qemuIID       = "3333333333333333333333333333333333333333333"
+		parentIID     = "4444444444444444444444444444444444444444444"
+		childIID      = "5555555555555555555555555555555555555555555"
+	)
+
+	makeSnapshot := func(buildIID string) string {
+		return fmt.Sprintf(`<manifest version="1.1">
+  <packages>
+    <package name="fuchsia/third_party/in_source" version="git_revision:1" path="prebuilt/third_party/in_source" platforms="%s">
+      <instance name="fuchsia/third_party/in_source" id="%s"></instance>
+    </package>
+    <package name="fuchsia/third_party/build_only" version="git_revision:2" path="prebuilt/third_party/build_only" platforms="%s" materialize-in-source="false">
+      <instance name="fuchsia/third_party/build_only" id="%s"></instance>
+    </package>
+    <package name="fuchsia/third_party/qemu/${platform}" version="git_revision:3" path="prebuilt/third_party/qemu/{{.OS}}-{{.Arch}}" platforms="%s" materialize-in-source="false">
+      <instance name="fuchsia/third_party/qemu/%s" id="%s"></instance>
+    </package>
+    <package name="fuchsia/nested/parent" version="git_revision:4" path="prebuilt/nested/parent" platforms="%s" materialize-in-source="false">
+      <instance name="fuchsia/nested/parent" id="%s"></instance>
+    </package>
+    <package name="fuchsia/nested/child" version="git_revision:5" path="prebuilt/nested/parent/child" platforms="%s" materialize-in-source="false">
+      <instance name="fuchsia/nested/child" id="%s"></instance>
+    </package>
+  </packages>
+</manifest>
+`, cipdPlatStr, inSourceIID, cipdPlatStr, buildIID, cipdPlatStr, cipdPlatStr, qemuIID, cipdPlatStr, parentIID, cipdPlatStr, childIID)
+	}
+
+	var fetchCalls atomic.Int32
+	mockFetcher := func(_ context.Context, inst project.PackageCacheInstance, destDir string, _ uint) error {
+		fetchCalls.Add(1)
+		switch inst.InstanceID {
+		case inSourceIID:
+			if err := os.MkdirAll(destDir, 0755); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(destDir, "in_source.txt"), []byte("in-source"), 0644)
+		case buildOnlyIID:
+			binDir := filepath.Join(destDir, "bin")
+			if err := os.MkdirAll(binDir, 0755); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(binDir, "tool"), []byte("#!/bin/sh\necho tool-v1\n"), 0755)
+		case buildOnlyIID2:
+			binDir := filepath.Join(destDir, "bin")
+			if err := os.MkdirAll(binDir, 0755); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(binDir, "tool"), []byte("#!/bin/sh\necho tool-v2\n"), 0755)
+		case qemuIID:
+			binDir := filepath.Join(destDir, "bin")
+			if err := os.MkdirAll(binDir, 0755); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(binDir, "qemu-system-x86_64"), []byte("#!/bin/sh\necho qemu\n"), 0755)
+		case parentIID:
+			if err := os.MkdirAll(filepath.Join(destDir, "child"), 0755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(destDir, "parent.txt"), []byte("parent"), 0644); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(destDir, "child", "placeholder.txt"), []byte("parent-placeholder"), 0644)
+		case childIID:
+			if err := os.MkdirAll(destDir, 0755); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(destDir, "child.txt"), []byte("child"), 0644)
+		default:
+			return fmt.Errorf("unexpected instance %+v", inst)
+		}
+	}
+
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	updateHistoryDir := filepath.Join(checkout.Root, jiri.RootMetaDir, "update_history")
+	if err := os.MkdirAll(updateHistoryDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	snapshotPath := filepath.Join(updateHistoryDir, "latest")
+	if err := os.WriteFile(snapshotPath, []byte(makeSnapshot(buildOnlyIID)), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Without OutputDir, fetching a materialize-in-source="false" package fails and suggests -output-dir.
+	err := project.FetchPackagePaths(ctx, []string{"prebuilt/third_party/build_only/bin/tool"}, 5, project.PrebuiltProviderOptions{
+		InstanceFetcher: mockFetcher,
+	})
+	if err == nil || !strings.Contains(err.Error(), `materialize-in-source="false"`) || !strings.Contains(err.Error(), "-output-dir") {
+		t.Fatalf("expected materialize-in-source=\"false\" + -output-dir error without OutputDir, got %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(checkout.Root, "prebuilt", "third_party", "build_only")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected source tree prebuilt/third_party/build_only not to exist, got %v", statErr)
+	}
+
+	// 2. With OutputDir, extracting a file subpath mirrors checkout-relative paths under OutputDir
+	// (<OutputDir>/<path>) without touching the source tree.
+	outDir := filepath.Join(t.TempDir(), "bazel-out-root")
+	fetchCalls.Store(0)
+	err = project.FetchPackagePaths(ctx, []string{"prebuilt/third_party/build_only/bin/tool"}, 5, project.PrebuiltProviderOptions{
+		InstanceFetcher: mockFetcher,
+		OutputDir:       outDir,
+	})
+	if err != nil {
+		t.Fatalf("FetchPackagePaths with OutputDir failed: %v", err)
+	}
+	if got := fetchCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 fetch call on cold miss, got %d", got)
+	}
+	toolPath := filepath.Join(outDir, "prebuilt", "third_party", "build_only", "bin", "tool")
+	if got, readErr := os.ReadFile(toolPath); readErr != nil || string(got) != "#!/bin/sh\necho tool-v1\n" {
+		t.Errorf("expected tool-v1 at %s, got %q (err=%v)", toolPath, string(got), readErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(checkout.Root, "prebuilt", "third_party", "build_only")); !os.IsNotExist(statErr) {
+		t.Errorf("expected source tree prebuilt/third_party/build_only to remain untouched, got %v", statErr)
+	}
+
+	// 3. Second call with same OutputDir hits warm stamp without re-fetching.
+	err = project.FetchPackagePaths(ctx, []string{"prebuilt/third_party/build_only/bin/tool"}, 5, project.PrebuiltProviderOptions{
+		InstanceFetcher: mockFetcher,
+		OutputDir:       outDir,
+	})
+	if err != nil {
+		t.Fatalf("warm FetchPackagePaths with OutputDir failed: %v", err)
+	}
+	if got := fetchCalls.Load(); got != 1 {
+		t.Errorf("expected warm OutputDir hit not to invoke fetcher, got %d calls", got)
+	}
+
+	// 4. Stamped OutputDir re-materializes when a required file is missing or when
+	// the package version rolls.
+	if err := os.Remove(toolPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := project.FetchPackagePaths(ctx, []string{"prebuilt/third_party/build_only/bin/tool"}, 5, project.PrebuiltProviderOptions{
+		InstanceFetcher: mockFetcher,
+		OutputDir:       outDir,
+	}); err != nil {
+		t.Fatalf("missing-file recovery in stamped OutputDir failed: %v", err)
+	}
+	if got, readErr := os.ReadFile(toolPath); readErr != nil || string(got) != "#!/bin/sh\necho tool-v1\n" {
+		t.Errorf("expected recovered tool-v1 at %s, got %q (err=%v)", toolPath, string(got), readErr)
+	}
+	if err := os.WriteFile(snapshotPath, []byte(makeSnapshot(buildOnlyIID2)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := project.FetchPackagePaths(ctx, []string{"prebuilt/third_party/build_only/bin/tool"}, 5, project.PrebuiltProviderOptions{
+		InstanceFetcher: mockFetcher,
+		OutputDir:       outDir,
+	}); err != nil {
+		t.Fatalf("version-roll re-materialization in stamped OutputDir failed: %v", err)
+	}
+	if got, readErr := os.ReadFile(toolPath); readErr != nil || string(got) != "#!/bin/sh\necho tool-v2\n" {
+		t.Errorf("expected rolled tool-v2 at %s, got %q (err=%v)", toolPath, string(got), readErr)
+	}
+	// Restore original snapshot for remaining subtests.
+	if err := os.WriteFile(snapshotPath, []byte(makeSnapshot(buildOnlyIID)), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Umbrella and multi-path requests with OutputDir mirror every matched destination
+	// at <OutputDir>/<dest.RelPath>.
+	umbrellaOut := filepath.Join(t.TempDir(), "multi-mirror")
+	err = project.FetchPackagePaths(ctx, []string{"prebuilt/third_party/qemu", "prebuilt/third_party/in_source/in_source.txt"}, 5, project.PrebuiltProviderOptions{
+		InstanceFetcher: mockFetcher,
+		OutputDir:       umbrellaOut,
+	})
+	if err != nil {
+		t.Fatalf("multi-path umbrella FetchPackagePaths with OutputDir failed: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(umbrellaOut, "prebuilt", "third_party", "qemu", platSubdir, "bin", "qemu-system-x86_64")); statErr != nil {
+		t.Errorf("expected qemu binary under mirrored OutputDir: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(umbrellaOut, "prebuilt", "third_party", "in_source", "in_source.txt")); statErr != nil {
+		t.Errorf("expected in_source.txt under mirrored OutputDir: %v", statErr)
+	}
+
+	// 6. Nested parent + child destinations under OutputDir succeed in one umbrella call
+	// (even when parent places files under child/) and preserve the stamped child when
+	// re-materializing the parent.
+	t.Run("nested parent and child destinations under OutputDir", func(t *testing.T) {
+		nestedOut := filepath.Join(t.TempDir(), "nested-mirror")
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/nested"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+			OutputDir:       nestedOut,
+		}); err != nil {
+			t.Fatalf("nested umbrella FetchPackagePaths with OutputDir failed: %v", err)
+		}
+		parentFile := filepath.Join(nestedOut, "prebuilt", "nested", "parent", "parent.txt")
+		childFile := filepath.Join(nestedOut, "prebuilt", "nested", "parent", "child", "child.txt")
+		if _, err := os.Stat(parentFile); err != nil {
+			t.Errorf("expected parent.txt: %v", err)
+		}
+		if _, err := os.Stat(childFile); err != nil {
+			t.Errorf("expected child.txt: %v", err)
+		}
+		// Deleting parent.txt and re-fetching parent must restore parent.txt and preserve child.txt.
+		if err := os.Remove(parentFile); err != nil {
+			t.Fatal(err)
+		}
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/nested/parent/parent.txt"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+			OutputDir:       nestedOut,
+		}); err != nil {
+			t.Fatalf("re-fetch parent in nested OutputDir failed: %v", err)
+		}
+		if _, err := os.Stat(parentFile); err != nil {
+			t.Errorf("expected restored parent.txt: %v", err)
+		}
+		if _, err := os.Stat(childFile); err != nil {
+			t.Errorf("expected preserved child.txt after parent re-fetch: %v", err)
+		}
+
+		// Interrupted Wave 0 parent leaving .jiri_cache_in_progress + child/placeholder.txt
+		// (without .jiri_cache_hash on parent) must recover cleanly on retry rather than
+		// failing pre-download validation on the Wave 1 child.
+		retryNestedOut := filepath.Join(t.TempDir(), "nested-retry-mirror")
+		retryParentDir := filepath.Join(retryNestedOut, "prebuilt", "nested", "parent")
+		retryChildDir := filepath.Join(retryParentDir, "child")
+		if err := os.MkdirAll(retryChildDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(retryParentDir, ".jiri_cache_in_progress"), nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(retryChildDir, "placeholder.txt"), []byte("interrupted-parent"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := project.FetchPackagePaths(ctx, []string{"prebuilt/nested"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+			OutputDir:       retryNestedOut,
+		}); err != nil {
+			t.Fatalf("interrupted nested umbrella retry failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(retryParentDir, "parent.txt")); err != nil {
+			t.Errorf("expected parent.txt after nested retry: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(retryChildDir, "child.txt")); err != nil {
+			t.Errorf("expected child.txt after nested retry: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(retryChildDir, "placeholder.txt")); !os.IsNotExist(err) {
+			t.Errorf("expected placeholder.txt to be cleaned on nested retry, got %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(retryParentDir, ".jiri_cache_in_progress")); !os.IsNotExist(err) {
+			t.Errorf("expected .jiri_cache_in_progress to be removed on nested retry, got %v", err)
+		}
+	})
+
+	// 7. OutputDir works in an rbe-casfs checkout by materializing real physical files
+	// via CIPDPrebuiltProvider, and subsequent rbe-casfs FetchPackages (including its
+	// fast path) leaves absent caches uncreated, handles lock contention non-fatally,
+	// prunes stale rolled instances + read-only .cipd/pkgs slots, retains instances
+	// referenced by sibling worktrees, and resets when all cached instances are stale.
+	t.Run("rbe-casfs checkout materializes physical files into OutputDir and prunes rolled cache", func(t *testing.T) {
+		rbeCtx := xtest.NewContext(t)
+		rbeCheckout := jiri.CheckoutFromContext(rbeCtx)
+		rbeCheckout.PrebuiltProvider = "rbe-casfs"
+		rbeCheckout.ABFSCacheDir = t.TempDir()
+		rbeCheckout.RBEInstance = "projects/test-rbe/instances/default"
+		rbeCheckout.RBEService = "127.0.0.1:1"
+		uhDir := filepath.Join(rbeCheckout.Root, jiri.RootMetaDir, "update_history")
+		if err := os.MkdirAll(uhDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(uhDir, "latest"), []byte(makeSnapshot(buildOnlyIID)), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		falseVal := false
+		rolledBuildOnly := project.Package{
+			Name:                "fuchsia/third_party/build_only",
+			Version:             "git_revision:2-new",
+			Path:                "prebuilt/third_party/build_only",
+			Platforms:           cipdPlatStr,
+			MaterializeInSource: &falseVal,
+			Instances:           []project.PackageInstance{{Name: "fuchsia/third_party/build_only", ID: buildOnlyIID2}},
+		}
+		activePkgs := project.Packages{
+			rolledBuildOnly.Key(): rolledBuildOnly,
+		}
+
+		// A pure rbe-casfs checkout with no prior -output-dir cache data must not
+		// create .jiri_root/packages or .cache.lock during FetchPackages.
+		if err := project.FetchPackages(rbeCtx, activePkgs, 5); err != nil {
+			t.Fatalf("FetchPackages on fresh rbe-casfs checkout failed: %v", err)
+		}
+		if _, err := os.Stat(rbeCheckout.PackageCacheDir()); !os.IsNotExist(err) {
+			t.Errorf("expected fresh rbe-casfs checkout not to create %s, got err=%v", rbeCheckout.PackageCacheDir(), err)
+		}
+
+		rbeOut := filepath.Join(t.TempDir(), "rbe-output-mirror")
+		if err := project.FetchPackagePaths(rbeCtx, []string{"prebuilt/third_party/build_only/bin/tool", "prebuilt/nested/parent/child/child.txt"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+			OutputDir:       rbeOut,
+		}); err != nil {
+			t.Fatalf("FetchPackagePaths with OutputDir on rbe-casfs checkout failed: %v", err)
+		}
+		got, err := os.ReadFile(filepath.Join(rbeOut, "prebuilt", "third_party", "build_only", "bin", "tool"))
+		if err != nil || string(got) != "#!/bin/sh\necho tool-v1\n" {
+			t.Errorf("expected physical file contents in rbe-casfs OutputDir, got %q (err=%v)", string(got), err)
+		}
+
+		// Simulate a CIPD symlink-mode .cipd/pkgs slot with a 0555 subdirectory
+		// for buildOnlyIID to ensure partial pruning cleans it without EACCES leaks.
+		cipdSlotDir := filepath.Join(rbeCheckout.PackageCacheDir(), ".cipd", "pkgs", "0")
+		cipdRODir := filepath.Join(cipdSlotDir, buildOnlyIID, "ro_sub")
+		if err := os.MkdirAll(cipdRODir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cipdSlotDir, "description.json"), []byte(`{"package_name":"fuchsia/third_party/build_only"}`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cipdRODir, "payload.txt"), []byte("payload"), 0444); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(cipdRODir, 0555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(cipdRODir, 0755) })
+
+		// Register a sibling worktree that still references childIID (while the
+		// active checkout's activePkgs only has rolledBuildOnly).
+		wtKeepRoot := filepath.Join(rbeCheckout.WorktreesDir(), "wt_keep")
+		if err := os.MkdirAll(filepath.Join(wtKeepRoot, jiri.RootMetaDir), 0755); err != nil {
+			t.Fatal(err)
+		}
+		wtKeepManifest := fmt.Sprintf(`<manifest version="1.1">
+  <packages>
+    <package name="fuchsia/nested/child" version="git_revision:5" path="prebuilt/nested/parent/child" platforms="%s" materialize-in-source="false">
+      <instance name="fuchsia/nested/child" id="%s"></instance>
+    </package>
+  </packages>
+</manifest>
+`, cipdPlatStr, childIID)
+		if err := os.WriteFile(filepath.Join(wtKeepRoot, jiri.JiriManifestFile), []byte(wtKeepManifest), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		// While .cache.lock is held by a concurrent fetch-package -output-dir,
+		// FetchPackages must treat pruning lock contention as non-fatal.
+		unlock, err := project.AcquireCacheLock(rbeCheckout.PackageCacheDir())
+		if err != nil {
+			t.Fatalf("AcquireCacheLock failed: %v", err)
+		}
+		if err := project.FetchPackages(rbeCtx, activePkgs, 5); err != nil {
+			unlock()
+			t.Fatalf("FetchPackages(rbe-casfs) with held cache lock should succeed, got: %v", err)
+		}
+		rbeCache := project.NewPackageCache(rbeCheckout.PackageCacheDir())
+		if !rbeCache.InstanceExists(project.PackageCacheInstance{InstanceID: buildOnlyIID}) {
+			unlock()
+			t.Errorf("expected locked cache not to be modified during contention")
+		}
+		unlock()
+
+		// FetchPackages hits the rbe-casfs fast path (all packages are build-only),
+		// prunes rolled buildOnlyIID and its read-only .cipd/pkgs slot, and retains
+		// childIID referenced by the sibling worktree.
+		if err := project.FetchPackages(rbeCtx, activePkgs, 5); err != nil {
+			t.Fatalf("FetchPackages(rbe-casfs) pruning failed: %v", err)
+		}
+		if rbeCache.InstanceExists(project.PackageCacheInstance{InstanceID: buildOnlyIID}) {
+			t.Errorf("expected rolled instance %s to be pruned from rbe-casfs local cache", buildOnlyIID)
+		}
+		if _, err := os.Stat(cipdSlotDir); !os.IsNotExist(err) {
+			t.Errorf("expected read-only .cipd/pkgs slot %s to be removed, got err=%v", cipdSlotDir, err)
+		}
+		if !rbeCache.InstanceExists(project.PackageCacheInstance{InstanceID: childIID}) {
+			t.Errorf("expected sibling-worktree instance %s to be retained in rbe-casfs local cache", childIID)
+		}
+
+		// Once the sibling worktree no longer references childIID (len(keepIDs) == 0),
+		// FetchPackages resets the local cache while keeping the format version file.
+		if err := os.RemoveAll(wtKeepRoot); err != nil {
+			t.Fatal(err)
+		}
+		if err := project.FetchPackages(rbeCtx, activePkgs, 5); err != nil {
+			t.Fatalf("FetchPackages(rbe-casfs) full cache reset failed: %v", err)
+		}
+		if rbeCache.InstanceExists(project.PackageCacheInstance{InstanceID: childIID}) {
+			t.Errorf("expected unreferenced instance %s to be pruned on full cache reset", childIID)
+		}
+		if _, err := os.Stat(filepath.Join(rbeCache.Root(), project.PackageCacheFormatVersionFileName)); err != nil {
+			t.Errorf("expected format version file to remain after rbe-casfs cache reset, got %v", err)
+		}
+	})
+
+	// 8. OutputDir validation rejects checkout root (even through symlinks), ancestors,
+	// protected checkout directories (.jiri_root, .git, prebuilt), worktree parent
+	// protected dirs, external package cache, dangling symlinks, whitespace-only values,
+	// non-directory paths, symlink escapes on warm hits, and non-empty unstamped dirs
+	// (failing before downloading on a cold cache).
+	t.Run("validates OutputDir safety boundaries and fails before downloading on dirty dirs", func(t *testing.T) {
+		coldCtx := xtest.NewContext(t)
+		coldCheckout := jiri.CheckoutFromContext(coldCtx)
+		extCacheDir := filepath.Join(t.TempDir(), "ext_pkg_cache")
+		wtParentRoot := t.TempDir()
+		coldCheckout.WorktreeParentRoot = wtParentRoot
+		if err := coldCheckout.ApplyConfig(&jiri.Config{
+			PackageCachePath: extCacheDir,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		uhDir := filepath.Join(coldCheckout.Root, jiri.RootMetaDir, "update_history")
+		if err := os.MkdirAll(uhDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(uhDir, "latest"), []byte(makeSnapshot(buildOnlyIID)), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		symlinkParent := t.TempDir()
+		symlinkWsRoot := filepath.Join(symlinkParent, "ws-link")
+		if err := os.Symlink(coldCheckout.Root, symlinkWsRoot); err != nil {
+			t.Fatal(err)
+		}
+		regFile := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(regFile, []byte("file"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		danglingLink := filepath.Join(t.TempDir(), "dangling-out")
+		if err := os.Symlink(filepath.Join(t.TempDir(), "missing-target"), danglingLink); err != nil {
+			t.Fatal(err)
+		}
+
+		badDirs := []string{
+			"   ",
+			coldCheckout.Root,
+			symlinkWsRoot,
+			filepath.Dir(coldCheckout.Root),
+			filepath.Join(coldCheckout.Root, jiri.RootMetaDir),
+			filepath.Join(coldCheckout.Root, jiri.RootMetaDir, "tmp_stage"),
+			filepath.Join(symlinkWsRoot, jiri.RootMetaDir, "tmp_stage"),
+			filepath.Join(coldCheckout.Root, ".git"),
+			filepath.Join(coldCheckout.Root, "prebuilt"),
+			filepath.Join(coldCheckout.Root, "prebuilt", "third_party", "build_only"),
+			filepath.Join(symlinkWsRoot, "prebuilt", "third_party", "build_only"),
+			extCacheDir,
+			filepath.Join(extCacheDir, "sub"),
+			filepath.Join(wtParentRoot, jiri.RootMetaDir),
+			filepath.Join(wtParentRoot, ".git"),
+			filepath.Join(wtParentRoot, "prebuilt"),
+			regFile,
+			danglingLink,
+		}
+		fetchCalls.Store(0)
+		for _, bad := range badDirs {
+			err := project.FetchPackagePaths(coldCtx, []string{"prebuilt/third_party/build_only/bin/tool"}, 5, project.PrebuiltProviderOptions{
+				InstanceFetcher: mockFetcher,
+				OutputDir:       bad,
+			})
+			if err == nil {
+				t.Errorf("expected OutputDir %q to be rejected, got nil", bad)
+			}
+		}
+
+		// Non-empty unstamped destination directory must fail BEFORE downloading on a cold cache.
+		dirtyStage := t.TempDir()
+		dirtyDest := filepath.Join(dirtyStage, "prebuilt", "third_party", "build_only")
+		if err := os.MkdirAll(dirtyDest, 0755); err != nil {
+			t.Fatal(err)
+		}
+		userFile := filepath.Join(dirtyDest, "precious.txt")
+		if err := os.WriteFile(userFile, []byte("keep-me"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		err := project.FetchPackagePaths(coldCtx, []string{"prebuilt/third_party/build_only/bin/tool"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+			OutputDir:       dirtyStage,
+		})
+		if err == nil || !strings.Contains(err.Error(), "non-empty unstamped") {
+			t.Fatalf("expected non-empty unstamped error, got %v", err)
+		}
+		if got := fetchCalls.Load(); got != 0 {
+			t.Errorf("expected dirty destination rejection before CIPD download (0 fetch calls), got %d", got)
+		}
+		if got, readErr := os.ReadFile(userFile); readErr != nil || string(got) != "keep-me" {
+			t.Errorf("expected user file %s to remain untouched, got %q (err=%v)", userFile, string(got), readErr)
+		}
+
+		// Pre-existing regular file at <outputDir>/<dest.RelPath> is rejected before download.
+		fileDestStage := t.TempDir()
+		fileDestPath := filepath.Join(fileDestStage, "prebuilt", "third_party", "build_only")
+		if err := os.MkdirAll(filepath.Dir(fileDestPath), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(fileDestPath, []byte("blocker"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := project.FetchPackagePaths(coldCtx, []string{"prebuilt/third_party/build_only/bin/tool"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+			OutputDir:       fileDestStage,
+		}); err == nil || !strings.Contains(err.Error(), "not a directory") {
+			t.Fatalf("expected non-directory destination error, got %v", err)
+		}
+		if got := fetchCalls.Load(); got != 0 {
+			t.Errorf("expected non-directory destination rejection before CIPD download, got %d calls", got)
+		}
+
+		// Intermediate symlink <outputDir>/prebuilt -> <wsRoot>/prebuilt is rejected even when
+		// <wsRoot>/prebuilt already contains an up-to-date stamped destination.
+		if err := project.FetchPackagePaths(coldCtx, []string{"prebuilt/third_party/in_source/in_source.txt"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+		}); err != nil {
+			t.Fatalf("setup in-source fetch failed: %v", err)
+		}
+		escapeStage := t.TempDir()
+		if err := os.Symlink(filepath.Join(coldCheckout.Root, "prebuilt"), filepath.Join(escapeStage, "prebuilt")); err != nil {
+			t.Fatal(err)
+		}
+		if err := project.FetchPackagePaths(coldCtx, []string{"prebuilt/third_party/in_source/in_source.txt"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+			OutputDir:       escapeStage,
+		}); err == nil {
+			t.Errorf("expected symlink escape <outputDir>/prebuilt -> <wsRoot>/prebuilt to be rejected even on warm hit")
+		}
+
+		// Pre-created empty destination directory and checkout-internal out/ staging dir are allowed.
+		outStage := filepath.Join(coldCheckout.Root, "out", "default", "cipd_stage")
+		if err := os.MkdirAll(filepath.Join(outStage, "prebuilt", "third_party", "build_only"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := project.FetchPackagePaths(coldCtx, []string{"prebuilt/third_party/build_only/bin/tool"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+			OutputDir:       outStage,
+		}); err != nil {
+			t.Fatalf("expected checkout/out staging dir with empty dest to succeed, got %v", err)
+		}
+
+		// Default Jiri worktree rooted under <parent>/.jiri_root/worktrees/wt1 must
+		// allow staging under <wt1>/out/... while still rejecting parent .jiri_root,
+		// sibling worktrees, parent .git/prebuilt, and wt1's own protected dirs.
+		defaultWtParent := t.TempDir()
+		wt1Root := filepath.Join(defaultWtParent, jiri.DefaultWorktreesDir, "wt1")
+		if err := os.MkdirAll(filepath.Join(wt1Root, jiri.RootMetaDir, "update_history"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wt1Root, jiri.RootMetaDir, "update_history", "latest"), []byte(makeSnapshot(buildOnlyIID)), 0644); err != nil {
+			t.Fatal(err)
+		}
+		wt1Checkout := &jiri.Checkout{
+			Root:               wt1Root,
+			Cwd:                wt1Root,
+			WorktreeParentRoot: defaultWtParent,
+			Jobs:               jiri.DefaultJobs,
+			Attempts:           1,
+		}
+		wt1Ctx := jiri.WithCheckout(coldCtx, wt1Checkout)
+
+		wt1OutStage := filepath.Join(wt1Root, "out", "default", "cipd_stage")
+		if err := project.FetchPackagePaths(wt1Ctx, []string{"prebuilt/third_party/build_only/bin/tool"}, 5, project.PrebuiltProviderOptions{
+			InstanceFetcher: mockFetcher,
+			OutputDir:       wt1OutStage,
+		}); err != nil {
+			t.Fatalf("expected default worktree out/ staging dir %q to succeed, got %v", wt1OutStage, err)
+		}
+		if _, err := os.Stat(filepath.Join(wt1OutStage, "prebuilt", "third_party", "build_only", "bin", "tool")); err != nil {
+			t.Errorf("expected tool in default worktree out/ stage: %v", err)
+		}
+		wt1BadDirs := []string{
+			defaultWtParent,
+			filepath.Join(defaultWtParent, jiri.RootMetaDir),
+			filepath.Join(defaultWtParent, jiri.RootMetaDir, "packages"),
+			filepath.Join(defaultWtParent, jiri.RootMetaDir, "tmp_stage"),
+			filepath.Join(defaultWtParent, jiri.DefaultWorktreesDir, "wt2", "out"),
+			filepath.Join(defaultWtParent, ".git"),
+			filepath.Join(defaultWtParent, "prebuilt"),
+			wt1Root,
+			filepath.Join(wt1Root, jiri.RootMetaDir),
+			filepath.Join(wt1Root, ".git"),
+			filepath.Join(wt1Root, "prebuilt"),
+		}
+		for _, bad := range wt1BadDirs {
+			if err := project.FetchPackagePaths(wt1Ctx, []string{"prebuilt/third_party/build_only/bin/tool"}, 5, project.PrebuiltProviderOptions{
+				InstanceFetcher: mockFetcher,
+				OutputDir:       bad,
+			}); err == nil {
+				t.Errorf("expected worktree OutputDir %q to be rejected, got nil", bad)
+			}
+		}
+	})
+}

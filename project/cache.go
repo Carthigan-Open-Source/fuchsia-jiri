@@ -6,14 +6,17 @@ package project
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/cipd"
 	"go.fuchsia.dev/jiri/log"
 )
 
@@ -51,7 +54,170 @@ func RunUnifiedPackageCachePipeline(ctx context.Context, activePkgs Packages, fe
 	if err != nil {
 		return err
 	}
-	return provider.EnsureDestinations(ctx, checkout.Root, dests, fetchTimeout)
+	if err := provider.EnsureDestinations(ctx, checkout.Root, dests, fetchTimeout); err != nil {
+		return err
+	}
+	if checkout != nil && checkout.PrebuiltProvider == "rbe-casfs" {
+		return pruneRBECasfsLocalPackageCache(ctx, checkout, activePkgs)
+	}
+	return nil
+}
+
+// pruneRBECasfsLocalPackageCache prunes stale instances from .jiri_root/packages
+// in rbe-casfs checkouts when prior -output-dir extractions populated the local
+// CIPD package cache. If the cache directory does not exist or contains no
+// cached data, it returns immediately without creating .jiri_root/packages.
+func pruneRBECasfsLocalPackageCache(ctx context.Context, checkout *jiri.Checkout, activePkgs Packages) error {
+	if checkout == nil || checkout.PackageCacheDir() == "" {
+		return nil
+	}
+	cache := NewPackageCache(checkout.PackageCacheDir())
+	if !cache.hasCachedData() {
+		return nil
+	}
+	unlock, err := cache.Lock()
+	if err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			log.Debugf(ctx, "Skipping rbe-casfs local package cache pruning while package cache lock is held: %v", err)
+			return nil
+		}
+		return err
+	}
+	defer unlock()
+	if !cache.hasCachedData() {
+		return nil
+	}
+
+	entries, err := os.ReadDir(filepath.Join(cache.Root(), "instances"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return cache.reset()
+		}
+		return err
+	}
+	cachedIDs := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			cachedIDs[e.Name()] = true
+		}
+	}
+	if len(cachedIDs) == 0 {
+		return cache.reset()
+	}
+
+	mainRoot := checkout.Root
+	if checkout.WorktreeParentRoot != "" {
+		mainRoot = checkout.WorktreeParentRoot
+	}
+	worktrees, err := WorktreeList(ctx)
+	if err != nil {
+		return err
+	}
+	roots := []string{mainRoot}
+	roots = append(roots, worktrees...)
+	if !slices.Contains(roots, checkout.Root) {
+		roots = append(roots, checkout.Root)
+	}
+	workspaces, loadErrs := loadWorkspacePackages(ctx, roots, activePkgs)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	keepIDs := make(map[string]bool)
+	var installedPkgNames map[string]bool
+	for i := range roots {
+		if loadErrs[i] != nil {
+			if _, statErr := os.Stat(roots[i]); statErr == nil {
+				// Live worktree failed to load; defer opportunistic pruning rather
+				// than deleting cached instances that the worktree may still need.
+				log.Warningf(ctx, "Skipping rbe-casfs local package cache pruning because workspace %s could not be loaded: %v", roots[i], loadErrs[i])
+				return nil
+			}
+			log.Warningf(ctx, "%v", loadErrs[i])
+			continue
+		}
+		ws := workspaces[i]
+		if ws == nil {
+			continue
+		}
+		candidatePkgs := make(Packages)
+		for k, pkg := range ws.pkgs {
+			if len(pkg.Instances) > 0 {
+				for _, inst := range pkg.Instances {
+					if cachedIDs[inst.ID] {
+						keepIDs[inst.ID] = true
+					}
+				}
+			} else if cipd.IsInstanceID(pkg.Version) {
+				if cachedIDs[pkg.Version] {
+					keepIDs[pkg.Version] = true
+				}
+			} else {
+				if installedPkgNames == nil {
+					installed := cache.InstalledInstances()
+					installedPkgNames = make(map[string]bool, len(installed))
+					for _, inst := range installed {
+						installedPkgNames[inst.Name] = true
+					}
+				}
+				if len(installedPkgNames) == 0 {
+					continue
+				}
+				expandedNames, resolveErr := cipd.ResolvePlatforms(pkg.Name, []cipd.Platform{cipd.CurrentPlatform})
+				if resolveErr != nil {
+					return resolveErr
+				}
+				for _, name := range expandedNames {
+					if installedPkgNames[name] {
+						candidatePkgs[k] = pkg
+						break
+					}
+				}
+			}
+		}
+		if len(candidatePkgs) > 0 {
+			if !ws.active {
+				var aclErr error
+				candidatePkgs, _, aclErr = candidatePkgs.FilterACL(ctx)
+				if aclErr != nil {
+					log.Warningf(ctx, "Skipping rbe-casfs local package cache pruning: failed to filter package ACLs for worktree %s: %v", roots[i], aclErr)
+					return nil
+				}
+				if len(candidatePkgs) == 0 {
+					continue
+				}
+			}
+			resolvedDests, resolveErr := collectWorkspaceDestinations(jiri.WithCheckout(ctx, ws.checkout), candidatePkgs)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			for _, wd := range resolvedDests {
+				for _, inst := range wd.Instances {
+					if cachedIDs[inst.InstanceID] {
+						keepIDs[inst.InstanceID] = true
+					}
+				}
+			}
+		}
+	}
+
+	if len(keepIDs) == 0 {
+		return cache.reset()
+	}
+	for instID := range cachedIDs {
+		if keepIDs[instID] {
+			continue
+		}
+		if err := cache.removeCIPDPkgForInstance(instID); err != nil {
+			return err
+		}
+		instDir := filepath.Join(cache.Root(), "instances", instID)
+		makeDirectoriesWritable(instDir)
+		if err := os.RemoveAll(instDir); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // cleanLegacyPackageState detects legacy unmigrated checkout or cache states

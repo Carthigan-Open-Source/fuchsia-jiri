@@ -1034,6 +1034,9 @@ func FetchPackages(ctx context.Context, pkgs Packages, fetchTimeout uint) error 
 						return err
 					}
 				}
+				if err := pruneRBECasfsLocalPackageCache(ctx, checkout, pkgs); err != nil {
+					return err
+				}
 				if err := garbageCollectObsoletePrebuilt(ctx, pkgs); err != nil {
 					return err
 				}

@@ -345,10 +345,11 @@ func validateOverrideOutputDir(wsRoot, candidate string, extraProtectedDirs ...s
 	}
 
 	protected := make([]string, 0, 12+2*len(extraProtectedDirs))
+	var wsRoots []string
 	if wsRoot != "" {
 		cleanWsRoot := filepath.Clean(wsRoot)
 		canonWsRoot := canonicalizePath(cleanWsRoot)
-		wsRoots := []string{canonWsRoot}
+		wsRoots = append(wsRoots, canonWsRoot)
 		if cleanWsRoot != canonWsRoot {
 			wsRoots = append(wsRoots, cleanWsRoot)
 		}
@@ -381,8 +382,24 @@ func validateOverrideOutputDir(wsRoot, candidate string, extraProtectedDirs ...s
 			protected = append(protected, cleanExtra)
 		}
 	}
+	isAllowedWorktreeAncestorProt := func(prot, out string) bool {
+		// Default Jiri worktrees reside under <WorktreeParentRoot>/.jiri_root/worktrees/<name>.
+		// When WorktreeParentRoot/.jiri_root is passed in extraProtectedDirs, it is a strict
+		// ancestor of wsRoot itself; allow staging strictly inside wsRoot (e.g. <worktree>/out/...)
+		// while still rejecting wsRoot's own protected dirs, parent .jiri_root siblings/cache,
+		// and other worktrees.
+		for _, root := range wsRoots {
+			if isStrictAncestor(prot, root) && isStrictAncestor(root, out) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, prot := range protected {
 		for _, out := range outCandidates {
+			if isAllowedWorktreeAncestorProt(prot, out) {
+				continue
+			}
 			if out == prot || isStrictAncestor(prot, out) || isStrictAncestor(out, prot) {
 				return fmt.Errorf("invalid output directory %q: must not overlap protected checkout directory %q", candidate, prot)
 			}

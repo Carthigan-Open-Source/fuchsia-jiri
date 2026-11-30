@@ -602,4 +602,103 @@ func TestFetchPackageMaterialization(t *testing.T) {
 			t.Errorf("expected %s to exist after umbrella fetch-package, got %v", qemuBin, err)
 		}
 	})
+
+	t.Run("supports -output-dir as checkout-mirror root and enforces materialize-in-source=false", func(t *testing.T) {
+		root := t.TempDir()
+		updateHistoryDir := filepath.Join(root, jiri.RootMetaDir, "update_history")
+		if err := os.MkdirAll(updateHistoryDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		buildOnlySnapshot := fmt.Sprintf(`<manifest version="1.1">
+  <packages>
+    <package name="fuchsia/third_party/edk2" version="git_revision:edk2" path="prebuilt/third_party/edk2" platforms="%s" materialize-in-source="false">
+      <instance name="fuchsia/third_party/edk2" id="%s"></instance>
+    </package>
+    <package name="fuchsia/third_party/qemu/${platform}" version="git_revision:qemu" path="prebuilt/third_party/qemu/{{.OS}}-{{.Arch}}" platforms="%s" materialize-in-source="false">
+      <instance name="fuchsia/third_party/qemu/%s" id="%s"></instance>
+    </package>
+  </packages>
+</manifest>
+`, cipdPlatStr, edk2IID, cipdPlatStr, cipdPlatStr, qemuIID)
+		if err := os.WriteFile(filepath.Join(updateHistoryDir, "latest"), []byte(buildOnlySnapshot), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		reqPkg := "prebuilt/third_party/edk2"
+		// 1. Calling fetch-package without -output-dir on a materialize-in-source="false" package fails.
+		status, _, stderr := runFetchPkg(t, root, root, []string{reqPkg})
+		if status == subcommands.ExitSuccess {
+			t.Fatalf("expected failure when fetching materialize-in-source=false package without -output-dir")
+		}
+		if !strings.Contains(stderr, `materialize-in-source="false"`) {
+			t.Errorf("expected materialize-in-source=\"false\" error on stderr, got %q", stderr)
+		}
+
+		// 2. Explicitly passing an empty or whitespace-only -output-dir fails even when
+		// JIRI_ON_DEMAND_PACKAGES is disabled.
+		for _, badOut := range []string{"", "   "} {
+			status, _, stderr = runFetchPkgWithVars(t, root, root, []string{"-output-dir", badOut, reqPkg}, map[string]string{
+				"JIRI_ON_DEMAND_PACKAGES": "0",
+			})
+			if status == subcommands.ExitSuccess {
+				t.Fatalf("expected failure for explicit -output-dir=%q, got ExitSuccess", badOut)
+			}
+			if !strings.Contains(stderr, "invalid output directory") {
+				t.Errorf("expected invalid output directory error for -output-dir=%q, got %q", badOut, stderr)
+			}
+		}
+
+		// 3. Calling fetch-package with -output-dir works even when JIRI_ON_DEMAND_PACKAGES is disabled/unset,
+		// and mirrors checkout-relative paths under outDir (<outDir>/<path>) without touching root/prebuilt.
+		for _, envVal := range []string{"", "0"} {
+			outDir := filepath.Join(t.TempDir(), "stage-mirror")
+			status, _, stderr = runFetchPkgWithVars(t, root, root, []string{"-output-dir", outDir, reqPkg}, map[string]string{
+				"JIRI_ON_DEMAND_PACKAGES": envVal,
+			})
+			if status != subcommands.ExitSuccess {
+				t.Fatalf("fetch-package -output-dir with JIRI_ON_DEMAND_PACKAGES=%q failed: status=%v stderr=%s", envVal, status, stderr)
+			}
+			expectedFile := filepath.Join(outDir, "prebuilt", "third_party", "edk2", "qemu-x64", "OVMF_CODE.fd")
+			if _, err := os.Stat(expectedFile); err != nil {
+				t.Errorf("expected %s inside -output-dir: %v", expectedFile, err)
+			}
+			if _, err := os.Stat(filepath.Join(root, reqPkg)); !os.IsNotExist(err) {
+				t.Errorf("expected source tree %s not to exist when -output-dir is used, got %v", reqPkg, err)
+			}
+		}
+
+		// 4. Relative -output-dir resolves against workingDir (e.g. out/default).
+		buildDir := filepath.Join(root, "out", "default")
+		if err := os.MkdirAll(buildDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		status, _, stderr = runFetchPkgWithVars(t, root, buildDir, []string{"-output-dir", "./rel-stage", reqPkg}, map[string]string{
+			"JIRI_ON_DEMAND_PACKAGES": "",
+		})
+		if status != subcommands.ExitSuccess {
+			t.Fatalf("relative -output-dir fetch-package failed: status=%v stderr=%s", status, stderr)
+		}
+		if _, err := os.Stat(filepath.Join(buildDir, "rel-stage", "prebuilt", "third_party", "edk2", "qemu-x64", "OVMF_CODE.fd")); err != nil {
+			t.Errorf("expected file under relative -output-dir: %v", err)
+		}
+
+		// 5. Calling fetch-package with -output-dir and multiple prebuilt paths materializes each at <outDir>/<path>.
+		multiOutDir := filepath.Join(t.TempDir(), "multi-stage")
+		edk2File := "prebuilt/third_party/edk2/qemu-x64/OVMF_CODE.fd"
+		qemuFile := filepath.Join("prebuilt", "third_party", "qemu", platSubdir, "bin", "qemu-system-x86_64")
+		status, _, stderr = runFetchPkgWithVars(t, root, root, []string{"-output-dir", multiOutDir, edk2File, qemuFile}, map[string]string{
+			"JIRI_ON_DEMAND_PACKAGES": "",
+		})
+		if status != subcommands.ExitSuccess {
+			t.Fatalf("multi-path fetch-package -output-dir failed: status=%v stderr=%s", status, stderr)
+		}
+		for _, rel := range []string{edk2File, qemuFile} {
+			if _, err := os.Stat(filepath.Join(multiOutDir, rel)); err != nil {
+				t.Errorf("expected %s inside multi-path -output-dir: %v", rel, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(root, "prebuilt")); !os.IsNotExist(err) {
+			t.Errorf("expected source tree prebuilt/ not to exist when -output-dir is used, got %v", err)
+		}
+	})
 }

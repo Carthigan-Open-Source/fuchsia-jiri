@@ -29,6 +29,7 @@ type PrebuiltProviderOptions struct {
 	SetXattr         func(path, attr string, data []byte) error
 	FullCheckoutSync bool
 	FullSyncPackages Packages
+	OutputDir        string
 }
 
 // PrebuiltProvider abstracts the backend strategy used to materialize prebuilt
@@ -133,6 +134,30 @@ func (p *CIPDPrebuiltProvider) EnsureDestinations(ctx context.Context, wsRoot st
 			}
 		}
 	} else {
+		var validatedOutOfDateOverrideAncestors []string
+		for _, wave := range PartitionDestinationsByAncestry(dests) {
+			for _, dest := range wave {
+				if err := dest.validatePath(wsRoot, p.cache.Root()); err != nil {
+					return fmt.Errorf("failed to validate destination %s: %w", dest.RelPath, err)
+				}
+				if dest.OverrideAbsDir != "" && !dest.IsUpToDate(wsRoot, p.cache) {
+					destDir := dest.AbsDir(wsRoot)
+					underValidatedAncestor := false
+					for _, anc := range validatedOutOfDateOverrideAncestors {
+						if isStrictAncestor(anc, destDir) {
+							underValidatedAncestor = true
+							break
+						}
+					}
+					if !underValidatedAncestor {
+						if err := checkSafeToCleanOverrideDir(destDir, dest.RelPath); err != nil {
+							return fmt.Errorf("failed to link destination %s: %w", dest.RelPath, err)
+						}
+					}
+					validatedOutOfDateOverrideAncestors = append(validatedOutOfDateOverrideAncestors, destDir)
+				}
+			}
+		}
 		var missing []PackageCacheInstance
 		seenMissing := make(map[string]bool)
 		for _, dest := range dests {
@@ -286,6 +311,12 @@ func NewPrebuiltProvider(checkout *jiri.Checkout, opts PrebuiltProviderOptions, 
 	providerName := "cipd"
 	if checkout != nil && checkout.PrebuiltProvider != "" {
 		providerName = checkout.PrebuiltProvider
+	}
+	if strings.TrimSpace(opts.OutputDir) != "" && providerName == "rbe-casfs" {
+		// -output-dir extracts standalone physical files outside the checkout
+		// source tree (e.g., into a Bazel or GN output directory on local disk
+		// or tmpfs where casfs.ari_size virtual inodes are unsupported).
+		providerName = "cipd"
 	}
 
 	switch providerName {

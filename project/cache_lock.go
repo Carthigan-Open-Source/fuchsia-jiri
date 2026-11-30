@@ -51,7 +51,7 @@ func AcquireCacheLock(cacheRoot string) (unlock func(), err error) {
 	// Non-blocking exclusive lock
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, fmt.Errorf("another Jiri process is currently synchronizing the package cache (lock held at %s); please wait and retry (error: %v)", lockPath, err)
+		return nil, fmt.Errorf("another Jiri process is currently synchronizing the package cache (lock held at %s); please wait and retry (error: %w)", lockPath, err)
 	}
 	return unlockCacheLockFile(f), nil
 }

@@ -21,6 +21,10 @@ import (
 // (such as "prebuilt/third_party/jq/linux-x64/bin/jq" or
 // "prebuilt/third_party/qemu/linux-x64") against the checkout's manifest and
 // materializes the corresponding WorkspaceDestinations on demand.
+//
+// When opts.OutputDir is non-empty, opts.OutputDir acts as a checkout-mirror
+// root and each matched destination is materialized at
+// filepath.Join(opts.OutputDir, dest.RelPath) instead of inside checkout.Root.
 func FetchPackagePaths(ctx context.Context, relPaths []string, fetchTimeout uint, opts PrebuiltProviderOptions) error {
 	checkout := jiri.CheckoutFromContext(ctx)
 	if checkout == nil || checkout.Root == "" {
@@ -43,7 +47,52 @@ func FetchPackagePaths(ctx context.Context, relPaths []string, fetchTimeout uint
 		}
 	}
 
-	matched, err := resolvePackagesForFetchPackage(ctx, checkout, cleanedPaths, true)
+	rawOutputDir := opts.OutputDir
+	outputDir := strings.TrimSpace(rawOutputDir)
+	if rawOutputDir != "" && outputDir == "" {
+		return fmt.Errorf("invalid output directory %q: path must not be empty", rawOutputDir)
+	}
+	var extraProtected []string
+	if outputDir != "" {
+		if !filepath.IsAbs(outputDir) {
+			absOut, err := filepath.Abs(outputDir)
+			if err != nil {
+				return fmt.Errorf("failed to resolve output directory %q: %w", outputDir, err)
+			}
+			outputDir = absOut
+		}
+		outputDir = filepath.Clean(outputDir)
+		if cacheDir := checkout.PackageCacheDir(); cacheDir != "" {
+			extraProtected = append(extraProtected, cacheDir)
+		}
+		if checkout.WorktreeParentRoot != "" {
+			extraProtected = append(extraProtected,
+				filepath.Join(checkout.WorktreeParentRoot, jiri.RootMetaDir),
+				filepath.Join(checkout.WorktreeParentRoot, ".git"),
+				filepath.Join(checkout.WorktreeParentRoot, "prebuilt"),
+			)
+		}
+		if err := validateOverrideOutputDir(checkout.Root, outputDir, extraProtected...); err != nil {
+			return err
+		}
+		if fi, err := os.Stat(outputDir); err == nil {
+			if !fi.IsDir() {
+				return fmt.Errorf("invalid output directory %q: path exists and is not a directory", rawOutputDir)
+			}
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("invalid output directory %q: %w", rawOutputDir, err)
+		} else if lfi, lErr := os.Lstat(outputDir); lErr == nil && lfi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("invalid output directory %q: dangling symlink", rawOutputDir)
+		}
+		opts.OutputDir = outputDir
+	}
+
+	targetRoot := checkout.Root
+	if outputDir != "" {
+		targetRoot = outputDir
+	}
+
+	matched, err := resolvePackagesForFetchPackage(ctx, checkout, targetRoot, cleanedPaths, outputDir == "")
 	if err != nil {
 		return err
 	}
@@ -99,9 +148,13 @@ func FetchPackagePaths(ctx context.Context, relPaths []string, fetchTimeout uint
 	// skip the network RPC in FilterACL. Skip this fast path when an in-source
 	// request includes materialize-in-source="false" packages so those are
 	// always rejected (or ACL-filtered) rather than satisfied by stale files.
-	if needsACLFilter && allPackagesPinned(subsetPkgs) && !hasUnmaterialized {
-		if candidateDests, destErr := collectDestsWithRequiredPaths(ctx, subsetPkgs, cleanedPaths); destErr == nil && areAllDestsUpToDate(candidateDests) {
-			return finalizeUpToDateFetch(ctx, checkout.Root, provider.Name(), opts.RBEClient, cleanedPaths, false, matched.skippedBuildOnlyByReq)
+	if needsACLFilter && allPackagesPinned(subsetPkgs) && (outputDir != "" || !hasUnmaterialized) {
+		candidateDests, destErr := collectDestsWithRequiredPaths(ctx, checkout.Root, subsetPkgs, cleanedPaths, outputDir, extraProtected)
+		if destErr != nil && outputDir != "" {
+			return destErr
+		}
+		if destErr == nil && areAllDestsUpToDate(candidateDests) {
+			return finalizeUpToDateFetch(ctx, targetRoot, provider.Name(), opts.RBEClient, cleanedPaths, false, matched.skippedBuildOnlyByReq)
 		}
 	}
 
@@ -133,15 +186,17 @@ func FetchPackagePaths(ctx context.Context, relPaths []string, fetchTimeout uint
 		}
 	}
 
-	if unmatPkg, ok := firstUnmaterializedPackage(subsetPkgs); ok {
-		relPath, err := unmatPkg.ResolvePath()
-		if err != nil || relPath == "" {
-			relPath = unmatPkg.Path
+	if outputDir == "" {
+		if unmatPkg, ok := firstUnmaterializedPackage(subsetPkgs); ok {
+			relPath, err := unmatPkg.ResolvePath()
+			if err != nil || relPath == "" {
+				relPath = unmatPkg.Path
+			}
+			return fmt.Errorf("package %q at %q has materialize-in-source=\"false\"; use -output-dir to extract it outside the source tree", unmatPkg.Name, relPath)
 		}
-		return fmt.Errorf("package %q at %q has materialize-in-source=\"false\" and cannot be materialized in the source tree", unmatPkg.Name, relPath)
 	}
 
-	dests, err := collectDestsWithRequiredPaths(ctx, subsetPkgs, cleanedPaths)
+	dests, err := collectDestsWithRequiredPaths(ctx, checkout.Root, subsetPkgs, cleanedPaths, outputDir, extraProtected)
 	if err != nil {
 		return err
 	}
@@ -153,17 +208,17 @@ func FetchPackagePaths(ctx context.Context, relPaths []string, fetchTimeout uint
 	}
 
 	if areAllDestsUpToDate(dests) {
-		return finalizeUpToDateFetch(ctx, checkout.Root, provider.Name(), opts.RBEClient, cleanedPaths, filteredInternal, matched.skippedBuildOnlyByReq)
+		return finalizeUpToDateFetch(ctx, targetRoot, provider.Name(), opts.RBEClient, cleanedPaths, filteredInternal, matched.skippedBuildOnlyByReq)
 	}
 
 	if err := provider.EnsureDestinations(ctx, checkout.Root, dests, fetchTimeout); err != nil {
 		return err
 	}
 
-	return verifyRequiredPaths(checkout.Root, cleanedPaths, true, filteredInternal, matched.skippedBuildOnlyByReq)
+	return verifyRequiredPaths(targetRoot, cleanedPaths, true, filteredInternal, matched.skippedBuildOnlyByReq)
 }
 
-func finalizeUpToDateFetch(ctx context.Context, wsRoot, providerName string, rbeClient RBEClient, cleanedPaths []string, filteredInternal bool, skippedBuildOnly map[string]bool) error {
+func finalizeUpToDateFetch(ctx context.Context, targetRoot, providerName string, rbeClient RBEClient, cleanedPaths []string, filteredInternal bool, skippedBuildOnly map[string]bool) error {
 	if providerName == "rbe-casfs" {
 		if abfsCacheDir := resolveABFSCacheDir(ctx, rbeClient); abfsCacheDir != "" {
 			if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
@@ -171,7 +226,7 @@ func finalizeUpToDateFetch(ctx context.Context, wsRoot, providerName string, rbe
 			}
 		}
 	}
-	return verifyRequiredPaths(wsRoot, cleanedPaths, false, filteredInternal, skippedBuildOnly)
+	return verifyRequiredPaths(targetRoot, cleanedPaths, false, filteredInternal, skippedBuildOnly)
 }
 
 func verifyRequiredPaths(targetRoot string, cleanedPaths []string, afterFetch, filteredInternal bool, skippedBuildOnly map[string]bool) error {
@@ -212,12 +267,20 @@ func firstUnmaterializedPackage(pkgs Packages) (Package, bool) {
 	return best, found
 }
 
-func collectDestsWithRequiredPaths(ctx context.Context, pkgs Packages, cleanedPaths []string) ([]WorkspaceDestination, error) {
+func collectDestsWithRequiredPaths(ctx context.Context, wsRoot string, pkgs Packages, cleanedPaths []string, outputDir string, extraProtected []string) ([]WorkspaceDestination, error) {
 	dests, err := collectWorkspaceDestinations(ctx, pkgs)
 	if err != nil {
 		return nil, err
 	}
 	sep := string(filepath.Separator)
+	if outputDir != "" {
+		for i := range dests {
+			dests[i].OverrideAbsDir = filepath.Join(outputDir, filepath.Clean(dests[i].RelPath))
+			if err := dests[i].validatePath(wsRoot, extraProtected...); err != nil {
+				return nil, err
+			}
+		}
+	}
 	for _, reqPath := range cleanedPaths {
 		bestIdx := -1
 		bestLen := -1
@@ -243,7 +306,7 @@ type fetchPackageMatch struct {
 	skippedBuildOnlyByReq map[string]bool
 }
 
-func resolvePackagesForFetchPackage(ctx context.Context, checkout *jiri.Checkout, relPaths []string, inSourceMode bool) (fetchPackageMatch, error) {
+func resolvePackagesForFetchPackage(ctx context.Context, checkout *jiri.Checkout, targetRoot string, relPaths []string, inSourceMode bool) (fetchPackageMatch, error) {
 	snapshotPath := checkout.UpdateHistoryLatestLink()
 	if _, err := os.Stat(snapshotPath); err != nil && checkout.WorktreeParentRoot != "" {
 		snapshotPath = filepath.Join(checkout.WorktreeParentRoot, jiri.RootMetaDir, "update_history", "latest")
@@ -266,7 +329,7 @@ func resolvePackagesForFetchPackage(ctx context.Context, checkout *jiri.Checkout
 			if err := FilterOptionalProjectsPackages(ctx, checkout.FetchingAttrs, nil, pkgs); err != nil {
 				return fetchPackageMatch{}, err
 			}
-			matched, matchErr := matchPackagesForPaths(checkout.Root, pkgs, relPaths, inSourceMode)
+			matched, matchErr := matchPackagesForPaths(targetRoot, pkgs, relPaths, inSourceMode)
 			if matchErr == nil || manifestStatErr != nil {
 				return matched, matchErr
 			}
@@ -289,7 +352,7 @@ func resolvePackagesForFetchPackage(ctx context.Context, checkout *jiri.Checkout
 	if err := FilterOptionalProjectsPackages(ctx, checkout.FetchingAttrs, manifestProjects, pkgs); err != nil {
 		return fetchPackageMatch{}, err
 	}
-	return matchPackagesForPaths(checkout.Root, pkgs, relPaths, inSourceMode)
+	return matchPackagesForPaths(targetRoot, pkgs, relPaths, inSourceMode)
 }
 
 // matchPackagesForPaths matches each checkout-relative path in relPaths to one
@@ -308,10 +371,10 @@ func resolvePackagesForFetchPackage(ctx context.Context, checkout *jiri.Checkout
 // either a CIPD auth error or the materialize-in-source="false" error.
 //
 // In addition, if any matched destination D has a nested child destination D'
-// that is already materialized on disk under wsRoot, D' is included (excluding
-// materialize-in-source="false" packages when inSourceMode is true) so that
-// re-linking D in an earlier wave does not clobber D'.
-func matchPackagesForPaths(wsRoot string, pkgs Packages, relPaths []string, inSourceMode bool) (fetchPackageMatch, error) {
+// that is already materialized on disk under targetRoot, D' is included
+// (excluding materialize-in-source="false" packages when inSourceMode is true)
+// so that re-linking D in an earlier wave does not clobber D'.
+func matchPackagesForPaths(targetRoot string, pkgs Packages, relPaths []string, inSourceMode bool) (fetchPackageMatch, error) {
 	pkgsByDest := make(map[string][]Package)
 	for _, pkg := range pkgs {
 		plats, err := pkg.GetPlatforms()
@@ -402,11 +465,11 @@ func matchPackagesForPaths(wsRoot string, pkgs Packages, relPaths []string, inSo
 	}
 
 	// Include any nested child destination that already exists on disk under a
-	// matched parent destination so wave-ordered linking preserves the child.
+	// matched parent destination in targetRoot so wave-ordered linking preserves the child.
 	for parentDest := range matchedDests {
 		for candDest, candPkgs := range pkgsByDest {
 			if !matchedDests[candDest] && strings.HasPrefix(candDest, parentDest+sep) {
-				if !NewCacheStamp(filepath.Join(wsRoot, candDest)).Exists() {
+				if !NewCacheStamp(filepath.Join(targetRoot, candDest)).Exists() {
 					continue
 				}
 				for _, pkg := range candPkgs {

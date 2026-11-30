@@ -141,7 +141,9 @@ func (c *PackageCache) Sync(ctx context.Context, ensureFile *CIPDEnsureFile, tim
 			if err == nil {
 				_ = os.RemoveAll(instDir)
 			}
-			c.removeCIPDPkgForInstance(inst.InstanceID)
+			if err := c.removeCIPDPkgForInstance(inst.InstanceID); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -282,25 +284,33 @@ func (c *PackageCache) writeFormatVersion() error {
 // removeCIPDPkgForInstance removes the .cipd/pkgs metadata directory associated
 // with instID. When an instance directory is missing on disk, cleaning up the
 // corresponding CIPD package slot forces CIPD to re-deploy it during ensure.
-func (c *PackageCache) removeCIPDPkgForInstance(instID string) {
+func (c *PackageCache) removeCIPDPkgForInstance(instID string) error {
 	pkgsDir := filepath.Join(c.root, ".cipd", "pkgs")
 	entries, err := os.ReadDir(pkgsDir)
 	if err != nil {
-		return
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
 		pDir := filepath.Join(pkgsDir, entry.Name())
-		descBytes, err := os.ReadFile(filepath.Join(pDir, "description.json"))
-		if err == nil && strings.Contains(string(descBytes), instID) {
-			_ = os.RemoveAll(pDir)
+		matched := false
+		if descBytes, err := os.ReadFile(filepath.Join(pDir, "description.json")); err == nil && strings.Contains(string(descBytes), instID) {
+			matched = true
+		} else if _, err := os.Stat(filepath.Join(pDir, instID)); err == nil {
+			matched = true
+		}
+		if !matched {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(pDir, instID)); err == nil {
-			_ = os.RemoveAll(pDir)
-			continue
+		makeDirectoriesWritable(pDir)
+		if err := os.RemoveAll(pDir); err != nil {
+			return err
 		}
 	}
+	return nil
 }
