@@ -87,6 +87,8 @@ func verifyWorktree(t *testing.T, root, wtDir string) {
 		t.Errorf("Expected symlink to point to %s, got %s", expectedBinDir, linkTarget)
 	}
 
+	verifyPackagesLink(t, filepath.Join(root, ".jiri_root", "packages"), wtDir)
+
 	// - The .jiri_root/config records the parent checkout root.
 	wtCfg, err := jiri.ConfigFromFile(filepath.Join(wtDir, ".jiri_root", "config"))
 	if err != nil {
@@ -1187,6 +1189,63 @@ func TestWorktreeSyncConditionalHooks(t *testing.T) {
 	jiriRunInDir(t, "", wtDir, "worktree", "sync")
 	if got := hookRunsCount(); got != 2 {
 		t.Errorf("Expected worktree sync after parent update to run hooks (count 2), got %d", got)
+	}
+}
+
+// verifyPackagesLink checks that the worktree's .jiri_root/packages is a
+// symlink to the package cache at want.
+func verifyPackagesLink(t *testing.T, want, wtDir string) {
+	t.Helper()
+	link := filepath.Join(wtDir, jiri.RootMetaDir, "packages")
+	got, err := os.Readlink(link)
+	if err != nil {
+		t.Fatalf("Readlink failed for %s: %s", link, err)
+	}
+	if got != want {
+		t.Errorf("Expected %s to point to %s, got %s", link, want, got)
+	}
+	if _, err := os.Stat(link); err != nil {
+		t.Errorf("Expected %s to resolve: %s", link, err)
+	}
+}
+
+func TestWorktreeSyncLinksPackageCache(t *testing.T) {
+	t.Parallel()
+
+	root, jiriRun := setupWorktreeTest(t)
+	wtDir := filepath.Join(t.TempDir(), "wt")
+	jiriRun("worktree", "add", wtDir)
+	link := filepath.Join(wtDir, jiri.RootMetaDir, "packages")
+	defaultCache := filepath.Join(root, jiri.RootMetaDir, "packages")
+
+	// Worktrees created before the link existed get it on their next sync.
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	jiriRunInDir(t, "", wtDir, "worktree", "sync")
+	verifyPackagesLink(t, defaultCache, wtDir)
+
+	// A custom package cache path in the parent checkout repoints the link.
+	customCache := t.TempDir()
+	jiriRun("init", "-package-cache-path="+customCache, root)
+	jiriRunInDir(t, "", wtDir, "worktree", "sync")
+	verifyPackagesLink(t, customCache, wtDir)
+
+	// A real directory is left alone, since it may hold the only copy of some
+	// packages.
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(link, 0755); err != nil {
+		t.Fatal(err)
+	}
+	jiriRunInDir(t, "", wtDir, "worktree", "sync")
+	fi, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.IsDir() {
+		t.Errorf("Expected %s to still be a directory, got mode %s", link, fi.Mode())
 	}
 }
 

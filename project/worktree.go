@@ -496,6 +496,10 @@ func WorktreeSync(ctx context.Context, wtRoot string, convertMismatched bool) er
 		return err
 	}
 
+	if err := linkWorktreePackageCache(ctx, checkout); err != nil {
+		return err
+	}
+
 	if err := writeUpdateHistorySnapshotFromProjects(ctx, worktreeProjects, hooks, pkgs); err != nil {
 		return err
 	}
@@ -507,6 +511,50 @@ func WorktreeSync(ctx context.Context, wtRoot string, convertMismatched bool) er
 	}
 
 	syncWorktreeConfigFile(ctx, checkout, parentCfg)
+	return nil
+}
+
+// linkWorktreePackageCache points the worktree's .jiri_root/packages at the
+// package cache it shares with its parent checkout.
+//
+// Jiri itself always finds the cache via PackageCacheDir(), but tools outside
+// Jiri expect <root>/.jiri_root/packages to exist, e.g. to check that a
+// prebuilt resolves into the package cache. Doing this on every sync, rather
+// than only in WorktreeAdd, also fixes worktrees created before the link
+// existed.
+func linkWorktreePackageCache(ctx context.Context, checkout *jiri.Checkout) error {
+	target := checkout.PackageCacheDir()
+	link := filepath.Join(checkout.RootMetaDir(), "packages")
+	fi, err := os.Lstat(link)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return err
+	case fi.Mode()&os.ModeSymlink == 0:
+		// Don't delete a real directory, which may hold packages that nothing
+		// else has a copy of.
+		log.Warningf(ctx, "Not linking %s to the shared package cache because it isn't a symlink; to share the cache, move its contents into %s and delete it", link, target)
+		return nil
+	default:
+		if current, err := os.Readlink(link); err == nil && current == target {
+			return nil
+		}
+	}
+	// The cache may not exist yet if no packages have been fetched, and a
+	// dangling link would break tools that resolve it.
+	if err := os.MkdirAll(target, 0755); err != nil {
+		return err
+	}
+	// Create the link under a temporary name and rename it into place, so
+	// that concurrent syncs of the same worktree don't fail with EEXIST.
+	tmp := fmt.Sprintf("%s.tmp%d", link, os.Getpid())
+	if err := os.Symlink(target, tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, link); err != nil {
+		os.Remove(tmp)
+		return err
+	}
 	return nil
 }
 

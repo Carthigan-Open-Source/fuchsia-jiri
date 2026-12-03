@@ -35,6 +35,8 @@ cache** shared across the main checkout and all active worktrees.
 *   **`PackageCache`**: The central cache manager for the repository-level package
     cache located at `[root]/.jiri_root/packages`. Manages the global cache lock
     (`.cache.lock`), CIPD ensure synchronization, and cache directory layout.
+    Worktrees share the main checkout's cache, and `jiri worktree sync` makes
+    each worktree's `.jiri_root/packages` a symlink to it.
 
 *   **`PackageCacheInstance`**: An immutable, content-addressed CIPD package
     instance stored in the cache at `[root]/.jiri_root/packages/instances/<instance_id>`,
