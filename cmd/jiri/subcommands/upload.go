@@ -16,6 +16,7 @@ import (
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/gerrit"
 	"go.fuchsia.dev/jiri/gitutil"
+	"go.fuchsia.dev/jiri/log"
 	"go.fuchsia.dev/jiri/project"
 )
 
@@ -68,8 +69,8 @@ func (c *uploadCmd) SetFlags(f *flag.FlagSet) {
 	f.BoolVar(&c.setTopic, "set-topic", false, `Set topic. This flag would be ignored if -topic passed.`)
 	f.BoolVar(&c.verify, "verify", true, `Run pre-push git hooks.`)
 	f.BoolVar(&c.rebase, "rebase", false, `Run rebase before pushing.`)
-	f.BoolVar(&c.multipart, "multipart", false, `Send multipart CL. Use -set-topic or -topic flag if you want to set a topic.`)
-	f.StringVar(&c.branch, "branch", "", `Used when multipart flag is true and this command is executed from root folder`)
+	f.BoolVar(&c.multipart, "multipart", false, `[DEPRECATED] Send multipart CL. Use -set-topic or -topic flag if you want to set a topic. See https://fxbug.dev/593488083.`)
+	f.StringVar(&c.branch, "branch", "", `[DEPRECATED] Used when multipart flag is true and this command is executed from root folder. See https://fxbug.dev/593488083.`)
 	f.StringVar(&c.remoteBranch, "remoteBranch", "", `Remote branch to upload change to. If this is not specified and branch is untracked, change would be uploaded to "main"`)
 	f.StringVar(&c.gitOptions, "git-options", "", `Passthrough git options`)
 }
@@ -80,6 +81,9 @@ func (c *uploadCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subc
 
 // runUpload is a wrapper that pushes the changes to gerrit for review.
 func (c *uploadCmd) run(ctx context.Context, args []string) error {
+	if c.multipart || c.branch != "" {
+		log.Warningf(ctx, "jiri upload -multipart (and -branch) is deprecated and will be removed in the future. Please upload from each repository with git push (using Depends-on footers for cross-repo dependencies) instead. If you still rely on -multipart, please let us know at https://fxbug.dev/593488083.")
+	}
 	checkout := jiri.CheckoutFromContext(ctx)
 	refToUpload := "HEAD"
 	if len(args) == 1 {

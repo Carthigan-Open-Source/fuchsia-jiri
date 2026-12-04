@@ -217,6 +217,60 @@ func TestUploadMultipartWithBranchFlagSimple(t *testing.T) {
 	assertUploadPushedFilesToRef(t, gerritPath, expectedRef, []string{"file-10", "file-20"})
 }
 
+func TestUploadMultipartDeprecationWarning(t *testing.T) {
+	t.Parallel()
+
+	const wantBugURL = "https://fxbug.dev/593488083"
+
+	testCases := []struct {
+		name        string
+		args        []string
+		wantWarning bool
+	}{
+		{
+			name:        "standard upload does not warn",
+			args:        []string{"upload"},
+			wantWarning: false,
+		},
+		{
+			name:        "multipart flag warns",
+			args:        []string{"upload", "-multipart=true"},
+			wantWarning: true,
+		},
+		{
+			name:        "multipart and branch flags warn",
+			args:        []string{"upload", "-multipart=true", "-branch=my-branch"},
+			wantWarning: true,
+		},
+		{
+			name:        "branch flag alone warns",
+			args:        []string{"upload", "-branch=my-branch"},
+			wantWarning: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root, localProjects, _ := setupUploadTest(t, 2)
+			branch := "my-branch"
+			for i := range 2 {
+				projDir := localProjects[i].Path
+				runSubprocess(t, projDir, "git", "checkout", "-b", branch, "--track", "origin/main")
+				commitUploadFiles(t, projDir, []string{"file-" + strconv.Itoa(i)})
+			}
+
+			out := jiriRunInDir(t, root, localProjects[0].Path, tc.args...)
+			hasWarning := strings.Contains(out, "deprecated") && strings.Contains(out, wantBugURL)
+			if hasWarning != tc.wantWarning {
+				t.Fatalf("jiri %s: warning present = %v, want %v; stdout:\n%s",
+					strings.Join(tc.args, " "), hasWarning, tc.wantWarning, out)
+			}
+		})
+	}
+}
+
 func TestUploadRebase(t *testing.T) {
 	t.Parallel()
 
