@@ -5,6 +5,7 @@
 package integrationtests
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,6 +24,12 @@ const (
 	gnV1      = "git_revision:f9cea148d88f2a3570fc2f81a5931f96d20194f1"
 	gnV2      = "git_revision:925dd782d25df9a60d6402a98a1c22a5c54149a2"
 	gnV3      = "git_revision:1c73f62240db1517dfd60ff193f53f2e4a52f3a5"
+
+	// ucd is a small package that doesn't set an install mode, so CIPD
+	// deploys it in symlink mode unless told otherwise.
+	ucdPkgName = "fuchsia/third_party/ucd"
+	ucdPkgPath = "prebuilt/third_party/ucd"
+	ucdIID     = "LQsbST4YT4horZnrcDCB8mkli3_FiCqudYrVN_5YPFgC"
 )
 
 func setupPackageCacheTest(t *testing.T, pkgs ...project.Package) (string, string, func(args ...string) string) {
@@ -547,6 +554,91 @@ func TestWorktreePackageIndex_RawInstanceIDVersion(t *testing.T) {
 	cacheGn := filepath.Join(root, jiri.RootMetaDir, "packages", "instances", rawIID, "gn")
 	if getInode(t, filepath.Join(destDir, "gn")) != getInode(t, cacheGn) {
 		t.Errorf("expected %s/gn to be hardlinked to %s", destDir, cacheGn)
+	}
+}
+
+// TestPackageCache_SymlinkModePackagesAreMaterialized verifies that
+// destinations of packages that CIPD deploys in symlink mode hold hardlinks to
+// the package's files rather than symlinks into the package cache, and that
+// destinations an older Jiri linked with such symlinks get them materialized
+// in place.
+func TestPackageCache_SymlinkModePackagesAreMaterialized(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("Skipping test in short mode.")
+	}
+
+	pkg := project.Package{Name: ucdPkgName, Path: ucdPkgPath, Version: ucdIID}
+	root, _, jiriRun := setupPackageCacheTest(t, pkg)
+	instanceFile := filepath.Join(root, jiri.RootMetaDir, "packages", "instances", ucdIID, "UCD.zip")
+	destFile := filepath.Join(root, ucdPkgPath, "UCD.zip")
+
+	checkMaterialized := func() {
+		t.Helper()
+		fi, err := os.Lstat(destFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fi.Mode().IsRegular() {
+			t.Fatalf("Expected %s to be a regular file, got mode %s", destFile, fi.Mode())
+		}
+		if getInode(t, destFile) != getInode(t, instanceFile) {
+			t.Errorf("Expected %s to be hardlinked to the file that %s points at", destFile, instanceFile)
+		}
+	}
+
+	jiriRun("update")
+	if fi, err := os.Lstat(instanceFile); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("Expected %s to be deployed in symlink mode, got fi=%v err=%v", instanceFile, fi, err)
+	}
+	checkMaterialized()
+
+	// A second sync leaves the destination alone.
+	inode := getInode(t, destFile)
+	jiriRun("update")
+	if getInode(t, destFile) != inode {
+		t.Errorf("Expected %s not to be relinked by a no-op sync", destFile)
+	}
+
+	// Turn the destination into what an older Jiri leaves behind: a symlink
+	// into the package cache, and a stamp without dereferenced_cache_symlinks.
+	instanceTarget, err := os.Readlink(instanceFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(filepath.Dir(destFile), filepath.Join(filepath.Dir(instanceFile), instanceTarget))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(destFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(rel, destFile); err != nil {
+		t.Fatal(err)
+	}
+	stampPath := project.NewCacheStamp(filepath.Dir(destFile)).Path()
+	var stamp map[string]any
+	if err := json.Unmarshal([]byte(readFile(t, stampPath)), &stamp); err != nil {
+		t.Fatal(err)
+	}
+	delete(stamp, "dereferenced_cache_symlinks")
+	stampBytes, err := json.Marshal(stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, stampPath, string(stampBytes))
+	// Relinking a destination deletes everything in it first, so a file that
+	// survives the sync shows that the symlinks were materialized in place.
+	marker := filepath.Join(root, ucdPkgPath, "marker")
+	writeFile(t, marker, "")
+
+	jiriRun("update")
+	checkMaterialized()
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("Expected %s to be upgraded in place rather than relinked: %s", filepath.Dir(destFile), err)
+	}
+	if !strings.Contains(readFile(t, stampPath), "dereferenced_cache_symlinks") {
+		t.Errorf("Expected %s to record dereferenced_cache_symlinks", stampPath)
 	}
 }
 

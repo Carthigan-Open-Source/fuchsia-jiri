@@ -143,19 +143,20 @@ func copyRegularFile(srcPath, dstPath string) error {
 // directory and rewrites any relative symlinks whose targets resolved within the source
 // package instance to point to the corresponding paths in the destination directory.
 //
-// When dereferenceCacheSymlinks is true (used for -output-dir extractions outside the
-// source tree), symlinks targeting CIPD's internal .cipd/pkgs store are materialized
-// into standalone files or directories inside destDir while intra-package and
-// package-authored external/escaping symlinks are preserved verbatim.
-func fixSymlinksAfterRestoration(ctx context.Context, destDir string, cache *PackageCache, dereferenceCacheSymlinks bool) error {
+// Symlinks targeting CIPD's internal .cipd/pkgs store, which CIPD's symlink
+// install mode creates, are materialized into standalone files or directories
+// inside destDir, so that tools resolving symlinks under destDir never end up
+// in the package cache. Intra-package and package-authored external or
+// escaping symlinks are preserved verbatim, as a copy-mode install would have
+// them.
+//
+// If strictCacheSymlinks is true (used for -output-dir extractions outside the
+// source tree), a symlink into .cipd/pkgs whose target is missing is an error.
+// Otherwise it keeps pointing at the missing cache entry and is reported as
+// broken, since packages may intentionally contain dangling symlinks.
+func fixSymlinksAfterRestoration(ctx context.Context, destDir string, cache *PackageCache, strictCacheSymlinks bool) error {
 	destDirClean := filepath.Clean(destDir)
-	cacheRootClean := filepath.Clean(cache.Root())
-	cipdPkgsClean := filepath.Join(cacheRootClean, ".cipd", "pkgs")
-	canonCIPDPkgs := canonicalizePath(cipdPkgsClean)
-	isWithinCIPDPkgs := func(candidate string) bool {
-		clean := filepath.Clean(candidate)
-		return isStrictAncestor(cipdPkgsClean, clean) || isStrictAncestor(canonCIPDPkgs, canonicalizePath(clean))
-	}
+	canonCIPDPkgs, isWithinCIPDPkgs := cipdPkgsMatcher(cache)
 	// All cached instances reside at <cache.Root()>/instances/<instance_id> at the same
 	// directory depth. Since cacheDirClean is only used to check whether a relative symlink
 	// stays within the package root (isTargetInPkg) or escapes into the shared .cipd
@@ -193,7 +194,7 @@ func fixSymlinksAfterRestoration(ctx context.Context, destDir string, cache *Pac
 		var needToRewriteSymlink bool
 		if filepath.IsAbs(target) {
 			finalAbsoluteTarget = filepath.Clean(target)
-			if dereferenceCacheSymlinks && isWithinCIPDPkgs(finalAbsoluteTarget) {
+			if isWithinCIPDPkgs(finalAbsoluteTarget) && (strictCacheSymlinks || cacheEntryExists(finalAbsoluteTarget)) {
 				broken, err := materializeCacheSymlink(path, relPath, finalAbsoluteTarget, canonCIPDPkgs)
 				if err != nil {
 					return err
@@ -222,7 +223,7 @@ func fixSymlinksAfterRestoration(ctx context.Context, destDir string, cache *Pac
 				if !needToRewriteSymlink {
 					log.Debugf(ctx, "Keeping internal relative symlink after restoration: %s -> %s", path, target)
 				}
-			} else if dereferenceCacheSymlinks && isWithinCIPDPkgs(resolvedTarget) {
+			} else if isWithinCIPDPkgs(resolvedTarget) && (strictCacheSymlinks || cacheEntryExists(resolvedTarget)) {
 				broken, err := materializeCacheSymlink(path, relPath, resolvedTarget, canonCIPDPkgs)
 				if err != nil {
 					return err
@@ -231,20 +232,22 @@ func fixSymlinksAfterRestoration(ctx context.Context, destDir string, cache *Pac
 					hasBrokenSymlink = true
 				}
 				return nil
-			} else if dereferenceCacheSymlinks {
-				// Preserve package-authored escaping relative symlinks verbatim
-				// instead of rewriting them to point into the package cache.
-				if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
-					hasBrokenSymlink = true
-				}
-				return nil
-			} else {
+			} else if isWithinCIPDPkgs(resolvedTarget) {
+				// A dangling symlink into .cipd/pkgs. Keep it pointing at the
+				// missing cache entry, as the instance's symlink does.
 				finalRelativeTarget, err = filepath.Rel(destContainingDir, resolvedTarget)
 				if err != nil {
 					return err
 				}
 				finalAbsoluteTarget = resolvedTarget
 				needToRewriteSymlink = true
+			} else {
+				// Preserve package-authored escaping relative symlinks verbatim
+				// instead of rewriting them to point into the package cache.
+				if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
+					hasBrokenSymlink = true
+				}
+				return nil
 			}
 		}
 
@@ -282,8 +285,8 @@ func isPathWithin(baseDir, candidate string) bool {
 
 // materializeCacheSymlink replaces a symlink in destDir that points into CIPD's
 // package store (.jiri_root/packages/.cipd/pkgs) with a standalone file, directory
-// tree, or preserved package symlink so that -output-dir extractions are
-// self-contained and never dereference host files outside canonCIPDPkgs.
+// tree, or preserved package symlink so that destinations are self-contained
+// and never dereference host files outside canonCIPDPkgs.
 func materializeCacheSymlink(path, relPath, resolvedTarget, canonCIPDPkgs string) (broken bool, err error) {
 	resolvedParent, evalErr := filepath.EvalSymlinks(filepath.Dir(resolvedTarget))
 	if evalErr != nil {
@@ -372,4 +375,75 @@ func materializeCacheSymlink(path, relPath, resolvedTarget, canonCIPDPkgs string
 		}
 	}
 	return false, nil
+}
+
+// cipdPkgsMatcher returns the canonical path of cache's .cipd/pkgs store and a
+// function that reports whether a path is inside it.
+func cipdPkgsMatcher(cache *PackageCache) (string, func(string) bool) {
+	cipdPkgsClean := filepath.Join(filepath.Clean(cache.Root()), ".cipd", "pkgs")
+	canonCIPDPkgs := canonicalizePath(cipdPkgsClean)
+	return canonCIPDPkgs, func(candidate string) bool {
+		clean := filepath.Clean(candidate)
+		return isStrictAncestor(cipdPkgsClean, clean) || isStrictAncestor(canonCIPDPkgs, canonicalizePath(clean))
+	}
+}
+
+// materializeLinkedCacheSymlinks materializes symlinks into .cipd/pkgs in a
+// destination that was already linked, resolving each symlink relative to
+// where it is in destDir (unlike fixSymlinksAfterRestoration, which resolves
+// them relative to the cached instance they were copied from). Dangling
+// symlinks are left alone.
+func materializeLinkedCacheSymlinks(ctx context.Context, destDir string, cache *PackageCache) error {
+	canonCIPDPkgs, isWithinCIPDPkgs := cipdPkgsMatcher(cache)
+	materialized := 0
+	err := filepath.WalkDir(destDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if d.IsDir() && path != destDir && NewCacheStamp(path).Exists() {
+			return filepath.SkipDir
+		}
+		if d.Type()&os.ModeSymlink == 0 {
+			return nil
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return err
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		if !isWithinCIPDPkgs(target) || !cacheEntryExists(target) {
+			return nil
+		}
+		relPath, err := filepath.Rel(destDir, path)
+		if err != nil {
+			return err
+		}
+		if _, err := materializeCacheSymlink(path, relPath, target, canonCIPDPkgs); err != nil {
+			return err
+		}
+		materialized++
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	log.Debugf(ctx, "Materialized %d package cache symlinks in place in %s", materialized, destDir)
+	return nil
+}
+
+// cacheEntryExists reports whether the entry at path exists, following
+// symlinks in its parent directories but not path itself (which may be a
+// package-authored symlink that materializeCacheSymlink preserves).
+func cacheEntryExists(path string) bool {
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return false
+	}
+	_, err = os.Lstat(filepath.Join(parent, filepath.Base(path)))
+	return err == nil
 }

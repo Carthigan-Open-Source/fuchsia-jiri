@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/log"
 )
 
 // overrideInProgressFileName is written inside an OverrideAbsDir destination
@@ -82,6 +83,11 @@ func (d WorkspaceDestination) Stamp(wsRoot string) CacheStamp {
 // instances exist in cache, and the verification stamp matches the expected instances.
 // Destinations with zero instances are never considered up-to-date.
 func (d WorkspaceDestination) IsUpToDate(wsRoot string, cache *PackageCache) bool {
+	return d.isUpToDateExceptStamp(wsRoot, cache) && d.Stamp(wsRoot).MatchesDestination(d)
+}
+
+// isUpToDateExceptStamp runs all of IsUpToDate's checks except for the stamp.
+func (d WorkspaceDestination) isUpToDateExceptStamp(wsRoot string, cache *PackageCache) bool {
 	if len(d.Instances) == 0 {
 		return false
 	}
@@ -107,7 +113,7 @@ func (d WorkspaceDestination) IsUpToDate(wsRoot string, cache *PackageCache) boo
 			return false
 		}
 	}
-	return d.Stamp(wsRoot).MatchesDestination(d)
+	return true
 }
 
 // Link projects the cached package instances into the workspace destination directory.
@@ -139,6 +145,26 @@ func (d WorkspaceDestination) linkWith(ctx context.Context, wsRoot string, cache
 	// Verification stamp matches and all cache instances present
 	if d.IsUpToDate(wsRoot, cache) {
 		return nil
+	}
+
+	// Destinations linked by an older Jiri may still contain symlinks into
+	// .cipd/pkgs but are otherwise up to date. Materializing just those
+	// symlinks is much cheaper than relinking the whole destination, which
+	// means deleting and recreating every file.
+	if d.isUpToDateExceptStamp(wsRoot, cache) && stamp.matchesExceptDereferencedCacheSymlinks(d) {
+		// Remove the stamp first so that an interrupted upgrade, which may
+		// leave a symlink removed but not yet replaced, gets a full relink.
+		if err := os.Remove(stamp.Path()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		err := materializeLinkedCacheSymlinks(ctx, destDir, cache)
+		if err == nil {
+			return stamp.Write(d)
+		}
+		if ctx.Err() != nil {
+			return err
+		}
+		log.Warningf(ctx, "Failed to materialize package cache symlinks in %s, relinking it instead: %s", destDir, err)
 	}
 
 	if d.OverrideAbsDir != "" {

@@ -38,6 +38,11 @@ type CacheStampData struct {
 	// CasfsARIs maps destination-relative file paths to their "rbe:<sha256>:<size>:<size>"
 	// casfs.ari_size descriptors when Virtualized is true.
 	CasfsARIs map[string]string `json:"casfs_aris,omitempty"`
+	// DereferencedCacheSymlinks records that symlinks into the package cache's
+	// .cipd/pkgs store were materialized into the files they point at.
+	// Physical destinations linked without this, e.g. by an older Jiri, may
+	// still contain symlinks into the cache, so they don't match.
+	DereferencedCacheSymlinks bool `json:"dereferenced_cache_symlinks,omitempty"`
 }
 
 // CacheStamp encapsulates reading, writing, and matching the workspace cache stamp.
@@ -95,15 +100,26 @@ func (s CacheStamp) MatchesDestination(dest WorkspaceDestination) bool {
 // cacheStampMatchHeader contains only the fields needed to verify whether a stamp
 // matches a WorkspaceDestination, avoiding unmarshaling CasfsARIs on warm stamp checks.
 type cacheStampMatchHeader struct {
-	FormatVersion int                    `json:"format_version,omitempty"`
-	TargetPath    string                 `json:"target_path,omitempty"`
-	Instances     []PackageCacheInstance `json:"instances,omitempty"`
-	Virtualized   bool                   `json:"virtualized,omitempty"`
+	FormatVersion             int                    `json:"format_version,omitempty"`
+	TargetPath                string                 `json:"target_path,omitempty"`
+	Instances                 []PackageCacheInstance `json:"instances,omitempty"`
+	Virtualized               bool                   `json:"virtualized,omitempty"`
+	DereferencedCacheSymlinks bool                   `json:"dereferenced_cache_symlinks,omitempty"`
 }
 
 // MatchesDestinationMode checks if the stamp file on disk matches the expected
 // WorkspaceDestination, format version, and virtualization mode (physical vs rbe-casfs).
 func (s CacheStamp) MatchesDestinationMode(dest WorkspaceDestination, virtualized bool) bool {
+	return s.matches(dest, virtualized, true)
+}
+
+// matchesExceptDereferencedCacheSymlinks is like MatchesDestination, but also
+// matches physical stamps that lack DereferencedCacheSymlinks.
+func (s CacheStamp) matchesExceptDereferencedCacheSymlinks(dest WorkspaceDestination) bool {
+	return s.matches(dest, false, false)
+}
+
+func (s CacheStamp) matches(dest WorkspaceDestination, virtualized, requireDereferenced bool) bool {
 	if len(dest.Instances) == 0 {
 		return false
 	}
@@ -119,6 +135,9 @@ func (s CacheStamp) MatchesDestinationMode(dest WorkspaceDestination, virtualize
 		return false
 	}
 	if data.Virtualized != virtualized {
+		return false
+	}
+	if requireDereferenced && !virtualized && !data.DereferencedCacheSymlinks {
 		return false
 	}
 	if len(data.Instances) != len(dest.Instances) {
@@ -157,11 +176,12 @@ func (s CacheStamp) WriteWithMode(dest WorkspaceDestination, virtualized bool, c
 	// build systems from detecting directory timestamp changes when stamps are written.
 	dirFi, statErr := os.Stat(s.dir)
 	data := CacheStampData{
-		FormatVersion: CurrentCacheStampFormatVersion,
-		TargetPath:    dest.RelPath,
-		Instances:     dest.Instances,
-		Virtualized:   virtualized,
-		CasfsARIs:     casfsARIs,
+		FormatVersion:             CurrentCacheStampFormatVersion,
+		TargetPath:                dest.RelPath,
+		Instances:                 dest.Instances,
+		Virtualized:               virtualized,
+		CasfsARIs:                 casfsARIs,
+		DereferencedCacheSymlinks: !virtualized,
 	}
 	bytes, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {

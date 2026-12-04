@@ -6,6 +6,7 @@ package project
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -557,55 +558,59 @@ func TestWorkspaceDestinationLink_OverrideAbsDirDereferencesCIPDCacheSymlinks(t 
 		t.Fatalf("overrideDest.Link failed: %v", err)
 	}
 
-	if fi, err := os.Lstat(filepath.Join(overrideDir, "bin")); err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
-		t.Errorf("expected overrideDir/bin to be a real directory, got fi=%v err=%v", fi, err)
-	}
-	if target, err := os.Readlink(filepath.Join(overrideDir, "bin", "tool")); err != nil || target != "tool.real" {
-		t.Errorf("expected intra-package symlink bin/tool -> tool.real, got %q (err=%v)", target, err)
-	}
-	if fi, err := os.Lstat(filepath.Join(overrideDir, "standalone.bin")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
-		t.Errorf("expected overrideDir/standalone.bin to be a real file (not symlink), got fi=%v err=%v", fi, err)
-	}
-	if got, err := os.ReadFile(filepath.Join(overrideDir, "standalone.bin")); err != nil || string(got) != "payload" {
-		t.Errorf("standalone.bin content = %q (err=%v), want %q", string(got), err, "payload")
-	}
-	for name, wantTarget := range map[string]string{
-		"alias.bin":    "standalone.bin",
-		"_current":     "standalone.bin",
-		"esc_parent":   "..",
-		"esc_meta":     "../description.json",
-		"ext_dir":      hostDir,
-		"ext_file":     hostFile,
-		"ext_dangling": danglingHostPath,
-	} {
-		target, err := os.Readlink(filepath.Join(overrideDir, name))
-		if err != nil || target != wantTarget {
-			t.Errorf("expected symlink %s -> %q (preserved verbatim), got %q (err=%v)", name, wantTarget, target, err)
-		}
-	}
-	// Verify no symlink anywhere inside overrideDir points into cache.Root().
 	canonCache := canonicalizePath(cache.Root())
-	if err := filepath.WalkDir(overrideDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
+	checkLinked := func(dir string) {
+		t.Helper()
+		if fi, err := os.Lstat(filepath.Join(dir, "bin")); err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+			t.Errorf("expected dir/bin to be a real directory, got fi=%v err=%v", fi, err)
 		}
-		if d.Type()&os.ModeSymlink != 0 {
-			target, err := os.Readlink(path)
+		if target, err := os.Readlink(filepath.Join(dir, "bin", "tool")); err != nil || target != "tool.real" {
+			t.Errorf("expected intra-package symlink bin/tool -> tool.real, got %q (err=%v)", target, err)
+		}
+		if fi, err := os.Lstat(filepath.Join(dir, "standalone.bin")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+			t.Errorf("expected dir/standalone.bin to be a real file (not symlink), got fi=%v err=%v", fi, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, "standalone.bin")); err != nil || string(got) != "payload" {
+			t.Errorf("standalone.bin content = %q (err=%v), want %q", string(got), err, "payload")
+		}
+		for name, wantTarget := range map[string]string{
+			"alias.bin":    "standalone.bin",
+			"_current":     "standalone.bin",
+			"esc_parent":   "..",
+			"esc_meta":     "../description.json",
+			"ext_dir":      hostDir,
+			"ext_file":     hostFile,
+			"ext_dangling": danglingHostPath,
+		} {
+			target, err := os.Readlink(filepath.Join(dir, name))
+			if err != nil || target != wantTarget {
+				t.Errorf("expected symlink %s -> %q (preserved verbatim), got %q (err=%v)", name, wantTarget, target, err)
+			}
+		}
+		// Verify no symlink anywhere inside dir points into cache.Root().
+		if err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
-			resolved := target
-			if !filepath.IsAbs(resolved) {
-				resolved = filepath.Join(filepath.Dir(path), target)
+			if d.Type()&os.ModeSymlink != 0 {
+				target, err := os.Readlink(path)
+				if err != nil {
+					return err
+				}
+				resolved := target
+				if !filepath.IsAbs(resolved) {
+					resolved = filepath.Join(filepath.Dir(path), target)
+				}
+				if isPathWithin(canonCache, canonicalizePath(resolved)) || strings.Contains(target, ".cipd") {
+					t.Errorf("symlink %s -> %s points into package cache", path, target)
+				}
 			}
-			if isPathWithin(canonCache, canonicalizePath(resolved)) || strings.Contains(target, ".cipd") {
-				t.Errorf("symlink %s -> %s points into package cache", path, target)
-			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
+	checkLinked(overrideDir)
 
 	// 2. Missing target inside .cipd/pkgs returns an error instead of leaving a broken
 	// ../../.cipd/pkgs/... symlink behind.
@@ -725,7 +730,8 @@ func TestWorkspaceDestinationLink_OverrideAbsDirDereferencesCIPDCacheSymlinks(t 
 		t.Errorf("expected abs.bin to be materialized via symlinked cache root, got fi=%v err=%v", fi, err)
 	}
 
-	// 6. Without OverrideAbsDir (standard in-source link), relative symlinks into .cipd/pkgs are preserved.
+	// 6. Standard in-source links materialize symlinks into .cipd/pkgs the same
+	// way, but tolerate missing targets.
 	inSourceDest := WorkspaceDestination{
 		RelPath:   "prebuilt/tools/sympkg",
 		Instances: []PackageCacheInstance{inst},
@@ -733,9 +739,112 @@ func TestWorkspaceDestinationLink_OverrideAbsDirDereferencesCIPDCacheSymlinks(t 
 	if err := inSourceDest.Link(ctx, checkout.Root, cache); err != nil {
 		t.Fatalf("inSourceDest.Link failed: %v", err)
 	}
-	inSourceBin := filepath.Join(checkout.Root, "prebuilt", "tools", "sympkg", "bin")
-	if fi, err := os.Lstat(inSourceBin); err != nil || fi.Mode()&os.ModeSymlink == 0 {
-		t.Errorf("expected in-source bin to remain a symlink into .cipd/pkgs, got fi=%v err=%v", fi, err)
+	checkLinked(filepath.Join(checkout.Root, "prebuilt", "tools", "sympkg"))
+	inSourceMissingDest := WorkspaceDestination{
+		RelPath:   "prebuilt/tools/missing",
+		Instances: []PackageCacheInstance{missingInst},
+	}
+	if err := inSourceMissingDest.Link(ctx, checkout.Root, cache); err != nil {
+		t.Fatalf("inSourceMissingDest.Link failed: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(checkout.Root, "prebuilt", "tools", "missing", "missing.bin")); err != nil {
+		t.Errorf("expected dangling missing.bin symlink to be kept: %v", err)
+	}
+}
+
+func TestWorkspaceDestinationLink_MaterializesLegacyCacheSymlinksInPlace(t *testing.T) {
+	t.Parallel()
+
+	ctx := xtest.NewContext(t)
+	checkout := jiri.CheckoutFromContext(ctx)
+	cache := NewPackageCache(checkout.PackageCacheDir())
+	inst := PackageCacheInstance{
+		Name:       "fuchsia/tools/legacy",
+		Version:    "v1",
+		InstanceID: "7777777777777777777777777777777777777777777",
+	}
+	if err := os.MkdirAll(cache.InstanceDir(inst), 0755); err != nil {
+		t.Fatal(err)
+	}
+	slotDir := filepath.Join(cache.Root(), ".cipd", "pkgs", "0")
+	verDir := filepath.Join(slotDir, inst.InstanceID)
+	if err := os.MkdirAll(filepath.Join(verDir, "dir"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"rel.bin", "abs.bin", filepath.Join("dir", "file")} {
+		if err := os.WriteFile(filepath.Join(verDir, name), []byte(name), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(inst.InstanceID, filepath.Join(slotDir, "_current")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Lay out the destination the way an older Jiri linked it.
+	dest := WorkspaceDestination{RelPath: "prebuilt/tools/legacy", Instances: []PackageCacheInstance{inst}}
+	destDir := dest.AbsDir(checkout.Root)
+	nestedDir := filepath.Join(destDir, "nested")
+	if err := os.MkdirAll(nestedDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	current := filepath.Join(slotDir, "_current")
+	relTo := func(dir, target string) string {
+		rel, err := filepath.Rel(dir, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rel
+	}
+	for link, target := range map[string]string{
+		filepath.Join(destDir, "rel.bin"):    relTo(destDir, filepath.Join(current, "rel.bin")),
+		filepath.Join(destDir, "abs.bin"):    filepath.Join(current, "abs.bin"),
+		filepath.Join(destDir, "dir"):        relTo(destDir, filepath.Join(current, "dir")),
+		filepath.Join(destDir, "dangling"):   relTo(destDir, filepath.Join(current, "missing")),
+		filepath.Join(nestedDir, "skip.bin"): relTo(nestedDir, filepath.Join(current, "rel.bin")),
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Destinations nested inside another have their own stamp and are
+	// upgraded separately.
+	if err := os.WriteFile(NewCacheStamp(nestedDir).Path(), []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	stamp := dest.Stamp(checkout.Root)
+	if err := stamp.Write(dest); err != nil {
+		t.Fatal(err)
+	}
+	data, err := stamp.ReadData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data.DereferencedCacheSymlinks = false
+	legacy, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stamp.Path(), legacy, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := dest.Link(ctx, checkout.Root, cache); err != nil {
+		t.Fatalf("Link failed: %s", err)
+	}
+
+	for _, name := range []string{"rel.bin", "abs.bin", filepath.Join("dir", "file")} {
+		path := filepath.Join(destDir, name)
+		if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+			t.Errorf("Expected %s to be materialized, got fi=%v err=%v", path, fi, err)
+		}
+	}
+	for _, path := range []string{filepath.Join(destDir, "dangling"), filepath.Join(nestedDir, "skip.bin")} {
+		if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("Expected %s to be left as a symlink, got fi=%v err=%v", path, fi, err)
+		}
+	}
+	if !dest.IsUpToDate(checkout.Root, cache) {
+		t.Errorf("Expected %s to be up to date after the upgrade", destDir)
 	}
 }
 
