@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -3831,6 +3832,238 @@ func TestLiveRBEClient_LUCIAuthCredentialHelper_FailureFallbackAndDiagnostics(t 
 		errStr := err.Error()
 		if !strings.Contains(errStr, "LUCI_AUTH_CREDENTIAL_HELPER") || !strings.Contains(errStr, "helper boom diagnostic") {
 			t.Errorf("expected final auth error to include LUCI_AUTH_CREDENTIAL_HELPER diagnostic detail, got: %q", errStr)
+		}
+	})
+}
+
+func TestLiveRBEClient_TransientRPCRetry(t *testing.T) {
+	t.Parallel()
+
+	sampleData := []byte("transient-retry-blob")
+	sampleDigest := project.DigestBytes(sampleData)
+
+	testCases := []struct {
+		name         string
+		failAttempts int32
+		grpcStatus   string
+		httpStatus   int
+		wantErr      bool
+		wantAttempts int32
+	}{
+		{
+			name:         "grpc_14_unavailable_recovers_after_2_failures",
+			failAttempts: 2,
+			grpcStatus:   "14",
+			wantErr:      false,
+			wantAttempts: 3,
+		},
+		{
+			name:         "grpc_14_unavailable_exhausts_retries",
+			failAttempts: 10,
+			grpcStatus:   "14",
+			wantErr:      true,
+			wantAttempts: 5,
+		},
+		{
+			name:         "grpc_4_deadline_exceeded_recovers",
+			failAttempts: 1,
+			grpcStatus:   "4",
+			wantErr:      false,
+			wantAttempts: 2,
+		},
+		{
+			name:         "grpc_8_resource_exhausted_recovers",
+			failAttempts: 1,
+			grpcStatus:   "8",
+			wantErr:      false,
+			wantAttempts: 2,
+		},
+		{
+			name:         "http_503_recovers",
+			failAttempts: 2,
+			httpStatus:   http.StatusServiceUnavailable,
+			wantErr:      false,
+			wantAttempts: 3,
+		},
+		{
+			name:         "grpc_7_permission_denied_not_retried",
+			failAttempts: 5,
+			grpcStatus:   "7",
+			wantErr:      true,
+			wantAttempts: 1,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var attempts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				n := attempts.Add(1)
+				if n <= tc.failAttempts {
+					if tc.httpStatus != 0 {
+						http.Error(w, "service unavailable", tc.httpStatus)
+						return
+					}
+					w.Header().Set("Content-Type", "application/grpc+proto")
+					w.Header().Set("Grpc-Status", tc.grpcStatus)
+					w.Header().Set("Grpc-Message", "transient backend error")
+					return
+				}
+				w.Header().Set("Content-Type", "application/grpc+proto")
+				w.Header().Set("Grpc-Status", "0")
+				var outHdr [5]byte
+				_, _ = w.Write(outHdr[:])
+			}))
+			t.Cleanup(srv.Close)
+
+			client := project.NewLiveRBEClient(project.LiveRBEClientOptions{
+				InstanceName:   "projects/test/instances/default",
+				BaseURL:        srv.URL,
+				ABFSCacheDir:   t.TempDir(),
+				HTTPClient:     srv.Client(),
+				RetryBaseDelay: time.Millisecond,
+				TokenSource:    func(context.Context) (string, error) { return "test-token", nil },
+			})
+			_, err := client.FindMissingBlobs(context.Background(), []project.RBEDigest{sampleDigest})
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error, got nil")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("expected success after transient retry, got: %v", err)
+			}
+			if got := attempts.Load(); got != tc.wantAttempts {
+				t.Errorf("attempts = %d, want %d", got, tc.wantAttempts)
+			}
+		})
+	}
+
+	t.Run("bytestream_read_resets_partial_buffer_on_retry", func(t *testing.T) {
+		t.Parallel()
+
+		largeData := bytes.Repeat([]byte("r"), 2*1024*1024+16)
+		largeDigest := project.DigestBytes(largeData)
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			n := attempts.Add(1)
+			w.Header().Set("Content-Type", "application/grpc+proto")
+			w.Header().Set("Trailer", "Grpc-Status, Grpc-Message")
+			if n == 1 {
+				// Stream a partial chunk then terminate with gRPC status 14 in trailer.
+				partial := project.MarshalByteStreamReadResponse(largeData[:1024])
+				var outHdr [5]byte
+				binary.BigEndian.PutUint32(outHdr[1:5], uint32(len(partial)))
+				_, _ = w.Write(outHdr[:])
+				_, _ = w.Write(partial)
+				w.Header().Set("Grpc-Status", "14")
+				w.Header().Set("Grpc-Message", "The service is currently unavailable.")
+				return
+			}
+			chunk := project.MarshalByteStreamReadResponse(largeData)
+			var outHdr [5]byte
+			binary.BigEndian.PutUint32(outHdr[1:5], uint32(len(chunk)))
+			_, _ = w.Write(outHdr[:])
+			_, _ = w.Write(chunk)
+			w.Header().Set("Grpc-Status", "0")
+		}))
+		t.Cleanup(srv.Close)
+
+		client := project.NewLiveRBEClient(project.LiveRBEClientOptions{
+			InstanceName:   "projects/test/instances/default",
+			BaseURL:        srv.URL,
+			ABFSCacheDir:   t.TempDir(),
+			HTTPClient:     srv.Client(),
+			RetryBaseDelay: time.Millisecond,
+			TokenSource:    func(context.Context) (string, error) { return "test-token", nil },
+		})
+		got, err := client.BatchReadBlobs(context.Background(), []project.RBEDigest{largeDigest})
+		if err != nil {
+			t.Fatalf("BatchReadBlobs failed after gRPC 14 retry: %v", err)
+		}
+		if !bytes.Equal(got[largeDigest], largeData) {
+			t.Errorf("BatchReadBlobs returned corrupted payload (len=%d, want %d)", len(got[largeDigest]), len(largeData))
+		}
+		if attempts.Load() != 2 {
+			t.Errorf("attempts = %d, want 2", attempts.Load())
+		}
+	})
+
+	t.Run("bytestream_write_retries_grpc_14", func(t *testing.T) {
+		t.Parallel()
+
+		largeData := bytes.Repeat([]byte("w"), 2*1024*1024+16)
+		largeDigest := project.DigestBytes(largeData)
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			n := attempts.Add(1)
+			w.Header().Set("Content-Type", "application/grpc+proto")
+			if n == 1 {
+				w.Header().Set("Grpc-Status", "14")
+				w.Header().Set("Grpc-Message", "The service is currently unavailable.")
+				return
+			}
+			w.Header().Set("Grpc-Status", "0")
+			resp := project.MarshalByteStreamWriteResponse(largeDigest.SizeBytes)
+			var outHdr [5]byte
+			binary.BigEndian.PutUint32(outHdr[1:5], uint32(len(resp)))
+			_, _ = w.Write(outHdr[:])
+			_, _ = w.Write(resp)
+		}))
+		t.Cleanup(srv.Close)
+
+		client := project.NewLiveRBEClient(project.LiveRBEClientOptions{
+			InstanceName:   "projects/test/instances/default",
+			BaseURL:        srv.URL,
+			ABFSCacheDir:   t.TempDir(),
+			HTTPClient:     srv.Client(),
+			RetryBaseDelay: time.Millisecond,
+			TokenSource:    func(context.Context) (string, error) { return "test-token", nil },
+		})
+		if err := client.BatchUpdateBlobs(context.Background(), map[project.RBEDigest][]byte{largeDigest: largeData}); err != nil {
+			t.Fatalf("BatchUpdateBlobs failed after gRPC 14 retry: %v", err)
+		}
+		if attempts.Load() != 2 {
+			t.Errorf("attempts = %d, want 2", attempts.Load())
+		}
+	})
+
+	t.Run("context_cancellation_aborts_backoff", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			attempts.Add(1)
+			// Cancel context shortly after first failure so backoff exits promptly.
+			go func() {
+				time.Sleep(10 * time.Millisecond)
+				cancel()
+			}()
+			w.Header().Set("Content-Type", "application/grpc+proto")
+			w.Header().Set("Grpc-Status", "14")
+			w.Header().Set("Grpc-Message", "unavailable")
+		}))
+		t.Cleanup(srv.Close)
+
+		client := project.NewLiveRBEClient(project.LiveRBEClientOptions{
+			InstanceName:   "projects/test/instances/default",
+			BaseURL:        srv.URL,
+			ABFSCacheDir:   t.TempDir(),
+			HTTPClient:     srv.Client(),
+			RetryBaseDelay: 5 * time.Second,
+			TokenSource:    func(context.Context) (string, error) { return "test-token", nil },
+		})
+		_, err := client.FindMissingBlobs(ctx, []project.RBEDigest{sampleDigest})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got: %v", err)
+		}
+		if attempts.Load() != 1 {
+			t.Errorf("expected 1 attempt before cancel during backoff, got %d", attempts.Load())
 		}
 	})
 }

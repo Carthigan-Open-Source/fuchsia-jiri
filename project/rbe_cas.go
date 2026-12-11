@@ -826,17 +826,25 @@ const (
 	rbeFindMissingBatchCount = 4000
 	// rbeMaxGRPCFrameBytes is the maximum single gRPC message frame size (16 MiB) accepted from RBE.
 	rbeMaxGRPCFrameBytes = 16 * 1024 * 1024
+	// rbeMaxTransientRetries is the maximum number of per-RPC retries for transient
+	// errors (such as gRPC status 14 UNAVAILABLE or HTTP 503).
+	rbeMaxTransientRetries = 4
+	// rbeDefaultRetryBaseDelay is the initial exponential backoff delay for transient RBE RPC errors.
+	rbeDefaultRetryBaseDelay = 200 * time.Millisecond
+	// rbeMaxRetryDelay caps the per-attempt exponential backoff delay for transient RBE RPC errors.
+	rbeMaxRetryDelay = 2 * time.Second
 )
 
 // LiveRBEClientOptions configures a LiveRBEClient backed by local ABFS cacheman
 // (for Option 1 abfs-maps pointers) and Google RBE CAS over HTTP/2 gRPC.
 type LiveRBEClientOptions struct {
-	InstanceName string
-	ServiceAddr  string
-	BaseURL      string
-	ABFSCacheDir string
-	HTTPClient   *http.Client
-	TokenSource  func(ctx context.Context) (string, error)
+	InstanceName   string
+	ServiceAddr    string
+	BaseURL        string
+	ABFSCacheDir   string
+	HTTPClient     *http.Client
+	TokenSource    func(ctx context.Context) (string, error)
+	RetryBaseDelay time.Duration
 }
 
 // LiveRBEClient implements RBEClient against the workstation's local ABFS cacheman
@@ -849,6 +857,7 @@ type LiveRBEClient struct {
 	httpClient       *http.Client
 	udsHTTPClient    *http.Client
 	tokenSource      func(ctx context.Context) (string, error)
+	retryBaseDelay   time.Duration
 	findMissingCalls atomic.Int64
 
 	tokenMu     sync.Mutex
@@ -889,12 +898,17 @@ func NewLiveRBEClient(opts LiveRBEClientOptions) *LiveRBEClient {
 		Timeout: 60 * time.Second,
 	}
 
+	retryBaseDelay := opts.RetryBaseDelay
+	if retryBaseDelay <= 0 {
+		retryBaseDelay = rbeDefaultRetryBaseDelay
+	}
 	c := &LiveRBEClient{
-		instanceName:  inst,
-		baseURL:       baseURL,
-		abfsCacheDir:  abfsDir,
-		httpClient:    hc,
-		udsHTTPClient: udsClient,
+		instanceName:   inst,
+		baseURL:        baseURL,
+		abfsCacheDir:   abfsDir,
+		httpClient:     hc,
+		udsHTTPClient:  udsClient,
+		retryBaseDelay: retryBaseDelay,
 	}
 	if opts.TokenSource != nil {
 		c.tokenSource = opts.TokenSource
@@ -1323,6 +1337,27 @@ func isUnauthenticatedRBEError(err error) bool {
 	return false
 }
 
+func isTransientRBEError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var statusErr *grpcStatusError
+	if errors.As(err, &statusErr) {
+		switch statusErr.code {
+		case "4", "8", "10", "14": // DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED, ABORTED, UNAVAILABLE
+			return true
+		}
+	}
+	var httpErr *rbeHTTPStatusError
+	if errors.As(err, &httpErr) {
+		switch httpErr.statusCode {
+		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true
+		}
+	}
+	return false
+}
+
 var (
 	googleOAuthTokenURLMu sync.Mutex
 	googleOAuthTokenURL   = "https://oauth2.googleapis.com/token"
@@ -1604,18 +1639,53 @@ func (c *LiveRBEClient) invokeGRPCStream(ctx context.Context, rpcPath string, fr
 	return frames, nil
 }
 
+func (c *LiveRBEClient) retryRBERPC(ctx context.Context, fn func() error) error {
+	authRetried := false
+	transientRetries := 0
+	delay := c.retryBaseDelay
+	if delay <= 0 {
+		delay = rbeDefaultRetryBaseDelay
+	}
+	for {
+		err := fn()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return err
+		}
+		if isUnauthenticatedRBEError(err) && !authRetried {
+			authRetried = true
+			continue
+		}
+		if isTransientRBEError(err) && transientRetries < rbeMaxTransientRetries {
+			transientRetries++
+			sleepDelay := min(delay, rbeMaxRetryDelay)
+			var jitterByte [1]byte
+			if _, rErr := rand.Read(jitterByte[:]); rErr == nil {
+				sleepDelay += time.Duration(int64(sleepDelay) * int64(jitterByte[0]) / 1024)
+			}
+			timer := time.NewTimer(sleepDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+			delay = min(delay*2, rbeMaxRetryDelay)
+			continue
+		}
+		return err
+	}
+}
+
 func (c *LiveRBEClient) invokeGRPCStreamWithHandler(ctx context.Context, rpcPath string, framedReqBody []byte, onStart func(), onFrame func(frame []byte) error) error {
-	var lastErr error
-	for attempt := range 2 {
+	return c.retryRBERPC(ctx, func() error {
 		if onStart != nil {
 			onStart()
 		}
-		lastErr = c.invokeGRPCStreamReaderWithHandler(ctx, rpcPath, bytes.NewReader(framedReqBody), onFrame)
-		if lastErr == nil || attempt > 0 || !isUnauthenticatedRBEError(lastErr) {
-			return lastErr
-		}
-	}
-	return lastErr
+		return c.invokeGRPCStreamReaderWithHandler(ctx, rpcPath, bytes.NewReader(framedReqBody), onFrame)
+	})
 }
 
 func (c *LiveRBEClient) invokeGRPCStreamReader(ctx context.Context, rpcPath string, reqBody io.Reader) ([][]byte, error) {
@@ -1824,14 +1894,9 @@ func newRandomUUID() string {
 }
 
 func (c *LiveRBEClient) byteStreamWrite(ctx context.Context, d RBEDigest, data []byte) error {
-	var lastErr error
-	for attempt := range 2 {
-		lastErr = c.byteStreamWriteOnce(ctx, d, data)
-		if lastErr == nil || attempt > 0 || !isUnauthenticatedRBEError(lastErr) {
-			return lastErr
-		}
-	}
-	return lastErr
+	return c.retryRBERPC(ctx, func() error {
+		return c.byteStreamWriteOnce(ctx, d, data)
+	})
 }
 
 func (c *LiveRBEClient) byteStreamWriteOnce(ctx context.Context, d RBEDigest, data []byte) error {
@@ -1876,14 +1941,9 @@ func (c *LiveRBEClient) byteStreamWriteOnce(ctx context.Context, d RBEDigest, da
 }
 
 func (c *LiveRBEClient) byteStreamWriteFile(ctx context.Context, d RBEDigest, filePath string) error {
-	var lastErr error
-	for attempt := range 2 {
-		lastErr = c.byteStreamWriteFileOnce(ctx, d, filePath)
-		if lastErr == nil || attempt > 0 || !isUnauthenticatedRBEError(lastErr) {
-			return lastErr
-		}
-	}
-	return lastErr
+	return c.retryRBERPC(ctx, func() error {
+		return c.byteStreamWriteFileOnce(ctx, d, filePath)
+	})
 }
 
 func (c *LiveRBEClient) byteStreamWriteFileOnce(ctx context.Context, d RBEDigest, filePath string) error {
