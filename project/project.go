@@ -1525,6 +1525,7 @@ type UpdateUniverseParams struct {
 	RebaseTracked         bool
 	RebaseUntracked       bool
 	RebaseAll             bool
+	Detach                bool
 	RunHooks              bool
 	FetchPackages         bool
 	RunHookTimeout        uint
@@ -2034,9 +2035,10 @@ func tryRebase(ctx context.Context, project Project, branch string) (bool, error
 	return true, nil
 }
 
-// syncProjectMaster checks out latest detached head if project is on one
-// else it rebases current branch onto its tracking branch
-func syncProjectMaster(ctx context.Context, project Project, state ProjectState, rebaseTracked, rebaseUntracked, rebaseAll, snapshot bool) error {
+// syncProjectMaster checks out the manifest revision on a detached HEAD when
+// the project is already detached or when snapshot or detach is set; otherwise
+// it updates local branches.
+func syncProjectMaster(ctx context.Context, project Project, state ProjectState, opts syncOptions) error {
 	checkout := jiri.CheckoutFromContext(ctx)
 	cwd := checkout.Cwd
 	relativePath, err := filepath.Rel(cwd, project.Path)
@@ -2068,7 +2070,7 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 		return nil
 	}
 
-	if state.CurrentBranch.Name == "" || snapshot { // detached head
+	if state.CurrentBranch.Name == "" || opts.snapshot || opts.detach { // detached head
 		if err := checkoutHeadRevision(ctx, project, false); err != nil {
 			revision, err2 := GetHeadRevision(project)
 			if err2 != nil {
@@ -2080,7 +2082,7 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 			log.Errorf(ctx, "%s", msg)
 			jiri.IncrementFailures(ctx)
 		}
-		if snapshot || !rebaseAll {
+		if opts.snapshot || opts.detach || !opts.rebaseAll {
 			return nil
 		}
 		// This should run after program exit so that detached head can be restored
@@ -2092,7 +2094,7 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 				panic(fmt.Sprintf("for project %s(%s), not able to checkout head revision: %s", project.Name, relativePath, err))
 			}
 		}()
-	} else if rebaseAll {
+	} else if opts.rebaseAll {
 		// This should run after program exit so that original branch can be restored
 		defer func() {
 			// Restore even if the command was canceled, rather than leaving
@@ -2105,7 +2107,7 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 	}
 
 	// if rebase flag is false, merge fast forward current branch
-	if !rebaseTracked && !rebaseAll && state.CurrentBranch.Tracking != nil {
+	if !opts.rebaseTracked && !opts.rebaseAll && state.CurrentBranch.Tracking != nil {
 		tracking := state.CurrentBranch.Tracking
 		if tracking.Revision == state.CurrentBranch.Revision {
 			return nil
@@ -2123,7 +2125,7 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 	}
 
 	branches := state.Branches
-	if !rebaseAll {
+	if !opts.rebaseAll {
 		branches = []BranchState{state.CurrentBranch}
 	}
 	branchMap := make(map[string]BranchState)
@@ -2200,7 +2202,7 @@ func syncProjectMaster(ctx context.Context, project Project, state ProjectState,
 		if branchesContainingHead[branch.Name] {
 			continue
 		}
-		if rebaseUntracked {
+		if opts.rebaseUntracked {
 			if project.LocalConfig.NoRebase {
 				log.Warningf(ctx, "For project %s(%s), not rebasing your local branches due to its local-config\n\n", project.Name, relativePath)
 				break
@@ -2641,7 +2643,14 @@ func updateProjects(ctx context.Context, localProjects, remoteProjects Projects,
 		return err
 	}
 
-	ops, err := computeOperations(localProjects, remoteProjects, states, params.RebaseTracked, params.RebaseUntracked, params.RebaseAll, snapshot, params.LocalManifestProjects)
+	opts := syncOptions{
+		rebaseTracked:   params.RebaseTracked,
+		rebaseUntracked: params.RebaseUntracked,
+		rebaseAll:       params.RebaseAll,
+		snapshot:        snapshot,
+		detach:          params.Detach,
+	}
+	ops, err := computeOperations(localProjects, remoteProjects, states, opts, params.LocalManifestProjects)
 	if err != nil {
 		return err
 	}

@@ -2841,3 +2841,149 @@ func TestUpdateUniverseWithInvalidLocalManifests(t *testing.T) {
 	jiri("import", "-name", "import", "manifest", "remote")
 	jiriMustFail(t, root, "update", "-local-manifest-project=fake")
 }
+
+func TestUpdateDetach(t *testing.T) {
+	t.Parallel()
+
+	assertDetachedAt := func(dir, wantRev string) {
+		t.Helper()
+		branch := strings.TrimSpace(runSubprocess(t, dir, "git", "branch", "--show-current"))
+		if branch != "" {
+			t.Errorf("expected detached HEAD in %s, got branch %q", dir, branch)
+		}
+		if got := currentRevision(t, dir); got != wantRev {
+			t.Errorf("expected HEAD in %s to be %s, got %s", dir, wantRev, got)
+		}
+	}
+
+	childRemote := t.TempDir()
+	setupGitRepo(t, childRemote, map[string]any{
+		"BUILD.gn": "child build file",
+	})
+	childRev := currentRevision(t, childRemote)
+
+	parentRemote := t.TempDir()
+	setupGitRepo(t, parentRemote, map[string]any{
+		"README": "initial",
+	})
+	parentInitialRev := currentRevision(t, parentRemote)
+
+	manifestRemote := t.TempDir()
+	setupGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:     "parent",
+					Path:     "parent",
+					Remote:   parentRemote,
+					Revision: parentInitialRev,
+				},
+				{
+					Name:     "child",
+					Path:     "parent/child",
+					Remote:   childRemote,
+					Revision: childRev,
+				},
+			},
+		},
+	})
+
+	root := t.TempDir()
+	jiri := jiriInit(t, root)
+	jiri("import", "manifest", manifestRemote)
+	jiri("update", "-gc=false")
+
+	// Combining -detach with rebase flags or a snapshot argument should fail.
+	for _, flag := range []string{"-rebase-all", "-rebase-current", "-rebase-tracked", "-rebase-untracked"} {
+		stderr := jiriMustFail(t, root, "update", "-detach", flag)
+		if !strings.Contains(stderr, "Cannot combine -detach with rebase flags") {
+			t.Errorf("expected usage error for -detach %s, got: %s", flag, stderr)
+		}
+	}
+	stderr := jiriMustFail(t, root, "update", "-detach", "some-snapshot")
+	if !strings.Contains(stderr, "Cannot combine -detach with a snapshot argument") {
+		t.Errorf("expected usage error for -detach with snapshot arg, got: %s", stderr)
+	}
+
+	// Put parent on a tracked branch and child on an untracked branch at their
+	// current manifest revisions. Even when HEAD already matches the manifest
+	// revision, -detach should detach both branches.
+	parentDir := filepath.Join(root, "parent")
+	childDir := filepath.Join(root, "parent", "child")
+	runSubprocess(t, parentDir, "git", "checkout", "-b", "tracked-parent", "--track", "origin/main")
+	runSubprocess(t, childDir, "git", "checkout", "-b", "local-child")
+
+	jiri("update", "-detach", "-gc=false")
+	assertDetachedAt(parentDir, parentInitialRev)
+	assertDetachedAt(childDir, childRev)
+
+	// Put parent on a local branch with a local commit not in the manifest
+	// (simulating a previous un-rebased patched build), add a commit to the
+	// parent remote that creates a tracked file colliding with a filename in
+	// child, and move child into a subdirectory in the manifest.
+	runSubprocess(t, parentDir, "git", "checkout", "-b", "patched-parent")
+	writeFile(t, filepath.Join(parentDir, "LOCAL"), "local patch")
+	runSubprocess(t, parentDir, "git", "add", "LOCAL")
+	runSubprocess(t, parentDir, "git", "commit", "-m", "local patch commit")
+	runSubprocess(t, childDir, "git", "checkout", "local-child")
+
+	updateGitRepo(t, parentRemote, map[string]any{
+		"child/BUILD.gn": "parent build file",
+	})
+	parentUpdatedRev := currentRevision(t, parentRemote)
+	updateGitRepo(t, manifestRemote, map[string]any{
+		"manifest": project.Manifest{
+			Projects: []project.Project{
+				{
+					Name:   "manifest",
+					Path:   "manifest",
+					Remote: manifestRemote,
+				},
+				{
+					Name:     "parent",
+					Path:     "parent",
+					Remote:   parentRemote,
+					Revision: parentUpdatedRev,
+				},
+				{
+					Name:     "child",
+					Path:     "parent/child/src",
+					Remote:   childRemote,
+					Revision: childRev,
+				},
+			},
+		},
+	})
+
+	// Updating with -detach should move child into parent/child/src before
+	// detaching and advancing parent, avoiding clobbering child/BUILD.gn.
+	jiri("update", "-detach", "-gc=false")
+	newChildDir := filepath.Join(root, "parent", "child", "src")
+	assertDetachedAt(parentDir, parentUpdatedRev)
+	assertDetachedAt(newChildDir, childRev)
+	if fileExists(t, filepath.Join(parentDir, "LOCAL")) {
+		t.Errorf("expected local patch file to be removed after detaching to manifest revision")
+	}
+	if got := readFile(t, filepath.Join(parentDir, "child", "BUILD.gn")); got != "parent build file" {
+		t.Errorf("unexpected parent/child/BUILD.gn: got %q, want %q", got, "parent build file")
+	}
+	if got := readFile(t, filepath.Join(newChildDir, "BUILD.gn")); got != "child build file" {
+		t.Errorf("unexpected parent/child/src/BUILD.gn: got %q, want %q", got, "child build file")
+	}
+
+	// Uncommitted changes should still prevent -detach from overwriting work.
+	runSubprocess(t, parentDir, "git", "checkout", "-b", "dirty-branch")
+	writeFile(t, filepath.Join(parentDir, "README"), "uncommitted edit")
+	jiriMustFail(t, root, "update", "-detach", "-gc=false")
+	if got := strings.TrimSpace(runSubprocess(t, parentDir, "git", "branch", "--show-current")); got != "dirty-branch" {
+		t.Errorf("expected parent to remain on dirty-branch, got %q", got)
+	}
+	if got := readFile(t, filepath.Join(parentDir, "README")); got != "uncommitted edit" {
+		t.Errorf("expected uncommitted edit to be preserved, got %q", got)
+	}
+}

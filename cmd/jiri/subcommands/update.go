@@ -31,6 +31,7 @@ type updateCmd struct {
 	rebaseAll             bool
 	rebaseCurrent         bool
 	rebaseTracked         bool
+	detach                bool
 	runHooks              bool
 	fetchPkgs             bool
 	overrideOptional      bool
@@ -50,6 +51,7 @@ func (c *updateCmd) SetFlags(f *flag.FlagSet) {
 	f.BoolVar(&c.rebaseAll, "rebase-all", false, "Rebase all tracked branches. Also rebase all untracked branches if -rebase-untracked is passed")
 	f.BoolVar(&c.rebaseCurrent, "rebase-current", false, "Deprecated. Implies -rebase-tracked. Would be removed in future.")
 	f.BoolVar(&c.rebaseTracked, "rebase-tracked", false, "Rebase current tracked branches instead of fast-forwarding them.")
+	f.BoolVar(&c.detach, "detach", false, "Detach HEAD in all projects and check out the manifest revision instead of staying on local branches.")
 	f.BoolVar(&c.runHooks, "run-hooks", true, "Run hooks after updating sources.")
 	f.BoolVar(&c.fetchPkgs, "fetch-packages", true, "Use cipd to fetch packages.")
 	f.BoolVar(&c.overrideOptional, "override-optional", false, "Override existing optional attributes in the snapshot file with current jiri settings")
@@ -104,6 +106,12 @@ func (c *updateCmd) run(ctx context.Context, args []string) error {
 	if c.attempts < 1 {
 		return jiri.UsageErrorf(ctx, "Number of attempts should be >= 1")
 	}
+	if c.detach && len(args) > 0 {
+		return jiri.UsageErrorf(ctx, "Cannot combine -detach with a snapshot argument")
+	}
+	if c.detach && (c.rebaseAll || c.rebaseCurrent || c.rebaseTracked || c.rebaseUntracked) {
+		return jiri.UsageErrorf(ctx, "Cannot combine -detach with rebase flags")
+	}
 	checkout.Attempts = c.attempts
 
 	if c.autoupdate {
@@ -144,6 +152,7 @@ func (c *updateCmd) run(ctx context.Context, args []string) error {
 			RebaseTracked:         c.rebaseTracked,
 			RebaseUntracked:       c.rebaseUntracked,
 			RebaseAll:             c.rebaseAll,
+			Detach:                c.detach,
 			RunHooks:              c.runHooks,
 			FetchPackages:         c.fetchPkgs,
 			RunHookTimeout:        c.hookTimeout,

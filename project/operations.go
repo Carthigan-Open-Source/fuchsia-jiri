@@ -411,13 +411,20 @@ func (op deleteOperation) Test(ctx context.Context) error {
 	return nil
 }
 
-// moveOperation represents the relocation of a project.
-type moveOperation struct {
-	commonOperation
+// syncOptions configures how syncProjectMaster updates a project's HEAD and
+// local branches.
+type syncOptions struct {
 	rebaseTracked   bool
 	rebaseUntracked bool
 	rebaseAll       bool
 	snapshot        bool
+	detach          bool
+}
+
+// moveOperation represents the relocation of a project.
+type moveOperation struct {
+	commonOperation
+	syncOpts syncOptions
 }
 
 func (op moveOperation) Kind() string {
@@ -435,7 +442,7 @@ func (op moveOperation) Run(ctx context.Context) error {
 			return fmtError(err)
 		}
 	}
-	if err := syncProjectMaster(ctx, op.project, op.state, op.rebaseTracked, op.rebaseUntracked, op.rebaseAll, op.snapshot); err != nil {
+	if err := syncProjectMaster(ctx, op.project, op.state, op.syncOpts); err != nil {
 		return err
 	}
 	return writeMetadata(ctx, op.project, op.project.Path)
@@ -502,10 +509,7 @@ func checkMoveDestination(src, dst string) error {
 // changeRemoteOperation represents the change of remote URL
 type changeRemoteOperation struct {
 	commonOperation
-	rebaseTracked   bool
-	rebaseUntracked bool
-	rebaseAll       bool
-	snapshot        bool
+	syncOpts syncOptions
 }
 
 func (op changeRemoteOperation) Kind() string {
@@ -561,7 +565,7 @@ func (op changeRemoteOperation) Run(ctx context.Context) error {
 		return err
 	}
 
-	if err := syncProjectMaster(ctx, op.project, op.state, op.rebaseTracked, op.rebaseUntracked, op.rebaseAll, op.snapshot); err != nil {
+	if err := syncProjectMaster(ctx, op.project, op.state, op.syncOpts); err != nil {
 		return err
 	}
 
@@ -579,10 +583,7 @@ func (op changeRemoteOperation) Test(ctx context.Context) error {
 // updateOperation represents the update of a project.
 type updateOperation struct {
 	commonOperation
-	rebaseTracked   bool
-	rebaseUntracked bool
-	rebaseAll       bool
-	snapshot        bool
+	syncOpts syncOptions
 }
 
 func (op updateOperation) Kind() string {
@@ -590,7 +591,7 @@ func (op updateOperation) Kind() string {
 }
 
 func (op updateOperation) Run(ctx context.Context) error {
-	if err := syncProjectMaster(ctx, op.project, op.state, op.rebaseTracked, op.rebaseUntracked, op.rebaseAll, op.snapshot); err != nil {
+	if err := syncProjectMaster(ctx, op.project, op.state, op.syncOpts); err != nil {
 		return err
 	}
 	return writeMetadata(ctx, op.project, op.project.Path)
@@ -759,10 +760,7 @@ func computeOperations(
 	localProjects,
 	remoteProjects Projects,
 	states map[ProjectKey]*ProjectState,
-	rebaseTracked,
-	rebaseUntracked,
-	rebaseAll,
-	snapshot bool,
+	opts syncOptions,
 	localManifestProjects []string,
 ) (operations, error) {
 	result := operations{}
@@ -799,7 +797,7 @@ func computeOperations(
 		if s, ok := states[key]; ok {
 			state = s
 		}
-		result = append(result, computeOp(local, remote, state, rebaseTracked, rebaseUntracked, rebaseAll, snapshot))
+		result = append(result, computeOp(local, remote, state, opts))
 	}
 	sort.Sort(result)
 	return result, nil
@@ -854,7 +852,7 @@ func getProjectsToSkip(allProjects []Project, remoteProjects Projects, localMani
 	return skipProjects, nil
 }
 
-func computeOp(local, remote *Project, state *ProjectState, rebaseTracked, rebaseUntracked, rebaseAll, snapshot bool) operation {
+func computeOp(local, remote *Project, state *ProjectState, opts syncOptions) operation {
 	switch {
 	case local == nil && remote != nil:
 		return createOperation{commonOperation{
@@ -870,16 +868,16 @@ func computeOp(local, remote *Project, state *ProjectState, rebaseTracked, rebas
 		}}
 	case local != nil && remote != nil:
 		localBranchesNeedUpdating := false
-		if !snapshot {
+		if !opts.snapshot && !opts.detach {
 			cb := state.CurrentBranch
-			if rebaseAll {
+			if opts.rebaseAll {
 				for _, branch := range state.Branches {
 					if branch.Tracking != nil {
 						if branch.Revision != branch.Tracking.Revision {
 							localBranchesNeedUpdating = true
 							break
 						}
-					} else if rebaseUntracked && rebaseAll {
+					} else if opts.rebaseUntracked && opts.rebaseAll {
 						// We put checks for untracked-branch updating in syncProjectMaster function
 						localBranchesNeedUpdating = true
 						break
@@ -891,42 +889,57 @@ func computeOp(local, remote *Project, state *ProjectState, rebaseTracked, rebas
 		}
 		switch {
 		case local.Remote != remote.Remote:
-			return changeRemoteOperation{commonOperation{
-				destination: remote.Path,
-				project:     *remote,
-				source:      local.Path,
-				state:       *state,
-			}, rebaseTracked, rebaseUntracked, rebaseAll, snapshot}
+			return changeRemoteOperation{
+				commonOperation: commonOperation{
+					destination: remote.Path,
+					project:     *remote,
+					source:      local.Path,
+					state:       *state,
+				},
+				syncOpts: opts,
+			}
 		case local.Path != remote.Path:
 			// moveOperation also does an update, so we don't need to check the
 			// revision here.
-			return moveOperation{commonOperation{
-				destination: remote.Path,
-				project:     *remote,
-				source:      local.Path,
-				state:       *state,
-			}, rebaseTracked, rebaseUntracked, rebaseAll, snapshot}
-		case snapshot && local.Revision != remote.Revision:
-			return updateOperation{commonOperation{
-				destination: remote.Path,
-				project:     *remote,
-				source:      local.Path,
-				state:       *state,
-			}, rebaseTracked, rebaseUntracked, rebaseAll, snapshot}
+			return moveOperation{
+				commonOperation: commonOperation{
+					destination: remote.Path,
+					project:     *remote,
+					source:      local.Path,
+					state:       *state,
+				},
+				syncOpts: opts,
+			}
+		case (opts.snapshot && local.Revision != remote.Revision) || (opts.detach && (state.CurrentBranch.Name != "" || local.Revision != remote.Revision)):
+			return updateOperation{
+				commonOperation: commonOperation{
+					destination: remote.Path,
+					project:     *remote,
+					source:      local.Path,
+					state:       *state,
+				},
+				syncOpts: opts,
+			}
 		case localBranchesNeedUpdating || (state.CurrentBranch.Name == "" && local.Revision != remote.Revision):
-			return updateOperation{commonOperation{
-				destination: remote.Path,
-				project:     *remote,
-				source:      local.Path,
-				state:       *state,
-			}, rebaseTracked, rebaseUntracked, rebaseAll, snapshot}
+			return updateOperation{
+				commonOperation: commonOperation{
+					destination: remote.Path,
+					project:     *remote,
+					source:      local.Path,
+					state:       *state,
+				},
+				syncOpts: opts,
+			}
 		case state.CurrentBranch.Tracking == nil && local.Revision != remote.Revision:
-			return updateOperation{commonOperation{
-				destination: remote.Path,
-				project:     *remote,
-				source:      local.Path,
-				state:       *state,
-			}, rebaseTracked, rebaseUntracked, rebaseAll, snapshot}
+			return updateOperation{
+				commonOperation: commonOperation{
+					destination: remote.Path,
+					project:     *remote,
+					source:      local.Path,
+					state:       *state,
+				},
+				syncOpts: opts,
+			}
 		default:
 			return nullOperation{commonOperation{
 				destination: remote.Path,
