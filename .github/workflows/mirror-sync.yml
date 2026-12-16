@@ -1,0 +1,93 @@
+# Keeps this unofficial mirror up to date with https://fuchsia.googlesource.com/jiri
+#
+# Every upstream branch and tag is copied unchanged. The default branch, `mirror`,
+# is upstream `main` plus this file (and without upstream's own workflows),
+# because GitHub only runs schedules from the default branch.
+name: Sync from upstream
+
+on:
+  schedule:
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mirror-sync
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPSTREAM: https://fuchsia.googlesource.com/jiri
+      BRANCH: main
+    steps:
+      - name: Copy branches and tags, then update the mirror branch
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          github="https://github.com/${GITHUB_REPOSITORY}.git"
+          git init -q --bare repo
+          cd repo
+          git config http.postBuffer 2000000000
+          git config gc.auto 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config remote.upstream.url "$UPSTREAM"
+
+          refs() { git ls-remote --heads --tags --refs "$1" | { grep -v 'refs/heads/mirror$' || true; } | sort; }
+          refs "$UPSTREAM" > upstream.txt
+          refs "$github" > have.txt
+          test -s upstream.txt
+          merged=$(gh api "repos/$GITHUB_REPOSITORY/commits/mirror" --jq '.parents | length')
+          if cmp -s upstream.txt have.txt && [ "$merged" -gt 0 ]; then
+            echo "Already up to date."
+            exit 0
+          fi
+
+          if [ -s have.txt ]; then
+            # Update: history first, then only the file contents that are new.
+            git config remote.upstream.promisor true
+            git config remote.upstream.partialclonefilter blob:none
+            git fetch -q --filter=blob:none upstream '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
+          else
+            # First import: everything is needed.
+            git fetch -q upstream '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
+          fi
+          # Never let an upstream branch called "mirror" overwrite ours.
+          git update-ref -d refs/heads/mirror
+
+          # GitHub rejects a single push over 2 GB, so large first imports go up in parts.
+          mb=$(( $(du -sk objects | cut -f1) / 1024 ))
+          echo "Fetched ${mb} MB"
+          if [ ! -s have.txt ] && [ "$mb" -gt 1000 ]; then
+            git rev-list --first-parent --reverse "refs/heads/$BRANCH" > commits.txt
+            total=$(wc -l < commits.txt); parts=$(( mb / 250 + 1 ))
+            for i in $(seq 1 "$parts"); do
+              sha=$(sed -n "$(( (total * i + parts - 1) / parts ))p" commits.txt)
+              echo "Part $i of $parts: $sha"
+              git push -q --force "$github" "$sha:refs/heads/$BRANCH"
+            done
+          fi
+          git push --force "$github" '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
+
+          git fetch -q "$github" +refs/heads/mirror:refs/sync/mirror
+          if git merge-base --is-ancestor "refs/heads/$BRANCH" refs/sync/mirror; then
+            echo "The mirror branch is already current."
+            exit 0
+          fi
+          file=.github/workflows/mirror-sync.yml
+          blob=$(git rev-parse "refs/sync/mirror:$file")
+          export GIT_INDEX_FILE="$PWD/mirror.index"
+          git read-tree "refs/heads/$BRANCH"
+          {
+            git ls-tree -r --name-only "refs/heads/$BRANCH" .github/workflows/ |
+              sed "s/^/0 0000000000000000000000000000000000000000\t/"
+            printf '100644 %s 0\t%s\n' "$blob" "$file"
+          } | git update-index --index-info
+          tree=$(git write-tree --missing-ok)
+          commit=$(git commit-tree "$tree" -p refs/sync/mirror -p "refs/heads/$BRANCH" -m "Merge upstream $BRANCH")
+          git push "$github" "$commit:refs/heads/mirror"
