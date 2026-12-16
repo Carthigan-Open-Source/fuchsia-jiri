@@ -1,0 +1,87 @@
+package color
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestColors(t *testing.T) {
+	t.Parallel()
+	c := NewColor(ColorAlways)
+	colorFns := []Colorfn{c.Black, c.Red, c.Green, c.Yellow, c.Magenta, c.Cyan, c.White, c.DefaultColor}
+	colorCodes := []ColorCode{BlackFg, RedFg, GreenFg, YellowFg, MagentaFg, CyanFg, WhiteFg, DefaultFg}
+
+	// Test with attr
+	for i, colorCode := range colorCodes {
+		fn := colorFns[i]
+		str := fmt.Sprintf("test string: %d", i)
+		coloredStr := fn("test string: %d", i)
+		expectedStr := fmt.Sprintf("%v%vm%v%v", escape, colorCode, str, clear)
+		if colorCode == DefaultFg {
+			expectedStr = str
+		}
+		if coloredStr != expectedStr {
+			t.Fatalf("Expected string:%v\n, got: %v", expectedStr, coloredStr)
+
+		}
+	}
+
+	// Test without attr
+	for i, colorCode := range colorCodes {
+		fn := colorFns[i]
+		str := "test string"
+		coloredStr := fn(str)
+		expectedStr := fmt.Sprintf("%v%vm%v%v", escape, colorCode, str, clear)
+		if colorCode == DefaultFg {
+			expectedStr = str
+		} else {
+		}
+		if coloredStr != expectedStr {
+			t.Fatalf("Expected string:%v\n, got: %v", expectedStr, coloredStr)
+
+		}
+	}
+}
+
+func TestColorsDisabled(t *testing.T) {
+	t.Parallel()
+	c := NewColor(ColorNever)
+	colorFns := []Colorfn{c.Black, c.Red, c.Green, c.Yellow, c.Magenta, c.Cyan, c.White, c.DefaultColor}
+
+	// Test with attr
+	for i, fn := range colorFns {
+		str := fmt.Sprintf("test string: %d", i)
+		coloredStr := fn("test string: %d", i)
+		if coloredStr != str {
+			t.Fatalf("Expected string:%v\n, got: %v", str, coloredStr)
+
+		}
+	}
+
+	// Test without attr
+	for _, fn := range colorFns {
+		str := "test string"
+		coloredStr := fn(str)
+		if coloredStr != str {
+			t.Fatalf("Expected string:%v\n, got: %v", str, coloredStr)
+
+		}
+	}
+}
+
+func TestContextRoundTrip(t *testing.T) {
+	c := NewColor(ColorNever)
+	ctx := WithColor(t.Context(), c)
+	if got := FromContext(ctx); got != c {
+		t.Errorf("FromContext() = %v, want %v", got, c)
+	}
+}
+
+func TestFromContextPanicsWithoutColor(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Errorf("FromContext() did not panic")
+		}
+	}()
+	FromContext(t.Context())
+}

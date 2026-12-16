@@ -1,0 +1,115 @@
+// Copyright 2015 The Vanadium Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package project
+
+import (
+	"context"
+	"fmt"
+
+	"go.fuchsia.dev/jiri"
+	"go.fuchsia.dev/jiri/gitutil"
+)
+
+type ReferenceState struct {
+	Name     string
+	Revision string
+}
+
+type BranchState struct {
+	*ReferenceState
+	Tracking *ReferenceState
+}
+
+type ProjectState struct {
+	Branches       []BranchState
+	CurrentBranch  BranchState
+	HasUncommitted bool
+	HasUntracked   bool
+	Project        Project
+}
+
+func setProjectState(ctx context.Context, state *ProjectState, checkDirty bool, ch chan<- error) {
+	var err error
+	scm := gitutil.New(gitutil.RootDirOpt(state.Project.Path))
+	branches, err := scm.GetAllBranchesInfo(ctx)
+	if err != nil {
+		ch <- err
+		return
+	}
+	state.CurrentBranch = BranchState{
+		&ReferenceState{
+			Name: "",
+		},
+		nil,
+	}
+	for _, branch := range branches {
+		b := BranchState{
+			&ReferenceState{
+				Name:     branch.Name,
+				Revision: branch.Revision,
+			},
+			nil,
+		}
+		if branch.Tracking != nil {
+			b.Tracking = &ReferenceState{
+				Name:     branch.Tracking.Name,
+				Revision: branch.Tracking.Revision,
+			}
+		}
+		state.Branches = append(state.Branches, b)
+		if branch.IsHead {
+			state.CurrentBranch = b
+		}
+	}
+	if state.CurrentBranch.Name == "" {
+		if state.CurrentBranch.Revision, err = scm.CurrentRevision(ctx); err != nil {
+			ch <- err
+			return
+		}
+	}
+	if checkDirty {
+		state.HasUncommitted, err = scm.HasUncommittedChanges(ctx)
+		if err != nil {
+			ch <- fmt.Errorf("Cannot get uncommitted changes for project %q: %v", state.Project.Name, err)
+			return
+		}
+		state.HasUntracked, err = scm.HasUntrackedFiles(ctx)
+		if err != nil {
+			ch <- fmt.Errorf("Cannot get untracked changes for project %q: %v", state.Project.Name, err)
+			return
+		}
+	}
+	ch <- nil
+}
+
+func GetProjectStates(ctx context.Context, projects Projects, checkDirty bool) (map[ProjectKey]*ProjectState, error) {
+	jiri.TimerPush(ctx, "Get project states")
+	defer jiri.TimerPop(ctx)
+	states := make(map[ProjectKey]*ProjectState, len(projects))
+	sem := make(chan error, len(projects))
+	for key, project := range projects {
+		state := &ProjectState{
+			Project: project,
+		}
+		states[key] = state
+		go setProjectState(ctx, state, checkDirty, sem)
+	}
+	for range projects {
+		err := <-sem
+		if err != nil {
+			return nil, err
+		}
+	}
+	return states, nil
+}
+
+func GetProjectState(ctx context.Context, project Project, checkDirty bool) (*ProjectState, error) {
+	sem := make(chan error, 1)
+	state := &ProjectState{
+		Project: project,
+	}
+	setProjectState(ctx, state, checkDirty, sem)
+	return state, <-sem
+}
