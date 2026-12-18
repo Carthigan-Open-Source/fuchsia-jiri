@@ -2,8 +2,16 @@
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 
-min_shac_version: "0.1.45"
+min_shac_version: "0.1.75"
 allow_network: False
+requirements {
+    direct {
+        url: "fuchsia.googlesource.com/shac-project/checks-go"
+        alias: "checks-go"
+        version: "af630833298d4213ce1a60f20e2936a8d86f81ba"
+    }
+}
+ignore: "/.tools/"
 passthrough_env: [
     {
         # Provide Go commands access to the Go cache to speed up compilation.

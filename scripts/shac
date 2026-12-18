@@ -11,7 +11,7 @@
 set -eu -o pipefail
 
 GO_VERSION="version:3@1.27.1"
-SHAC_VERSION="git_revision:63c0571f70f71c533d5ce623fb30a4d8813f24af"
+SHAC_VERSION="git_revision:fc6eb8cc758009153636fd68150c6e5d75a82468"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TOOLS_DIR="$REPO_ROOT/.tools"
