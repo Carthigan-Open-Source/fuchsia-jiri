@@ -1061,8 +1061,11 @@ func retryWithBackoff(ctx context.Context, baseDelay time.Duration, fn func() er
 		if err == nil {
 			return nil
 		}
-		if ctx.Err() != nil {
-			return err
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if errors.Is(err, ctxErr) {
+				return err
+			}
+			return ctxErr
 		}
 		if isUnauthenticatedRBEError(err) && !authRetried {
 			authRetried = true

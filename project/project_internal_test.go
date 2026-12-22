@@ -6,7 +6,9 @@ package project
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1203,5 +1205,52 @@ func TestEnsureDestinationViaRBE_RejectsOverrideAbsDir(t *testing.T) {
 	_, _, err := EnsureDestinationViaRBE(ctx, checkout.Root, dest, nil, nil, nil, 5)
 	if err == nil || !strings.Contains(err.Error(), "OverrideAbsDir") {
 		t.Fatalf("expected EnsureDestinationViaRBE to reject OverrideAbsDir, got %v", err)
+	}
+}
+
+func TestRetryWithBackoff_CanceledContext(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name           string
+		fnErr          error
+		wantExactMatch bool
+		wantErr        error
+	}{
+		{
+			name:    "non_context_error_returns_ctx_err",
+			fnErr:   &grpcStatusError{code: "14", message: "unavailable"},
+			wantErr: context.Canceled,
+		},
+		{
+			name:           "wrapped_context_error_preserved",
+			fnErr:          fmt.Errorf("rpc failed: %w", context.Canceled),
+			wantExactMatch: true,
+			wantErr:        context.Canceled,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			calls := 0
+			err := retryWithBackoff(ctx, 5*time.Second, func() error {
+				calls++
+				cancel()
+				return tc.fnErr
+			})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("retryWithBackoff() error = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantExactMatch && err != tc.fnErr {
+				t.Errorf("retryWithBackoff() error = %v, want preserved %v", err, tc.fnErr)
+			}
+			if calls != 1 {
+				t.Errorf("calls = %d, want 1", calls)
+			}
+		})
 	}
 }
