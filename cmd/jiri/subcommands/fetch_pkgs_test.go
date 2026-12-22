@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -30,7 +31,14 @@ func init() {
 	project.SetAllowNonCasfsXattrFallbackForTest(true)
 }
 
-func startMockRBECasfsServer(t *testing.T) (rbeServiceURL string, abfsCacheDir string) {
+type mockRBECasfsIndexServer struct {
+	rbeServiceURL string
+	abfsCacheDir  string
+	gcsEndpoint   string
+	addIndexEntry func(pkgName, instID string, tree *project.RBETree)
+}
+
+func startMockRBECasfsServer(t *testing.T) *mockRBECasfsIndexServer {
 	t.Helper()
 
 	abfsDir, err := os.MkdirTemp("", "jiri-subcmd-cm-*")
@@ -40,28 +48,8 @@ func startMockRBECasfsServer(t *testing.T) (rbeServiceURL string, abfsCacheDir s
 	t.Cleanup(func() { _ = os.RemoveAll(abfsDir) })
 
 	var mu sync.Mutex
-	localMaps := make(map[string][]string)
-	casStore := make(map[project.RBEDigest][]byte)
-
-	binSockPath := filepath.Join(abfsDir, "socket")
-	binLn, err := net.Listen("unix", binSockPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = binLn.Close() })
-	go func() {
-		for {
-			conn, err := binLn.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				defer c.Close()
-				_, _ = io.Copy(io.Discard, c)
-				_, _ = c.Write([]byte{0})
-			}(conn)
-		}
-	}()
+	casStore := make(map[project.RBEDigest]bool)
+	gcsObjects := make(map[string][]byte)
 
 	httpSockPath := filepath.Join(abfsDir, "http.socket")
 	httpLn, err := net.Listen("unix", httpSockPath)
@@ -79,32 +67,6 @@ func startMockRBECasfsServer(t *testing.T) (rbeServiceURL string, abfsCacheDir s
 			RBERemote:   rbeSrv.URL,
 			CacheDir:    abfsDir,
 		})
-	})
-	cmMux.HandleFunc("/new-map", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			From string `json:"From"`
-			To   string `json:"To"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		mu.Lock()
-		localMaps[body.From] = append(localMaps[body.From], body.To)
-		mu.Unlock()
-		w.WriteHeader(http.StatusOK)
-	})
-	cmMux.HandleFunc("/sync/wait", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-	cmMux.HandleFunc("/map-results", func(w http.ResponseWriter, r *http.Request) {
-		var fromHash string
-		_ = json.NewDecoder(r.Body).Decode(&fromHash)
-		mu.Lock()
-		res := localMaps[fromHash]
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(res)
-	})
-	cmMux.HandleFunc("/fetch-map", func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "not found", http.StatusNotFound)
 	})
 	cmSrv := &http.Server{Handler: cmMux}
 	go func() { _ = cmSrv.Serve(httpLn) }()
@@ -144,7 +106,7 @@ func startMockRBECasfsServer(t *testing.T) (rbeServiceURL string, abfsCacheDir s
 		var missing []project.RBEDigest
 		mu.Lock()
 		for _, d := range reqDigests {
-			if _, ok := casStore[d]; !ok {
+			if !casStore[d] {
 				missing = append(missing, d)
 			}
 		}
@@ -153,88 +115,94 @@ func startMockRBECasfsServer(t *testing.T) (rbeServiceURL string, abfsCacheDir s
 		w.Header().Set("Grpc-Status", "0")
 		writeGRPCFrame(w, project.MarshalFindMissingBlobsResponse(missing))
 	})
-	rbeMux.HandleFunc("/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchUpdateBlobs", func(w http.ResponseWriter, r *http.Request) {
-		frame, err := readGRPCFrame(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		blobs, err := project.UnmarshalBatchUpdateBlobsRequest(frame)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		var digests []project.RBEDigest
-		mu.Lock()
-		for d, data := range blobs {
-			casStore[d] = data
-			digests = append(digests, d)
-		}
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/grpc+proto")
-		w.Header().Set("Grpc-Status", "0")
-		writeGRPCFrame(w, project.MarshalBatchUpdateBlobsResponse(digests))
-	})
-	rbeMux.HandleFunc("/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchReadBlobs", func(w http.ResponseWriter, r *http.Request) {
-		frame, err := readGRPCFrame(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		digests, err := project.UnmarshalBatchReadBlobsRequest(frame)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		found := make(map[project.RBEDigest][]byte)
-		mu.Lock()
-		for _, d := range digests {
-			if data, ok := casStore[d]; ok {
-				found[d] = data
-			}
-		}
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/grpc+proto")
-		w.Header().Set("Grpc-Status", "0")
-		writeGRPCFrame(w, project.MarshalBatchReadBlobsResponse(found))
-	})
-
 	rbeSrv = httptest.NewServer(rbeMux)
 	t.Cleanup(rbeSrv.Close)
-	return rbeSrv.URL, abfsDir
+
+	gcsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rest, ok := strings.CutPrefix(r.URL.Path, "/storage/v1/b/")
+		bucket, object, _ := strings.Cut(rest, "/o/")
+		if !ok || r.URL.Query().Get("alt") != "media" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		data, found := gcsObjects[bucket+"/"+object]
+		mu.Unlock()
+		if !found {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	t.Cleanup(gcsSrv.Close)
+
+	return &mockRBECasfsIndexServer{
+		rbeServiceURL: rbeSrv.URL,
+		abfsCacheDir:  abfsDir,
+		gcsEndpoint:   gcsSrv.URL,
+		addIndexEntry: func(pkgName, instID string, tree *project.RBETree) {
+			mu.Lock()
+			defer mu.Unlock()
+			obj := "test-bucket/tbi/prebuilt/" + pkgName + "/" + instID + ".json"
+			gcsObjects[obj] = tree.MarshalJSONBytes()
+			for _, d := range tree.FileDigests() {
+				casStore[d] = true
+			}
+		},
+	}
 }
 
 func TestFetchPackages_LocalManifest_RBECasfs(t *testing.T) {
-	t.Parallel()
+	srv := startMockRBECasfsServer(t)
+	restoreEndpoint := project.SetPrebuiltTreeIndexEndpointForTest(srv.gcsEndpoint)
+	t.Cleanup(restoreEndpoint)
 
-	rbeServiceURL, abfsCacheDir := startMockRBECasfsServer(t)
+	const indexURL = "gs://test-bucket/tbi/prebuilt"
+
 	jqInstID := "0123456789abcdef0123456789abcdef01234567"
 	jqPkgPath := "prebuilt/third_party/jq/linux-x64"
 	jqBinPayload := "#!/bin/sh\necho jq-1.7\n"
+	wantJQDigest := project.DigestBytes([]byte(jqBinPayload))
 
 	shacInstID := "fedcba9876543210fedcba9876543210fedcba98"
 	shacPkgPath := "prebuilt/third_party/shac/linux-x64"
 	shacBinPayload := "#!/bin/sh\necho shac-0.1\n"
+	wantShacDigest := project.DigestBytes([]byte(shacBinPayload))
 
-	setupWorkspace := func(t *testing.T, provider string, explicitRBEFlags bool, installMockCIPD bool) string {
+	srv.addIndexEntry("fuchsia/third_party/jq/linux-amd64", jqInstID, &project.RBETree{
+		RBEInstance: "projects/test-rbe/instances/default",
+		Root: project.RBEDirectory{
+			Directories: []project.RBEDirectory{{
+				Name: "bin",
+				Files: []project.RBEFileNode{{
+					Name:         "jq",
+					Digest:       wantJQDigest,
+					IsExecutable: true,
+				}},
+			}},
+		},
+	})
+	srv.addIndexEntry("fuchsia/third_party/shac/linux-amd64", shacInstID, &project.RBETree{
+		Root: project.RBEDirectory{
+			Files: []project.RBEFileNode{{
+				Name:         "shac",
+				Digest:       wantShacDigest,
+				IsExecutable: true,
+			}},
+		},
+	})
+
+	setupWorkspace := func(t *testing.T, withIndex bool, manifestXML string, installMockCIPD bool) string {
 		t.Helper()
 		wsRoot := t.TempDir()
 
 		var initArgs []string
-		if provider != "" {
+		if withIndex {
 			initArgs = append(
 				initArgs,
-				"-prebuilt-provider="+provider,
-				"-prebuilt-ttl-refresh=168h",
-				"-abfs-cache-dir="+abfsCacheDir,
+				"-abfs-cache-dir="+srv.abfsCacheDir,
+				"-prebuilt-tree-index="+indexURL,
 			)
-			if explicitRBEFlags {
-				initArgs = append(
-					initArgs,
-					"-rbe-instance=projects/test-rbe/instances/default",
-					"-rbe-service="+rbeServiceURL,
-				)
-			}
 		}
 		initArgs = append(initArgs, wsRoot)
 
@@ -248,17 +216,6 @@ func TestFetchPackages_LocalManifest_RBECasfs(t *testing.T) {
 			t.Fatalf("init run failed: %v", err)
 		}
 
-		manifestXML := `<manifest>
-  <packages>
-    <package name="fuchsia/third_party/jq/linux-amd64"
-             version="` + jqInstID + `"
-             path="` + jqPkgPath + `"/>
-    <package name="fuchsia/third_party/shac/linux-amd64"
-             version="` + shacInstID + `"
-             path="` + shacPkgPath + `"/>
-  </packages>
-</manifest>
-`
 		if err := os.WriteFile(filepath.Join(wsRoot, jiri.JiriManifestFile), []byte(manifestXML), 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -268,7 +225,8 @@ func TestFetchPackages_LocalManifest_RBECasfs(t *testing.T) {
 			if err := os.MkdirAll(binDir, 0755); err != nil {
 				t.Fatal(err)
 			}
-			// Mock cipd binary that inspects -ensure-file and unpacks the requested package into -root.
+			// Mock cipd binary that unpacks requested instances into -root/instances/<id>
+			// based on @Subdir lines in the master/subset ensure file.
 			cipdScript := `#!/bin/sh
 export PATH="/usr/bin:/bin:$PATH"
 root=""
@@ -287,16 +245,29 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ -n "$root" ] && [ -n "$ef" ]; then
-  if grep -q "fuchsia/third_party/jq" "$ef"; then
-    mkdir -p "$root/bin"
-    printf '%s' '` + jqBinPayload + `' > "$root/bin/jq"
-    chmod 0755 "$root/bin/jq"
-  fi
-  if grep -q "fuchsia/third_party/shac" "$ef"; then
-    mkdir -p "$root"
-    printf '%s' '` + shacBinPayload + `' > "$root/shac"
-    chmod 0755 "$root/shac"
-  fi
+  subdir=""
+  while IFS= read -r line; do
+    case "$line" in
+      "@Subdir "*)
+        subdir="${line#@Subdir }"
+        ;;
+      "fuchsia/third_party/jq/"*)
+        mkdir -p "$root/$subdir/bin"
+        printf '%s' '` + jqBinPayload + `' > "$root/$subdir/bin/jq"
+        chmod 0755 "$root/$subdir/bin/jq"
+        ;;
+      "fuchsia/third_party/shac/"*)
+        mkdir -p "$root/$subdir"
+        printf '%s' '` + shacBinPayload + `' > "$root/$subdir/shac"
+        chmod 0755 "$root/$subdir/shac"
+        ;;
+      "fuchsia/third_party/unindexed/"*)
+        mkdir -p "$root/$subdir/bin"
+        printf '%s' '#!/bin/sh\necho unindexed\n' > "$root/$subdir/bin/tool"
+        chmod 0755 "$root/$subdir/bin/tool"
+        ;;
+    esac
+  done < "$ef"
 fi
 `
 			if err := os.WriteFile(filepath.Join(binDir, "cipd"), []byte(cipdScript), 0755); err != nil {
@@ -305,6 +276,18 @@ fi
 		}
 		return wsRoot
 	}
+
+	defaultManifest := `<manifest>
+  <packages>
+    <package name="fuchsia/third_party/jq/linux-amd64"
+             version="` + jqInstID + `"
+             path="` + jqPkgPath + `"/>
+    <package name="fuchsia/third_party/shac/linux-amd64"
+             version="` + shacInstID + `"
+             path="` + shacPkgPath + `"/>
+  </packages>
+</manifest>
+`
 
 	runFetchPkgs := func(t *testing.T, wsRoot string, args []string) (subcommands.ExitStatus, string, string) {
 		t.Helper()
@@ -329,7 +312,7 @@ fi
 		return status, stdout.String(), stderr.String()
 	}
 
-	// 1. Removed duplicate flags on fetch-packages must be rejected by flag parsing.
+	// 1. Removed flags on fetch-packages must be rejected by flag parsing.
 	for _, removedFlag := range []string{"-prebuilt-provider=rbe-casfs", "-rbe-local-cas-dir=/tmp/cas", "-rbe-instance=foo", "-rbe-service=bar", "-abfs-cache-dir=/tmp/abfs", "-prebuilt-ttl-refresh=24h"} {
 		cmd := &fetchPkgsCmd{}
 		fs := flag.NewFlagSet("fetch-packages", flag.ContinueOnError)
@@ -340,71 +323,103 @@ fi
 		}
 	}
 
-	// 2. Workspace 1 (Cold RBE, prebuilt-provider=rbe-casfs, auto-discovered RBEInstance/RBERemote via /read-config):
-	// unpacks via ephemeral temp dir, populates abfs-maps + RBE CAS, virtualizes 0-byte files, and never creates .jiri_root/packages.
-	ws1 := setupWorkspace(t, "rbe-casfs", false, true)
+	// 2. Indexed workspace (no mock CIPD binary, no <prebuilt_provider> tag, auto-discovered RBEInstance/RBERemote via /read-config):
+	// materializes 0-byte virtual placeholder files with casfs.ari_size metadata and never creates .jiri_root/packages.
+	ws1 := setupWorkspace(t, true, defaultManifest, false)
 	status, _, stderr := runFetchPkgs(t, ws1, []string{
 		"--local-manifest",
 		"-skip-local-projects",
 	})
 	if status != subcommands.ExitSuccess {
-		t.Fatalf("ws1 fetch-packages --local-manifest (rbe-casfs) failed (status=%v): %s", status, stderr)
+		t.Fatalf("ws1 fetch-packages --local-manifest (prebuilt-tree-index) failed (status=%v): %s", status, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(ws1, jiri.RootMetaDir, "packages")); !os.IsNotExist(err) {
-		t.Errorf("expected ws1 .jiri_root/packages to never be created by rbe-casfs, got err=%v", err)
+		t.Errorf("expected ws1 .jiri_root/packages to never be created on index hits, got err=%v", err)
 	}
-
-	// 3. Workspace 2 (Warm RBE, no mock CIPD binary and no .jiri_root/packages, prebuilt-provider=rbe-casfs):
-	// materializes 0-byte virtual placeholder files with casfs.ari_size metadata.
-	ws2 := setupWorkspace(t, "rbe-casfs", false, false)
-	status, _, stderr = runFetchPkgs(t, ws2, []string{
-		"--local-manifest",
-		"-skip-local-projects",
-	})
-	if status != subcommands.ExitSuccess {
-		t.Fatalf("ws2 fetch-packages --local-manifest (rbe-casfs) failed (status=%v): %s", status, stderr)
-	}
-	if _, err := os.Stat(filepath.Join(ws2, jiri.RootMetaDir, "packages")); !os.IsNotExist(err) {
-		t.Errorf("expected ws2 .jiri_root/packages to never be created by rbe-casfs, got err=%v", err)
-	}
-	jqFi2, err := os.Lstat(filepath.Join(ws2, jqPkgPath, "bin", "jq"))
+	jqFi, err := os.Lstat(filepath.Join(ws1, jqPkgPath, "bin", "jq"))
 	if err != nil {
-		t.Fatalf("ws2 bin/jq missing: %v", err)
+		t.Fatalf("ws1 bin/jq missing: %v", err)
 	}
-	if jqFi2.Size() != 0 {
-		t.Errorf("ws2 (rbe-casfs) bin/jq physical size = %d, want 0", jqFi2.Size())
+	if jqFi.Size() != 0 {
+		t.Errorf("ws1 bin/jq physical size = %d, want 0", jqFi.Size())
 	}
-	if jqFi2.Mode()&0111 == 0 {
-		t.Errorf("ws2 (rbe-casfs) bin/jq mode = %o, want executable", jqFi2.Mode())
+	if jqFi.Mode()&0111 == 0 {
+		t.Errorf("ws1 bin/jq mode = %o, want executable", jqFi.Mode())
 	}
-
-	stamp2, err := project.NewCacheStamp(filepath.Join(ws2, jqPkgPath)).ReadData()
+	stamp1, err := project.NewCacheStamp(filepath.Join(ws1, jqPkgPath)).ReadData()
 	if err != nil {
-		t.Fatalf("ws2 failed to read jq cache stamp: %v", err)
+		t.Fatalf("ws1 failed to read jq cache stamp: %v", err)
 	}
-	if !stamp2.Virtualized {
-		t.Errorf("ws2 jq stamp Virtualized = false, want true")
+	if !stamp1.Virtualized {
+		t.Errorf("ws1 jq stamp Virtualized = false, want true")
 	}
-	wantJQDigest := project.DigestBytes([]byte(jqBinPayload))
 	wantJQARI := fmt.Sprintf("rbe:%s:%d:%d", wantJQDigest.Hash, wantJQDigest.SizeBytes, wantJQDigest.SizeBytes)
-	if gotARI := stamp2.CasfsARIs[filepath.Join("bin", "jq")]; gotARI != wantJQARI {
-		t.Errorf("ws2 jq stamp CasfsARIs[bin/jq] = %q, want %q", gotARI, wantJQARI)
+	if gotARI := stamp1.CasfsARIs[filepath.Join("bin", "jq")]; gotARI != wantJQARI {
+		t.Errorf("ws1 jq stamp CasfsARIs[bin/jq] = %q, want %q", gotARI, wantJQARI)
 	}
 
-	// 4. Workspace 3: Explicit -rbe-instance and -rbe-service overrides on jiri init also succeed.
-	ws3 := setupWorkspace(t, "rbe-casfs", true, false)
-	status, _, stderr = runFetchPkgs(t, ws3, []string{
+	// 3. Index miss falls back to plain physical CIPD materialization (Virtualized=false).
+	unindexedID := "1111111111111111111111111111111111111111"
+	mixedManifest := `<manifest>
+  <packages>
+    <package name="fuchsia/third_party/jq/linux-amd64"
+             version="` + jqInstID + `"
+             path="` + jqPkgPath + `"/>
+    <package name="fuchsia/third_party/unindexed/linux-amd64"
+             version="` + unindexedID + `"
+             path="prebuilt/third_party/unindexed/linux-x64"/>
+  </packages>
+</manifest>
+`
+	wsMiss := setupWorkspace(t, true, mixedManifest, true)
+	status, _, stderr = runFetchPkgs(t, wsMiss, []string{
 		"--local-manifest",
 		"-skip-local-projects",
 	})
 	if status != subcommands.ExitSuccess {
-		t.Fatalf("ws3 fetch-packages --local-manifest (explicit -rbe-instance/-rbe-service) failed (status=%v): %s", status, stderr)
+		t.Fatalf("wsMiss fetch-packages failed (status=%v): %s", status, stderr)
+	}
+	if fi, err := os.Lstat(filepath.Join(wsMiss, jqPkgPath, "bin", "jq")); err != nil || fi.Size() != 0 {
+		t.Errorf("wsMiss indexed bin/jq = (%v, %v), want 0-byte virtual stub", fi, err)
+	}
+	unindexedTool := filepath.Join(wsMiss, "prebuilt/third_party/unindexed/linux-x64/bin/tool")
+	if fi, err := os.Lstat(unindexedTool); err != nil || fi.Size() == 0 {
+		t.Errorf("wsMiss unindexed bin/tool = (%v, %v), want non-empty physical file", fi, err)
+	}
+	missStamp, err := project.NewCacheStamp(filepath.Join(wsMiss, "prebuilt/third_party/unindexed/linux-x64")).ReadData()
+	if err != nil {
+		t.Fatalf("wsMiss failed to read unindexed stamp: %v", err)
+	}
+	if missStamp.Virtualized {
+		t.Errorf("wsMiss unindexed stamp Virtualized = true, want false")
 	}
 
-	// 5. Verify that fetch-packages in rbe-casfs mode resolves transitive <import> manifests
+	// 4. Legacy XML containing <prebuilt_provider>rbe-casfs</prebuilt_provider> WITHOUT
+	// <prebuilt_tree_index> falls back cleanly to plain CIPD without erroring.
+	wsLegacy := setupWorkspace(t, false, defaultManifest, true)
+	legacyCfg := `<config>
+  <prebuilt_provider>rbe-casfs</prebuilt_provider>
+  <abfs_cache_dir>` + srv.abfsCacheDir + `</abfs_cache_dir>
+</config>
+`
+	if err := os.WriteFile(filepath.Join(wsLegacy, jiri.RootMetaDir, jiri.ConfigFile), []byte(legacyCfg), 0644); err != nil {
+		t.Fatal(err)
+	}
+	status, _, stderr = runFetchPkgs(t, wsLegacy, []string{
+		"--local-manifest",
+		"-skip-local-projects",
+	})
+	if status != subcommands.ExitSuccess {
+		t.Fatalf("wsLegacy fetch-packages (legacy XML without prebuilt_tree_index) failed (status=%v): %s", status, stderr)
+	}
+	if fi, err := os.Lstat(filepath.Join(wsLegacy, jqPkgPath, "bin", "jq")); err != nil || fi.Size() == 0 {
+		t.Errorf("wsLegacy bin/jq = (%v, %v), want physical CIPD file", fi, err)
+	}
+
+	// 5. Verify that fetch-packages with prebuilt_tree_index resolves transitive <import> manifests
 	// via standard LocalProjects(FastScan) + LoadManifestFile (ignoring non-git directories
 	// rather than reading uncommitted working-tree manifests for non-local-manifest imports).
-	wsImport := setupWorkspace(t, "rbe-casfs", false, true)
+	wsImport := setupWorkspace(t, true, defaultManifest, true)
 	updateHistoryDir := filepath.Join(wsImport, jiri.RootMetaDir, "update_history")
 	if err := os.MkdirAll(updateHistoryDir, 0755); err != nil {
 		t.Fatal(err)
@@ -434,6 +449,6 @@ fi
 		t.Fatal(err)
 	}
 	if status, _, _ := runFetchPkgs(t, wsImport, []string{"--local-manifest"}); status == subcommands.ExitSuccess {
-		t.Fatalf("expected rbe-casfs fetch-packages --local-manifest to use standard LocalProjects(FastScan) + LoadManifestFile (requiring git JIRI_HEAD for non-local-manifest imports)")
+		t.Fatalf("expected prebuilt_tree_index fetch-packages --local-manifest to use standard LocalProjects(FastScan) + LoadManifestFile (requiring git JIRI_HEAD for non-local-manifest imports)")
 	}
 }

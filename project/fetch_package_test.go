@@ -1188,10 +1188,8 @@ func TestFetchPackageOutputDir(t *testing.T) {
 	t.Run("rbe-casfs checkout materializes physical files into OutputDir and prunes rolled cache", func(t *testing.T) {
 		rbeCtx := xtest.NewContext(t)
 		rbeCheckout := jiri.CheckoutFromContext(rbeCtx)
-		rbeCheckout.PrebuiltProvider = "rbe-casfs"
+		rbeCheckout.PrebuiltTreeIndex = "gs://test-bucket/tbi/prebuilt"
 		rbeCheckout.ABFSCacheDir = t.TempDir()
-		rbeCheckout.RBEInstance = "projects/test-rbe/instances/default"
-		rbeCheckout.RBEService = "127.0.0.1:1"
 		uhDir := filepath.Join(rbeCheckout.Root, jiri.RootMetaDir, "update_history")
 		if err := os.MkdirAll(uhDir, 0755); err != nil {
 			t.Fatal(err)

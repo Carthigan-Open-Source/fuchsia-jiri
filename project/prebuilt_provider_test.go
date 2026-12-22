@@ -21,9 +21,10 @@ import (
 )
 
 func TestPrebuiltProvider_InterfaceAndImplementors(t *testing.T) {
-	t.Parallel()
-
 	mockEnv := startMockRBECasfsEnv(t)
+	restoreEndpoint := project.SetPrebuiltTreeIndexEndpointForTest(mockEnv.gcsEndpoint)
+	t.Cleanup(restoreEndpoint)
+
 	inst := project.PackageCacheInstance{
 		Name:       "fuchsia/third_party/jq/linux-amd64",
 		Version:    "git_revision:jq1",
@@ -34,26 +35,36 @@ func TestPrebuiltProvider_InterfaceAndImplementors(t *testing.T) {
 		Instances: []project.PackageCacheInstance{inst},
 	}
 	jqPayload := []byte("#!/bin/sh\necho jq-provider-test\n")
+	jqDigest := project.DigestBytes(jqPayload)
+	mockEnv.addIndexEntry(inst.Name, inst.InstanceID, &project.RBETree{
+		RBEInstance: "projects/test-rbe/instances/default",
+		Root: project.RBEDirectory{
+			Directories: []project.RBEDirectory{{
+				Name: "bin",
+				Files: []project.RBEFileNode{{
+					Name:         "jq",
+					Digest:       jqDigest,
+					IsExecutable: true,
+				}},
+			}},
+		},
+	})
 
-	t.Run("unsupported provider names (including rbe) return error", func(t *testing.T) {
+	t.Run("unset prebuilt_tree_index selects plain CIPD without erroring", func(t *testing.T) {
 		ctx := xtest.NewContext(t)
 		checkout := jiri.CheckoutFromContext(ctx)
-		for _, badProvider := range []string{"rbe", "unknown-provider"} {
-			checkout.PrebuiltProvider = badProvider
-			_, err := project.NewPrebuiltProvider(checkout, project.PrebuiltProviderOptions{}, nil)
-			if err == nil {
-				t.Fatalf("expected error for unsupported prebuilt provider %q, got nil", badProvider)
-			}
-			if !strings.Contains(err.Error(), "'prebuilt-provider' should be one of cipd or rbe-casfs") {
-				t.Errorf("unexpected error for %q: %v", badProvider, err)
-			}
+		provider, err := project.NewPrebuiltProvider(checkout, project.PrebuiltProviderOptions{}, nil)
+		if err != nil {
+			t.Fatalf("NewPrebuiltProvider(unset prebuilt_tree_index) failed: %v", err)
+		}
+		if provider.Name() != "cipd" {
+			t.Errorf("provider.Name() = %q, want %q", provider.Name(), "cipd")
 		}
 	})
 
 	t.Run("CIPDPrebuiltProvider subset destination sync and full-tree sync", func(t *testing.T) {
 		ctx := xtest.NewContext(t)
 		checkout := jiri.CheckoutFromContext(ctx)
-		checkout.PrebuiltProvider = "cipd"
 		cache := project.NewPackageCache(checkout.PackageCacheDir())
 
 		instDir := cache.InstanceDir(inst)
@@ -174,7 +185,6 @@ func TestPrebuiltProvider_InterfaceAndImplementors(t *testing.T) {
 		if !parentWithReq.IsUpToDate(checkout.Root, cache) {
 			t.Errorf("expected IsUpToDate to return true after re-linking parentWithReq")
 		}
-		// Deleting the target of parent_link.txt leaves a dangling symlink; hasRequiredPaths must detect it via os.Stat.
 		if err := os.Remove(filepath.Join(checkout.Root, parentTxtRel)); err != nil {
 			t.Fatal(err)
 		}
@@ -190,7 +200,6 @@ func TestPrebuiltProvider_InterfaceAndImplementors(t *testing.T) {
 		if err != nil || string(gotChildBytes) != "child.txt" {
 			t.Errorf("expected nested child destination file child.txt to be preserved without parent overwrite, got %q (err=%v)", string(gotChildBytes), err)
 		}
-		// validatePath must run before IsUpToDate so an existing path outside RelPath still fails validation.
 		existingOutsideRel := filepath.Join(dest.RelPath, "bin", "jq")
 		parentBadReq := parentDest
 		parentBadReq.RequiredRelPaths = []string{existingOutsideRel}
@@ -229,9 +238,7 @@ func TestPrebuiltProvider_InterfaceAndImplementors(t *testing.T) {
 		}
 		unlockWait()
 
-		// 6. PackageCache.InstalledInstances discovers cached instances from .cipd/pkgs/*/description.json
-		// whose instances/<id> directory exists on disk, skips stale or nested-path entries, and
-		// BuildSubsetEnsureFile combines and deduplicates installed + missing instances.
+		// 6. PackageCache.InstalledInstances and BuildSubsetEnsureFile.
 		desc0Dir := filepath.Join(cache.Root(), ".cipd", "pkgs", "0")
 		desc1Dir := filepath.Join(cache.Root(), ".cipd", "pkgs", "1")
 		desc2Dir := filepath.Join(cache.Root(), ".cipd", "pkgs", "2")
@@ -261,8 +268,7 @@ func TestPrebuiltProvider_InterfaceAndImplementors(t *testing.T) {
 			t.Errorf("SyncSubset(nil) failed: %v", err)
 		}
 
-		// 7. Subset sync with InstanceFetcher writes format version only when cache was initially empty,
-		// and does not stamp a pre-existing unmigrated v1 cache.
+		// 7. Subset sync with InstanceFetcher writes format version only when cache was initially empty.
 		unmigratedCtx := xtest.NewContext(t)
 		unmigratedCheckout := jiri.CheckoutFromContext(unmigratedCtx)
 		unmigratedCache := project.NewPackageCache(unmigratedCheckout.PackageCacheDir())
@@ -288,125 +294,103 @@ func TestPrebuiltProvider_InterfaceAndImplementors(t *testing.T) {
 		}
 	})
 
-	t.Run("ABFSRBEPrebuiltProvider cold write-back and warm rbe-casfs materialization without PackageCache", func(t *testing.T) {
-		// 1. Cold RBE write-back using "rbe-casfs" provider in Workspace 1.
-		ctx1 := xtest.NewContext(t)
-		checkout1 := jiri.CheckoutFromContext(ctx1)
-		checkout1.PrebuiltProvider = "rbe-casfs"
-		checkout1.RBEInstance = "projects/test-rbe/instances/default"
-		checkout1.RBEService = mockEnv.rbeServiceURL
-		checkout1.ABFSCacheDir = mockEnv.abfsCacheDir
-		checkout1.PrebuiltTTLRefresh = 168 * time.Hour
+	t.Run("ABFSRBEPrebuiltProvider index hit virtualizes without PackageCache and misses fall back to CIPD", func(t *testing.T) {
+		ctx := xtest.NewContext(t)
+		checkout := jiri.CheckoutFromContext(ctx)
+		checkout.PrebuiltTreeIndex = mockEnv.indexURL
+		checkout.ABFSCacheDir = mockEnv.abfsCacheDir
 
-		var fetchedTmpDirs []string
-		fetcher1 := func(_ context.Context, gotInst project.PackageCacheInstance, destDir string, _ uint) error {
-			if gotInst.InstanceID != inst.InstanceID {
-				return fmt.Errorf("unexpected instance %+v", gotInst)
-			}
-			fetchedTmpDirs = append(fetchedTmpDirs, destDir)
-			if err := os.MkdirAll(filepath.Join(destDir, "bin"), 0755); err != nil {
-				return err
-			}
-			return os.WriteFile(filepath.Join(destDir, "bin", "jq"), jqPayload, 0755)
-		}
-
-		rbeProvider1, err := project.NewPrebuiltProvider(checkout1, project.PrebuiltProviderOptions{
-			InstanceFetcher: fetcher1,
-		}, nil)
-		if err != nil {
-			t.Fatalf("NewPrebuiltProvider(rbe-casfs) failed: %v", err)
-		}
-		if rbeProvider1.Name() != "rbe-casfs" {
-			t.Errorf("rbeProvider1.Name() = %q, want %q", rbeProvider1.Name(), "rbe-casfs")
-		}
-
-		if err := rbeProvider1.EnsureDestinations(ctx1, checkout1.Root, []project.WorkspaceDestination{dest}, 5); err != nil {
-			t.Fatalf("rbeProvider1.EnsureDestinations failed: %v", err)
-		}
-
-		// Verify ephemeral temp directory was used and immediately cleaned up, and PackageCacheDir was never created.
-		if len(fetchedTmpDirs) != 1 {
-			t.Fatalf("expected InstanceFetcher to be called once on cold RBE miss, got %d", len(fetchedTmpDirs))
-		}
-		if _, err := os.Stat(fetchedTmpDirs[0]); !os.IsNotExist(err) {
-			t.Errorf("expected ephemeral temp dir %s to be removed after EnsureDestinations, got err=%v", fetchedTmpDirs[0], err)
-		}
-		if _, err := os.Stat(checkout1.PackageCacheDir()); !os.IsNotExist(err) {
-			t.Errorf("expected ABFSRBEPrebuiltProvider to never create .jiri_root/packages (%s), got err=%v", checkout1.PackageCacheDir(), err)
-		}
-
-		// 2. Warm RBE hit using "rbe-casfs" provider in Workspace 2 (InstanceFetcher must not be called,
-		// and RBEInstance/RBEService are auto-discovered from cacheman /read-config when omitted on checkout).
-		ctx2 := xtest.NewContext(t)
-		checkout2 := jiri.CheckoutFromContext(ctx2)
-		checkout2.PrebuiltProvider = "rbe-casfs"
-		checkout2.RBEInstance = ""
-		checkout2.RBEService = ""
-		checkout2.ABFSCacheDir = mockEnv.abfsCacheDir
-		checkout2.PrebuiltTTLRefresh = 168 * time.Hour
-
-		casfsProvider2, err := project.NewPrebuiltProvider(checkout2, project.PrebuiltProviderOptions{
+		// 1. Index hit: auto-discovers RBEInstance/RBERemote from /read-config, never calls InstanceFetcher,
+		// never creates .jiri_root/packages, writes 0-byte virtual stubs.
+		casfsProvider, err := project.NewPrebuiltProvider(checkout, project.PrebuiltProviderOptions{
 			InstanceFetcher: func(_ context.Context, _ project.PackageCacheInstance, _ string, _ uint) error {
-				return fmt.Errorf("InstanceFetcher must not be called on warm RBE hit")
+				return fmt.Errorf("InstanceFetcher must not be called on prebuilt tree index hit")
 			},
 		}, nil)
 		if err != nil {
-			t.Fatalf("NewPrebuiltProvider(rbe-casfs) failed: %v", err)
+			t.Fatalf("NewPrebuiltProvider(prebuilt_tree_index) failed: %v", err)
 		}
-
-		if err := casfsProvider2.EnsureDestinations(ctx2, checkout2.Root, []project.WorkspaceDestination{dest}, 5); err != nil {
-			t.Fatalf("casfsProvider2.EnsureDestinations failed: %v", err)
+		if casfsProvider.Name() != "rbe-casfs" {
+			t.Errorf("casfsProvider.Name() = %q, want %q", casfsProvider.Name(), "rbe-casfs")
 		}
-		if _, err := os.Stat(checkout2.PackageCacheDir()); !os.IsNotExist(err) {
-			t.Errorf("expected Workspace 2 .jiri_root/packages (%s) to not exist, got err=%v", checkout2.PackageCacheDir(), err)
+		if err := casfsProvider.EnsureDestinations(ctx, checkout.Root, []project.WorkspaceDestination{dest}, 5); err != nil {
+			t.Fatalf("casfsProvider.EnsureDestinations failed: %v", err)
 		}
-
-		fi2, err := os.Lstat(filepath.Join(dest.AbsDir(checkout2.Root), "bin", "jq"))
+		if _, err := os.Stat(checkout.PackageCacheDir()); !os.IsNotExist(err) {
+			t.Errorf("expected .jiri_root/packages (%s) not to be created on index hit, got err=%v", checkout.PackageCacheDir(), err)
+		}
+		fi, err := os.Lstat(filepath.Join(dest.AbsDir(checkout.Root), "bin", "jq"))
 		if err != nil {
-			t.Fatalf("ws2 bin/jq missing: %v", err)
+			t.Fatalf("bin/jq missing: %v", err)
 		}
-		if fi2.Size() != 0 {
-			t.Errorf("ws2 (rbe-casfs) bin/jq physical size = %d, want 0", fi2.Size())
+		if fi.Size() != 0 {
+			t.Errorf("bin/jq physical size = %d, want 0", fi.Size())
 		}
-		stamp2, err := dest.Stamp(checkout2.Root).ReadData()
+		stamp, err := dest.Stamp(checkout.Root).ReadData()
 		if err != nil {
-			t.Fatalf("ws2 ReadData failed: %v", err)
+			t.Fatalf("ReadData failed: %v", err)
 		}
-		wantDigest := project.DigestBytes(jqPayload)
-		wantARI := fmt.Sprintf("rbe:%s:%d:%d", wantDigest.Hash, wantDigest.SizeBytes, wantDigest.SizeBytes)
-		if gotARI := stamp2.CasfsARIs[filepath.Join("bin", "jq")]; gotARI != wantARI {
-			t.Errorf("ws2 CasfsARIs[bin/jq] = %q, want %q", gotARI, wantARI)
+		wantARI := fmt.Sprintf("rbe:%s:%d:%d", jqDigest.Hash, jqDigest.SizeBytes, jqDigest.SizeBytes)
+		if gotARI := stamp.CasfsARIs[filepath.Join("bin", "jq")]; gotARI != wantARI {
+			t.Errorf("CasfsARIs[bin/jq] = %q, want %q", gotARI, wantARI)
 		}
 
-		// 3. RequiredRelPaths recovery in ABFSRBEPrebuiltProvider: deleting bin/jq inside a
-		// stamped destination causes EnsureDestinations to re-materialize it from RBE without
-		// invoking InstanceFetcher.
+		// 2. RequiredRelPaths recovery: deleting bin/jq inside a stamped virtual destination
+		// re-materializes it from the index without invoking InstanceFetcher.
 		jqRelPath := filepath.Join(dest.RelPath, "bin", "jq")
-		if err := os.Remove(filepath.Join(checkout2.Root, jqRelPath)); err != nil {
+		if err := os.Remove(filepath.Join(checkout.Root, jqRelPath)); err != nil {
 			t.Fatal(err)
 		}
 		destWithReq := dest
 		destWithReq.RequiredRelPaths = []string{jqRelPath}
-		if err := casfsProvider2.EnsureDestinations(ctx2, checkout2.Root, []project.WorkspaceDestination{destWithReq}, 5); err != nil {
-			t.Fatalf("casfsProvider2.EnsureDestinations(RequiredRelPaths) failed: %v", err)
+		if err := casfsProvider.EnsureDestinations(ctx, checkout.Root, []project.WorkspaceDestination{destWithReq}, 5); err != nil {
+			t.Fatalf("casfsProvider.EnsureDestinations(RequiredRelPaths) failed: %v", err)
 		}
-		if _, err := os.Lstat(filepath.Join(checkout2.Root, jqRelPath)); err != nil {
-			t.Errorf("expected RequiredRelPaths entry %s to be re-materialized on warm RBE hit, got: %v", jqRelPath, err)
+		if _, err := os.Lstat(filepath.Join(checkout.Root, jqRelPath)); err != nil {
+			t.Errorf("expected RequiredRelPaths entry %s to be re-materialized on index hit, got: %v", jqRelPath, err)
+		}
+
+		// 3. Index miss falls back to plain physical CIPD materialization (Virtualized=false).
+		missInst := project.PackageCacheInstance{
+			Name:       "fuchsia/third_party/unindexed/linux-amd64",
+			Version:    "v1",
+			InstanceID: "iid-unindexed-000000000000000000000000001",
+		}
+		missDest := project.WorkspaceDestination{
+			RelPath:   filepath.Join("prebuilt", "third_party", "unindexed"),
+			Instances: []project.PackageCacheInstance{missInst},
+		}
+		var missFetches atomic.Int32
+		missProvider, err := project.NewPrebuiltProvider(checkout, project.PrebuiltProviderOptions{
+			InstanceFetcher: func(_ context.Context, _ project.PackageCacheInstance, destDir string, _ uint) error {
+				missFetches.Add(1)
+				return os.WriteFile(filepath.Join(destDir, "tool"), []byte("physical-tool"), 0755)
+			},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := missProvider.EnsureDestinations(ctx, checkout.Root, []project.WorkspaceDestination{missDest}, 5); err != nil {
+			t.Fatalf("missProvider.EnsureDestinations failed: %v", err)
+		}
+		if got := missFetches.Load(); got != 1 {
+			t.Errorf("expected 1 CIPD fallback fetch on index miss, got %d", got)
+		}
+		gotBytes, err := os.ReadFile(filepath.Join(missDest.AbsDir(checkout.Root), "tool"))
+		if err != nil || string(gotBytes) != "physical-tool" {
+			t.Errorf("unindexed tool = %q (err=%v), want physical-tool", string(gotBytes), err)
+		}
+		if !missDest.Stamp(checkout.Root).MatchesDestinationMode(missDest, false) {
+			t.Errorf("expected Virtualized=false stamp for index-miss destination")
 		}
 	})
 
 	t.Run("ABFSRBEPrebuiltProvider concurrent waves and parent-child safety", func(t *testing.T) {
 		ctx := xtest.NewContext(t)
 		checkout := jiri.CheckoutFromContext(ctx)
-		checkout.PrebuiltProvider = "rbe-casfs"
-		checkout.RBEInstance = "projects/test-rbe/instances/default"
-		checkout.RBEService = mockEnv.rbeServiceURL
+		checkout.PrebuiltTreeIndex = mockEnv.indexURL
 		checkout.ABFSCacheDir = mockEnv.abfsCacheDir
-		checkout.PrebuiltTTLRefresh = 168 * time.Hour
 
-		// Create 4 top-level destinations plus 1 nested child destination ("prebuilt/parent/child")
-		// placed BEFORE "prebuilt/parent" in the input slice to verify wave ordering prevents
-		// parent os.RemoveAll from wiping the child directory.
 		dests := []project.WorkspaceDestination{
 			{
 				RelPath: filepath.Join("prebuilt", "parent", "child"),
@@ -457,21 +441,35 @@ func TestPrebuiltProvider_InterfaceAndImplementors(t *testing.T) {
 		}
 
 		var inFlight, maxInFlight atomic.Int32
-		fetcher := func(_ context.Context, gotInst project.PackageCacheInstance, destDir string, _ uint) error {
-			cur := inFlight.Add(1)
-			for {
-				prev := maxInFlight.Load()
-				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
-					break
+		delayedClient := &concurrentTestRBEClient{
+			RBEClient: mockEnv.client,
+			onResolve: func(_ context.Context, gotInst project.PackageCacheInstance) (*project.RBETree, error) {
+				cur := inFlight.Add(1)
+				for {
+					prev := maxInFlight.Load()
+					if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+						break
+					}
 				}
-			}
-			time.Sleep(40 * time.Millisecond)
-			inFlight.Add(-1)
-			return os.WriteFile(filepath.Join(destDir, filepath.Base(filepath.Dir(gotInst.Name))), []byte("#!/bin/sh\necho "+gotInst.InstanceID+"\n"), 0755)
+				time.Sleep(40 * time.Millisecond)
+				inFlight.Add(-1)
+				fileName := filepath.Base(filepath.Dir(gotInst.Name))
+				d := project.DigestBytes([]byte("#!/bin/sh\necho " + gotInst.InstanceID + "\n"))
+				mockEnv.addCASDigest(d)
+				return &project.RBETree{
+					Root: project.RBEDirectory{
+						Files: []project.RBEFileNode{{
+							Name:         fileName,
+							Digest:       d,
+							IsExecutable: true,
+						}},
+					},
+				}, nil
+			},
 		}
 
 		provider, err := project.NewPrebuiltProvider(checkout, project.PrebuiltProviderOptions{
-			InstanceFetcher: fetcher,
+			RBEClient: delayedClient,
 		}, nil)
 		if err != nil {
 			t.Fatalf("NewPrebuiltProvider failed: %v", err)
@@ -483,7 +481,6 @@ func TestPrebuiltProvider_InterfaceAndImplementors(t *testing.T) {
 			t.Errorf("expected concurrent execution across Wave 0 destinations (maxInFlight >= 2), got maxInFlight = %d", maxInFlight.Load())
 		}
 
-		// Both parent and nested child files and cache stamps must exist on disk.
 		for _, checkRel := range []string{
 			filepath.Join("prebuilt", "parent", "parent"),
 			filepath.Join("prebuilt", "parent", project.CacheStampFileName),
@@ -495,4 +492,13 @@ func TestPrebuiltProvider_InterfaceAndImplementors(t *testing.T) {
 			}
 		}
 	})
+}
+
+type concurrentTestRBEClient struct {
+	project.RBEClient
+	onResolve func(ctx context.Context, inst project.PackageCacheInstance) (*project.RBETree, error)
+}
+
+func (c *concurrentTestRBEClient) ResolvePrebuiltTree(ctx context.Context, inst project.PackageCacheInstance) (*project.RBETree, error) {
+	return c.onResolve(ctx, inst)
 }

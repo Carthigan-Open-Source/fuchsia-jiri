@@ -1020,7 +1020,7 @@ func FetchPackages(ctx context.Context, pkgs Packages, fetchTimeout uint) error 
 	}
 
 	materializedPkgs := pkgs.MaterializedInSource()
-	if len(pkgs) > 0 && checkout != nil && checkout.PrebuiltProvider == "rbe-casfs" && checkout.WorktreeParentRoot == "" && allPackagesPinned(materializedPkgs) {
+	if len(pkgs) > 0 && checkout.UsePrebuiltTreeIndex() && checkout.WorktreeParentRoot == "" && allPackagesPinned(materializedPkgs) {
 		canUseFastPath := !hasInternalPkgs
 		if hasInternalPkgs {
 			if cachedAccess, ok := readCachedInternalAccess(ctx); ok && cachedAccess {
@@ -1028,7 +1028,7 @@ func FetchPackages(ctx context.Context, pkgs Packages, fetchTimeout uint) error 
 			}
 		}
 		if canUseFastPath {
-			if candidateDests, destErr := collectWorkspaceDestinations(ctx, materializedPkgs); destErr == nil && (len(candidateDests) == 0 || areAllRBECasfsDestinationsUpToDate(checkout.Root, checkout.PrebuiltTTLRefresh, candidateDests)) {
+			if candidateDests, destErr := collectWorkspaceDestinations(ctx, materializedPkgs); destErr == nil && (len(candidateDests) == 0 || areAllRBECasfsDestinationsUpToDate(checkout.Root, candidateDests)) {
 				if checkout.ABFSCacheDir != "" {
 					if err := ensureEmptyARIFile(checkout.ABFSCacheDir); err != nil {
 						return err
