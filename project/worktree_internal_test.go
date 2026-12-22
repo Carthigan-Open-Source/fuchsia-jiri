@@ -16,7 +16,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"go.fuchsia.dev/jiri"
 	"go.fuchsia.dev/jiri/cipd"
@@ -297,20 +296,16 @@ func TestGetWorkspaceContext_InheritsParentPrebuiltConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate a worktree created when parent was using "cipd", after which parent was reconfigured to "rbe-casfs".
+	// Simulate a worktree created before parent configured prebuilt_tree_index.
 	parentCfg := &jiri.Config{
-		PrebuiltProvider:   "rbe-casfs",
-		PrebuiltTTLRefresh: "48h",
-		RBEInstance:        "projects/fuchsia/instances/default",
-		RBEService:         "remotebuildexecution.googleapis.com:443",
-		ABFSCacheDir:       "/var/cache/abfs",
+		ABFSCacheDir:      "/var/cache/abfs",
+		PrebuiltTreeIndex: "gs://example-bucket/tbi/prebuilt",
 	}
 	if err := parentCfg.Write(filepath.Join(parentRoot, jiri.RootMetaDir, jiri.ConfigFile)); err != nil {
 		t.Fatal(err)
 	}
 	wtCfg := &jiri.Config{
 		WorktreeParentRoot: parentRoot,
-		PrebuiltProvider:   "cipd",
 	}
 	if err := wtCfg.Write(filepath.Join(wtRoot, jiri.RootMetaDir, jiri.ConfigFile)); err != nil {
 		t.Fatal(err)
@@ -320,16 +315,13 @@ func TestGetWorkspaceContext_InheritsParentPrebuiltConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getWorkspaceContext failed: %v", err)
 	}
-	if wtCheckout.PrebuiltProvider != "rbe-casfs" {
-		t.Errorf("wtCheckout.PrebuiltProvider = %q, want %q", wtCheckout.PrebuiltProvider, "rbe-casfs")
+	if wtCheckout.ABFSCacheDir != parentCfg.ABFSCacheDir || wtCheckout.PrebuiltTreeIndex != parentCfg.PrebuiltTreeIndex {
+		t.Errorf("wtCheckout ABFS/PrebuiltTreeIndex = (%q, %q), want (%q, %q)",
+			wtCheckout.ABFSCacheDir, wtCheckout.PrebuiltTreeIndex,
+			parentCfg.ABFSCacheDir, parentCfg.PrebuiltTreeIndex)
 	}
-	if wtCheckout.PrebuiltTTLRefresh != 48*time.Hour {
-		t.Errorf("wtCheckout.PrebuiltTTLRefresh = %v, want 48h", wtCheckout.PrebuiltTTLRefresh)
-	}
-	if wtCheckout.RBEInstance != parentCfg.RBEInstance || wtCheckout.RBEService != parentCfg.RBEService || wtCheckout.ABFSCacheDir != parentCfg.ABFSCacheDir {
-		t.Errorf("wtCheckout RBE/ABFS fields = (%q, %q, %q), want (%q, %q, %q)",
-			wtCheckout.RBEInstance, wtCheckout.RBEService, wtCheckout.ABFSCacheDir,
-			parentCfg.RBEInstance, parentCfg.RBEService, parentCfg.ABFSCacheDir)
+	if !wtCheckout.UsePrebuiltTreeIndex() {
+		t.Errorf("wtCheckout.UsePrebuiltTreeIndex() = false, want true")
 	}
 }
 
@@ -1035,15 +1027,15 @@ func TestTryLinkPackagesFromParentCacheAttributesAndTrailingSlash(t *testing.T) 
 	pkgName := fmt.Sprintf("fuchsia/tools/tool/%s/", cipd.CurrentPlatform)
 
 	testCases := []struct {
-		name               string
-		parentAttrsJSON    string
-		parentPrebuiltJSON string
-		wtFetchingAttrs    string
-		wtPrebuiltProvider string
-		parentVirtualized  bool
-		internalPkg        bool
-		wantOK             bool
-		wantLinked         bool
+		name                string
+		parentAttrsJSON     string
+		parentPrebuiltJSON  string
+		wtFetchingAttrs     string
+		wtPrebuiltTreeIndex string
+		parentVirtualized   bool
+		internalPkg         bool
+		wantOK              bool
+		wantLinked          bool
 	}{
 		{
 			name:            "matching attribute set in different order and trailing slash in instance name",
@@ -1065,11 +1057,11 @@ func TestTryLinkPackagesFromParentCacheAttributesAndTrailingSlash(t *testing.T) 
 			wantOK:          false,
 		},
 		{
-			name:               "rbe-casfs prebuilt provider falls back without touching cipd cache",
-			parentAttrsJSON:    `[]`,
-			wtFetchingAttrs:    "",
-			wtPrebuiltProvider: "rbe-casfs",
-			wantOK:             false,
+			name:                "prebuilt_tree_index checkout falls back without touching cipd cache",
+			parentAttrsJSON:     `[]`,
+			wtFetchingAttrs:     "",
+			wtPrebuiltTreeIndex: "gs://example-bucket/tbi/prebuilt",
+			wantOK:              false,
 		},
 		{
 			name:              "virtualized parent stamp falls back",
@@ -1103,17 +1095,17 @@ func TestTryLinkPackagesFromParentCacheAttributesAndTrailingSlash(t *testing.T) 
 			wtRoot := t.TempDir()
 
 			parentCheckout := &jiri.Checkout{
-				Root:             parentRoot,
-				PrebuiltJSON:     "prebuilt.json",
-				FetchingAttrs:    tc.wtFetchingAttrs,
-				PrebuiltProvider: tc.wtPrebuiltProvider,
+				Root:              parentRoot,
+				PrebuiltJSON:      "prebuilt.json",
+				FetchingAttrs:     tc.wtFetchingAttrs,
+				PrebuiltTreeIndex: tc.wtPrebuiltTreeIndex,
 			}
 			wtCheckout := &jiri.Checkout{
 				Root:               wtRoot,
 				WorktreeParentRoot: parentRoot,
 				PrebuiltJSON:       "prebuilt.json",
 				FetchingAttrs:      tc.wtFetchingAttrs,
-				PrebuiltProvider:   tc.wtPrebuiltProvider,
+				PrebuiltTreeIndex:  tc.wtPrebuiltTreeIndex,
 			}
 			wtCtx := jiri.WithCheckout(ctx, wtCheckout)
 
@@ -1135,7 +1127,7 @@ func TestTryLinkPackagesFromParentCacheAttributesAndTrailingSlash(t *testing.T) 
 				InstanceID: instID,
 			}
 			cache := NewPackageCache(wtCheckout.PackageCacheDir())
-			if tc.wtPrebuiltProvider != "rbe-casfs" {
+			if tc.wtPrebuiltTreeIndex == "" {
 				if err := os.MkdirAll(cache.Root(), 0o755); err != nil {
 					t.Fatal(err)
 				}
@@ -1178,9 +1170,9 @@ func TestTryLinkPackagesFromParentCacheAttributesAndTrailingSlash(t *testing.T) 
 			if ok != tc.wantOK {
 				t.Fatalf("tryLinkPackagesFromParentCache() ok = %v, want %v", ok, tc.wantOK)
 			}
-			if tc.wtPrebuiltProvider == "rbe-casfs" {
+			if tc.wtPrebuiltTreeIndex != "" {
 				if _, err := os.Stat(cache.Root()); !os.IsNotExist(err) {
-					t.Errorf("expected rbe-casfs not to create CIPD cache dir %s", cache.Root())
+					t.Errorf("expected prebuilt_tree_index not to create CIPD cache dir %s", cache.Root())
 				}
 			}
 			if tc.wantOK {

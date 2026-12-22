@@ -189,13 +189,13 @@ func (p *CIPDPrebuiltProvider) EnsureDestinations(ctx context.Context, wsRoot st
 	return nil
 }
 
-// ABFSRBEPrebuiltProvider materializes prebuilt destinations via abfs-maps and
-// RBE CAS ("rbe-casfs"), creating zero-byte inodes with casfs.ari_size extended
-// attributes and never touching .jiri_root/packages.
+// ABFSRBEPrebuiltProvider materializes prebuilt destinations via a configured
+// prebuilt tree index and RBE CAS ("rbe-casfs"), creating zero-byte inodes
+// with casfs.ari_size extended attributes on index hits and falling back to
+// plain CIPD materialization on index misses.
 type ABFSRBEPrebuiltProvider struct {
 	rbeClient       RBEClient
 	instanceFetcher InstanceFetcher
-	ttlRefresh      time.Duration
 	setXattr        func(path, attr string, data []byte) error
 }
 
@@ -256,7 +256,6 @@ func PartitionDestinationsByAncestry(dests []WorkspaceDestination) [][]Workspace
 func (p *ABFSRBEPrebuiltProvider) EnsureDestinations(ctx context.Context, wsRoot string, dests []WorkspaceDestination, fetchTimeout uint) error {
 	abfsCacheDir := resolveABFSCacheDir(ctx, p.rbeClient)
 	if abfsCacheDir != "" {
-		sweepStaleRBECIPDTempDirs(abfsCacheDir, staleRBECIPDTempDirMaxAge)
 		if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
 			return err
 		}
@@ -264,7 +263,7 @@ func (p *ABFSRBEPrebuiltProvider) EnsureDestinations(ctx context.Context, wsRoot
 	for _, wave := range PartitionDestinationsByAncestry(dests) {
 		if len(wave) == 1 {
 			dest := wave[0]
-			if _, _, err := EnsureDestinationViaRBE(ctx, wsRoot, dest, p.rbeClient, p.instanceFetcher, p.setXattr, fetchTimeout, p.ttlRefresh); err != nil {
+			if _, _, err := EnsureDestinationViaRBE(ctx, wsRoot, dest, p.rbeClient, p.instanceFetcher, p.setXattr, fetchTimeout); err != nil {
 				return fmt.Errorf("failed to ensure destination %s via rbe-casfs: %w", dest.RelPath, err)
 			}
 			continue
@@ -286,7 +285,7 @@ func (p *ABFSRBEPrebuiltProvider) EnsureDestinations(ctx context.Context, wsRoot
 						return
 					}
 					dest := wave[idx]
-					if _, _, err := EnsureDestinationViaRBE(waveCtx, wsRoot, dest, p.rbeClient, p.instanceFetcher, p.setXattr, fetchTimeout, p.ttlRefresh); err != nil {
+					if _, _, err := EnsureDestinationViaRBE(waveCtx, wsRoot, dest, p.rbeClient, p.instanceFetcher, p.setXattr, fetchTimeout); err != nil {
 						errOnce.Do(func() {
 							firstErr = fmt.Errorf("failed to ensure destination %s via rbe-casfs: %w", dest.RelPath, err)
 							cancel()
@@ -306,33 +305,10 @@ func (p *ABFSRBEPrebuiltProvider) EnsureDestinations(ctx context.Context, wsRoot
 }
 
 // NewPrebuiltProvider constructs the PrebuiltProvider configured by checkout and opts.
-// Only "cipd" (default) and "rbe-casfs" are valid provider names.
+// When checkout.PrebuiltTreeIndex is non-empty (and opts.OutputDir is empty),
+// it returns ABFSRBEPrebuiltProvider; otherwise it returns CIPDPrebuiltProvider.
 func NewPrebuiltProvider(checkout *jiri.Checkout, opts PrebuiltProviderOptions, worktreeIndex *WorktreePackageIndex) (PrebuiltProvider, error) {
-	providerName := "cipd"
-	if checkout != nil && checkout.PrebuiltProvider != "" {
-		providerName = checkout.PrebuiltProvider
-	}
-	if strings.TrimSpace(opts.OutputDir) != "" && providerName == "rbe-casfs" {
-		// -output-dir extracts standalone physical files outside the checkout
-		// source tree (e.g., into a Bazel or GN output directory on local disk
-		// or tmpfs where casfs.ari_size virtual inodes are unsupported).
-		providerName = "cipd"
-	}
-
-	switch providerName {
-	case "cipd":
-		var cacheDir string
-		if checkout != nil {
-			cacheDir = checkout.PackageCacheDir()
-		}
-		return &CIPDPrebuiltProvider{
-			cache:            NewPackageCache(cacheDir),
-			worktreeIndex:    worktreeIndex,
-			fullCheckoutSync: opts.FullCheckoutSync,
-			fullSyncPackages: opts.FullSyncPackages,
-			instanceFetcher:  opts.InstanceFetcher,
-		}, nil
-	case "rbe-casfs":
+	if strings.TrimSpace(opts.OutputDir) == "" && checkout.UsePrebuiltTreeIndex() {
 		rbeClient := opts.RBEClient
 		if rbeClient == nil {
 			var err error
@@ -341,22 +317,26 @@ func NewPrebuiltProvider(checkout *jiri.Checkout, opts PrebuiltProviderOptions, 
 				return nil, err
 			}
 		}
-		ttlRefresh := jiri.DefaultPrebuiltTTLRefresh
-		if checkout != nil && checkout.PrebuiltTTLRefresh > 0 {
-			ttlRefresh = checkout.PrebuiltTTLRefresh
-		}
 		return &ABFSRBEPrebuiltProvider{
 			rbeClient:       rbeClient,
 			instanceFetcher: opts.InstanceFetcher,
-			ttlRefresh:      ttlRefresh,
 			setXattr:        opts.SetXattr,
 		}, nil
-	default:
-		return nil, fmt.Errorf("'prebuilt-provider' should be one of cipd or rbe-casfs (got %q)", providerName)
 	}
+	var cacheDir string
+	if checkout != nil {
+		cacheDir = checkout.PackageCacheDir()
+	}
+	return &CIPDPrebuiltProvider{
+		cache:            NewPackageCache(cacheDir),
+		worktreeIndex:    worktreeIndex,
+		fullCheckoutSync: opts.FullCheckoutSync,
+		fullSyncPackages: opts.FullSyncPackages,
+		instanceFetcher:  opts.InstanceFetcher,
+	}, nil
 }
 
-func isRBECasfsDestinationUpToDate(wsRoot string, ttlRefresh time.Duration, dest WorkspaceDestination) bool {
+func isRBECasfsDestinationUpToDate(wsRoot string, dest WorkspaceDestination) bool {
 	if len(dest.Instances) == 0 {
 		return false
 	}
@@ -372,21 +352,15 @@ func isRBECasfsDestinationUpToDate(wsRoot string, ttlRefresh time.Duration, dest
 	if !stamp.MatchesDestinationMode(dest, true) {
 		return false
 	}
-	if ttlRefresh <= 0 {
-		ttlRefresh = jiri.DefaultPrebuiltTTLRefresh
-	}
-	return !stamp.NeedsTTLRefresh(ttlRefresh, time.Now())
+	return !stamp.NeedsTTLRefresh(jiri.DefaultPrebuiltTTLRefresh, time.Now())
 }
 
-func areAllRBECasfsDestinationsUpToDate(wsRoot string, ttlRefresh time.Duration, dests []WorkspaceDestination) bool {
+func areAllRBECasfsDestinationsUpToDate(wsRoot string, dests []WorkspaceDestination) bool {
 	if len(dests) == 0 {
 		return false
 	}
-	if ttlRefresh <= 0 {
-		ttlRefresh = jiri.DefaultPrebuiltTTLRefresh
-	}
 	for _, dest := range dests {
-		if !isRBECasfsDestinationUpToDate(wsRoot, ttlRefresh, dest) {
+		if !isRBECasfsDestinationUpToDate(wsRoot, dest) {
 			return false
 		}
 	}

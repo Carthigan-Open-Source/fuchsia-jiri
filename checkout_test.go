@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"go.fuchsia.dev/jiri/cmdline"
 	"go.fuchsia.dev/jiri/color"
@@ -382,40 +381,35 @@ func TestApplyConfig(t *testing.T) {
 	}
 
 	testCases := []struct {
-		name                   string
-		cfg                    *Config
-		wantErr                bool
-		wantKeepGitHooks       bool
-		wantRewriteSsoToHttps  bool
-		wantLockfileEnabled    bool
-		wantCipdParanoidMode   bool
-		wantCipdMaxThreads     int
-		wantLockfileName       string
-		wantPrebuiltJSON       string
-		wantFetchingAttrs      string
-		wantShared             bool
-		wantPartialFilter      string
-		wantPartialSkip        []string
-		wantOffloadPackfiles   bool
-		wantDissociate         bool
-		wantExcludeDirs        []string
-		wantPrebuiltProvider   string
-		wantPrebuiltTTLRefresh time.Duration
-		wantRBEInstance        string
-		wantRBEService         string
-		wantABFSCacheDir       string
-		wantCache              string
+		name                  string
+		cfg                   *Config
+		wantErr               bool
+		wantKeepGitHooks      bool
+		wantRewriteSsoToHttps bool
+		wantLockfileEnabled   bool
+		wantCipdParanoidMode  bool
+		wantCipdMaxThreads    int
+		wantLockfileName      string
+		wantPrebuiltJSON      string
+		wantFetchingAttrs     string
+		wantShared            bool
+		wantPartialFilter     string
+		wantPartialSkip       []string
+		wantOffloadPackfiles  bool
+		wantDissociate        bool
+		wantExcludeDirs       []string
+		wantABFSCacheDir      string
+		wantPrebuiltTreeIndex string
+		wantCache             string
 	}{
 		{
-			name:                   "empty config applies defaults and preserves worktree identity",
-			cfg:                    &Config{},
-			wantLockfileEnabled:    true,
-			wantCipdParanoidMode:   true,
-			wantLockfileName:       "jiri.lock",
-			wantPrebuiltJSON:       "prebuilt.json",
-			wantExcludeDirs:        []string{"out", "prebuilt"},
-			wantPrebuiltProvider:   DefaultPrebuiltProvider,
-			wantPrebuiltTTLRefresh: DefaultPrebuiltTTLRefresh,
+			name:                 "empty config applies defaults and preserves worktree identity",
+			cfg:                  &Config{},
+			wantLockfileEnabled:  true,
+			wantCipdParanoidMode: true,
+			wantLockfileName:     "jiri.lock",
+			wantPrebuiltJSON:     "prebuilt.json",
+			wantExcludeDirs:      []string{"out", "prebuilt"},
 		},
 		{
 			name: "custom settings clone slices without pointer aliasing",
@@ -435,46 +429,38 @@ func TestApplyConfig(t *testing.T) {
 				OffloadPackfiles:        true,
 				Dissociate:              true,
 				ExcludeDirs:             []string{"custom_out"},
-				PrebuiltProvider:        "rbe-casfs",
-				PrebuiltTTLRefresh:      "48h",
-				RBEInstance:             "projects/fuchsia/instances/default",
-				RBEService:              "remotebuildexecution.googleapis.com:443",
 				ABFSCacheDir:            "/var/cache/abfs",
+				PrebuiltTreeIndex:       "gs://example-bucket/tbi/prebuilt",
 				WorktreeParentRoot:      "/other/parent",
 				WorktreeCurrentUpdateID: "other-id",
 			},
-			wantKeepGitHooks:       true,
-			wantRewriteSsoToHttps:  true,
-			wantLockfileEnabled:    false,
-			wantCipdParanoidMode:   false,
-			wantCipdMaxThreads:     8,
-			wantLockfileName:       "custom.lock",
-			wantPrebuiltJSON:       "custom_prebuilt.json",
-			wantFetchingAttrs:      "internal,extra",
-			wantShared:             true,
-			wantPartialFilter:      "blob:none",
-			wantPartialSkip:        []string{"https://example.com/a", "https://example.com/b"},
-			wantOffloadPackfiles:   true,
-			wantDissociate:         true,
-			wantExcludeDirs:        []string{"custom_out"},
-			wantPrebuiltProvider:   "rbe-casfs",
-			wantPrebuiltTTLRefresh: 48 * time.Hour,
-			wantRBEInstance:        "projects/fuchsia/instances/default",
-			wantRBEService:         "remotebuildexecution.googleapis.com:443",
-			wantABFSCacheDir:       "/var/cache/abfs",
-			wantCache:              cacheDir,
+			wantKeepGitHooks:      true,
+			wantRewriteSsoToHttps: true,
+			wantLockfileEnabled:   false,
+			wantCipdParanoidMode:  false,
+			wantCipdMaxThreads:    8,
+			wantLockfileName:      "custom.lock",
+			wantPrebuiltJSON:      "custom_prebuilt.json",
+			wantFetchingAttrs:     "internal,extra",
+			wantShared:            true,
+			wantPartialFilter:     "blob:none",
+			wantPartialSkip:       []string{"https://example.com/a", "https://example.com/b"},
+			wantOffloadPackfiles:  true,
+			wantDissociate:        true,
+			wantExcludeDirs:       []string{"custom_out"},
+			wantABFSCacheDir:      "/var/cache/abfs",
+			wantPrebuiltTreeIndex: "gs://example-bucket/tbi/prebuilt",
+			wantCache:             cacheDir,
 		},
 		{
-			name:                   "deprecated partial true defaults to blob:none",
-			cfg:                    &Config{Partial: true},
-			wantLockfileEnabled:    true,
-			wantCipdParanoidMode:   true,
-			wantLockfileName:       "jiri.lock",
-			wantPrebuiltJSON:       "prebuilt.json",
-			wantPartialFilter:      "blob:none",
-			wantExcludeDirs:        []string{"out", "prebuilt"},
-			wantPrebuiltProvider:   DefaultPrebuiltProvider,
-			wantPrebuiltTTLRefresh: DefaultPrebuiltTTLRefresh,
+			name:                 "deprecated partial true defaults to blob:none",
+			cfg:                  &Config{Partial: true},
+			wantLockfileEnabled:  true,
+			wantCipdParanoidMode: true,
+			wantLockfileName:     "jiri.lock",
+			wantPrebuiltJSON:     "prebuilt.json",
+			wantPartialFilter:    "blob:none",
+			wantExcludeDirs:      []string{"out", "prebuilt"},
 		},
 		{
 			name:    "deprecated partial true with conflicting partialFilter fails",
@@ -489,16 +475,6 @@ func TestApplyConfig(t *testing.T) {
 		{
 			name:    "invalid cipd paranoid mode bool fails",
 			cfg:     &Config{CipdParanoidMode: "invalid"},
-			wantErr: true,
-		},
-		{
-			name:    "invalid prebuilt ttl refresh duration fails",
-			cfg:     &Config{PrebuiltTTLRefresh: "not-a-duration"},
-			wantErr: true,
-		},
-		{
-			name:    "non-positive prebuilt ttl refresh duration fails",
-			cfg:     &Config{PrebuiltTTLRefresh: "0s"},
 			wantErr: true,
 		},
 	}
@@ -599,16 +575,13 @@ func TestApplyConfig(t *testing.T) {
 			if !slices.Equal(c.ExcludeDirs, tc.wantExcludeDirs) {
 				t.Errorf("ExcludeDirs = %v, want %v", c.ExcludeDirs, tc.wantExcludeDirs)
 			}
-			if c.PrebuiltProvider != tc.wantPrebuiltProvider {
-				t.Errorf("PrebuiltProvider = %q, want %q", c.PrebuiltProvider, tc.wantPrebuiltProvider)
+			if c.ABFSCacheDir != tc.wantABFSCacheDir || c.PrebuiltTreeIndex != tc.wantPrebuiltTreeIndex {
+				t.Errorf("ABFS/PrebuiltTreeIndex = (%q, %q), want (%q, %q)",
+					c.ABFSCacheDir, c.PrebuiltTreeIndex,
+					tc.wantABFSCacheDir, tc.wantPrebuiltTreeIndex)
 			}
-			if c.PrebuiltTTLRefresh != tc.wantPrebuiltTTLRefresh {
-				t.Errorf("PrebuiltTTLRefresh = %v, want %v", c.PrebuiltTTLRefresh, tc.wantPrebuiltTTLRefresh)
-			}
-			if c.RBEInstance != tc.wantRBEInstance || c.RBEService != tc.wantRBEService || c.ABFSCacheDir != tc.wantABFSCacheDir {
-				t.Errorf("RBE/ABFS = (%q, %q, %q), want (%q, %q, %q)",
-					c.RBEInstance, c.RBEService, c.ABFSCacheDir,
-					tc.wantRBEInstance, tc.wantRBEService, tc.wantABFSCacheDir)
+			if c.UsePrebuiltTreeIndex() != (tc.wantPrebuiltTreeIndex != "") {
+				t.Errorf("UsePrebuiltTreeIndex() = %v, want %v", c.UsePrebuiltTreeIndex(), tc.wantPrebuiltTreeIndex != "")
 			}
 			if c.Cache != tc.wantCache {
 				t.Errorf("Cache = %q, want %q", c.Cache, tc.wantCache)
@@ -628,6 +601,58 @@ func TestApplyConfig(t *testing.T) {
 		}
 		if !c.KeepGitHooks || c.WorktreeParentRoot != "/parent" || c.WorktreeCurrentUpdateID != "u1" {
 			t.Errorf("ApplyConfig(nil) unexpectedly mutated Checkout: %+v", c)
+		}
+	})
+
+	t.Run("legacy XML tags ignored and prebuilt_tree_index activates without prebuilt_provider", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+
+		// 1. Legacy XML with <prebuilt_provider>rbe-casfs</prebuilt_provider> and NO <prebuilt_tree_index>
+		// loads cleanly and leaves UsePrebuiltTreeIndex() false (plain CIPD).
+		legacyOnly := filepath.Join(dir, "legacy_only.xml")
+		if err := os.WriteFile(legacyOnly, []byte(`<config>
+  <prebuilt_provider>rbe-casfs</prebuilt_provider>
+  <rbe_instance>projects/old/instances/default</rbe_instance>
+  <rbe_service>old.example:443</rbe_service>
+  <prebuilt_ttl_refresh>not-even-a-duration</prebuilt_ttl_refresh>
+  <abfs_cache_dir>/var/cache/abfs</abfs_cache_dir>
+</config>`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfgLegacy, err := ConfigFromFile(legacyOnly)
+		if err != nil {
+			t.Fatalf("ConfigFromFile(legacyOnly) failed: %v", err)
+		}
+		cLegacy := &Checkout{}
+		if err := cLegacy.ApplyConfig(cfgLegacy); err != nil {
+			t.Fatalf("ApplyConfig(legacyOnly) failed: %v", err)
+		}
+		if cLegacy.UsePrebuiltTreeIndex() {
+			t.Errorf("UsePrebuiltTreeIndex() = true when <prebuilt_tree_index> is omitted, want false")
+		}
+
+		// 2. XML with <prebuilt_tree_index> and NO <prebuilt_provider> activates UsePrebuiltTreeIndex().
+		indexOnly := filepath.Join(dir, "index_only.xml")
+		if err := os.WriteFile(indexOnly, []byte(`<config>
+  <abfs_cache_dir>/var/cache/abfs</abfs_cache_dir>
+  <prebuilt_tree_index>gs://example-bucket/tbi/prebuilt</prebuilt_tree_index>
+</config>`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfgIndex, err := ConfigFromFile(indexOnly)
+		if err != nil {
+			t.Fatalf("ConfigFromFile(indexOnly) failed: %v", err)
+		}
+		cIndex := &Checkout{}
+		if err := cIndex.ApplyConfig(cfgIndex); err != nil {
+			t.Fatalf("ApplyConfig(indexOnly) failed: %v", err)
+		}
+		if !cIndex.UsePrebuiltTreeIndex() {
+			t.Errorf("UsePrebuiltTreeIndex() = false when <prebuilt_tree_index> is set without <prebuilt_provider>, want true")
+		}
+		if cIndex.ABFSCacheDir != "/var/cache/abfs" || cIndex.PrebuiltTreeIndex != "gs://example-bucket/tbi/prebuilt" {
+			t.Errorf("got (%q, %q), want (/var/cache/abfs, gs://example-bucket/tbi/prebuilt)", cIndex.ABFSCacheDir, cIndex.PrebuiltTreeIndex)
 		}
 	})
 }

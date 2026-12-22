@@ -148,7 +148,8 @@ func (c *PackageCache) Sync(ctx context.Context, ensureFile *CIPDEnsureFile, tim
 	}
 
 	masterEnsurePath := filepath.Join(c.root, "instance_master.ensure")
-	if err := ensureFile.Write(masterEnsurePath, checkout.CipdParanoidMode); err != nil {
+	paranoidMode := checkout == nil || checkout.CipdParanoidMode
+	if err := ensureFile.Write(masterEnsurePath, paranoidMode); err != nil {
 		return err
 	}
 	defer os.Remove(masterEnsurePath)
@@ -235,7 +236,13 @@ func (c *PackageCache) syncMissingInstances(ctx context.Context, missing []Packa
 	wasEmpty := c.isEmptyExceptLock()
 	if fetcher != nil {
 		for _, inst := range missing {
-			if err := fetcher(ctx, inst, c.InstanceDir(inst), timeout); err != nil {
+			instDir := c.InstanceDir(inst)
+			if err := os.MkdirAll(instDir, 0755); err != nil {
+				return err
+			}
+			if err := fetcher(ctx, inst, instDir, timeout); err != nil {
+				makeDirectoriesWritable(instDir)
+				_ = os.RemoveAll(instDir)
 				return err
 			}
 		}

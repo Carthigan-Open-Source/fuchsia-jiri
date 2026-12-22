@@ -25,7 +25,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,17 +32,12 @@ import (
 	"time"
 
 	"go.fuchsia.dev/jiri"
-	"go.fuchsia.dev/jiri/cipd"
+	"go.fuchsia.dev/jiri/log"
 )
 
 // CasfsARISizeXattr is the extended attribute name recognized by casfs to bind
 // an empty file inode to a lazy RBE CAS artifact ("rbe:<sha256>:<size>:<size>").
 const CasfsARISizeXattr = "casfs.ari_size"
-
-const (
-	abfsRBEReqPrefix  = "cipd-rbe-req:v1:"
-	abfsRBETreePrefix = "cipd-rbe-tree:v1:"
-)
 
 // EmptyDirectoryDigest is the canonical SHA-256 digest of an empty REAPI v2 Directory message.
 var EmptyDirectoryDigest = RBEDigest{
@@ -69,84 +63,6 @@ func DigestBytes(data []byte) RBEDigest {
 		Hash:      hex.EncodeToString(sum[:]),
 		SizeBytes: int64(len(data)),
 	}
-}
-
-// DigestFile computes the SHA-256 RBEDigest of the file at path by streaming
-// its contents without loading the entire file into memory.
-func DigestFile(path string) (RBEDigest, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return RBEDigest{}, err
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
-		return RBEDigest{}, err
-	}
-	return RBEDigest{
-		Hash:      hex.EncodeToString(h.Sum(nil)),
-		SizeBytes: n,
-	}, nil
-}
-
-// SynthesizeABFSMapKey constructs a deterministic Git blob ("blob <len>\x00cipd-rbe-req:v1:<pkgName>:<instanceID>")
-// and returns the raw Git object bytes alongside its 40-character hex SHA-1 digest.
-//
-// Because abfs-maps (AddMapResult / MapResults) maps 20-byte Git SHA-1 object hashes,
-// this request blob acts as the content-addressed lookup key for a CIPD package instance
-// without requiring RBE ActionCache write permissions.
-func SynthesizeABFSMapKey(pkgName, instanceID string) (reqGitObject []byte, fromHash string) {
-	payload := abfsRBEReqPrefix + pkgName + ":" + instanceID
-	reqGitObject = encodeGitBlob([]byte(payload))
-	sum := sha1.Sum(reqGitObject)
-	return reqGitObject, hex.EncodeToString(sum[:])
-}
-
-// EncodeRBEResultGitBlob encodes an RBETree's SHA-256 digest and byte size into a Git blob
-// ("blob <len>\x00cipd-rbe-tree:v1:<sha256>:<size_bytes>") and returns the raw Git object
-// bytes alongside its 40-character hex SHA-1 digest for storage as the target of AddMapResult.
-func EncodeRBEResultGitBlob(treeDigest RBEDigest) (respGitObject []byte, toHash string) {
-	payload := abfsRBETreePrefix + treeDigest.Hash + ":" + strconv.FormatInt(treeDigest.SizeBytes, 10)
-	respGitObject = encodeGitBlob([]byte(payload))
-	sum := sha1.Sum(respGitObject)
-	return respGitObject, hex.EncodeToString(sum[:])
-}
-
-// DecodeRBEResultGitBlob parses an RBEDigest from either a framed Git blob
-// ("blob <len>\x00cipd-rbe-tree:v1:<sha256>:<size>") or a raw payload string.
-func DecodeRBEResultGitBlob(gitObjectOrPayload []byte) (RBEDigest, error) {
-	payload := gitObjectOrPayload
-	if bytes.HasPrefix(payload, []byte("blob ")) {
-		if idx := bytes.IndexByte(payload, 0); idx >= 0 {
-			payload = payload[idx+1:]
-		}
-	}
-	str := strings.TrimSpace(string(payload))
-	if !strings.HasPrefix(str, abfsRBETreePrefix) {
-		return RBEDigest{}, fmt.Errorf("invalid RBE result blob payload %q: missing %q prefix", str, abfsRBETreePrefix)
-	}
-	rest := strings.TrimPrefix(str, abfsRBETreePrefix)
-	hash, sizeStr, ok := strings.Cut(rest, ":")
-	if !ok || len(hash) != 64 {
-		return RBEDigest{}, fmt.Errorf("invalid RBE result blob payload %q: expected 64-char sha256 and size", str)
-	}
-	sizeBytes, err := strconv.ParseInt(sizeStr, 10, 64)
-	if err != nil || sizeBytes < 0 {
-		return RBEDigest{}, fmt.Errorf("invalid RBE result blob size in %q: %w", str, err)
-	}
-	d := RBEDigest{
-		Hash:      hash,
-		SizeBytes: sizeBytes,
-	}
-	if err := d.Validate(); err != nil {
-		return RBEDigest{}, fmt.Errorf("invalid RBE result blob digest in %q: %w", str, err)
-	}
-	return d, nil
-}
-
-func encodeGitBlob(payload []byte) []byte {
-	return fmt.Appendf(nil, "blob %d\x00%s", len(payload), payload)
 }
 
 // MarshalProto serializes RBEDigest in canonical REAPI v2 protobuf wire format.
@@ -207,7 +123,8 @@ type RBEDirectory struct {
 
 // RBETree represents the directory tree manifest of an unpacked CIPD package instance.
 type RBETree struct {
-	Root RBEDirectory `json:"root"`
+	RBEInstance string       `json:"rbe_instance,omitempty"`
+	Root        RBEDirectory `json:"root"`
 }
 
 // MarshalJSONBytes serializes RBETree deterministically as JSON bytes.
@@ -219,7 +136,8 @@ func (t *RBETree) MarshalJSONBytes() []byte {
 // UnmarshalRBETree decodes and validates an RBETree from JSON bytes.
 func UnmarshalRBETree(data []byte) (*RBETree, error) {
 	var raw struct {
-		Root *RBEDirectory `json:"root"`
+		RBEInstance string        `json:"rbe_instance,omitempty"`
+		Root        *RBEDirectory `json:"root"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, err
@@ -227,7 +145,10 @@ func UnmarshalRBETree(data []byte) (*RBETree, error) {
 	if raw.Root == nil {
 		return nil, fmt.Errorf("invalid RBETree JSON: missing required \"root\" field")
 	}
-	out := &RBETree{Root: *raw.Root}
+	out := &RBETree{
+		RBEInstance: strings.TrimSpace(raw.RBEInstance),
+		Root:        *raw.Root,
+	}
 	if err := out.Validate(); err != nil {
 		return nil, err
 	}
@@ -262,10 +183,7 @@ func validateRBETreeEntryName(name string) error {
 	return nil
 }
 
-const (
-	maxRBETreeSymlinkHops = 40
-	maxCIPDSymlinkHops    = 16
-)
+const maxRBETreeSymlinkHops = 40
 
 func pathContainsCIPDComponent(p string) bool {
 	return slices.Contains(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }), ".cipd")
@@ -435,169 +353,6 @@ func compareDigests(a, b RBEDigest) int {
 	return cmp.Compare(a.SizeBytes, b.SizeBytes)
 }
 
-// BuildTreeFromInstanceDir walks an unpacked CIPD instance directory (skipping
-// .cipd metadata and .jiri_cache_hash stamps) and builds a canonical RBETree
-// along with a map of all content-addressed file blobs.
-func BuildTreeFromInstanceDir(instDir string) (*RBETree, map[RBEDigest][]byte, error) {
-	tree, filePaths, err := BuildTreeAndFilePathsFromInstanceDir(instDir)
-	if err != nil {
-		return nil, nil, err
-	}
-	blobs := make(map[RBEDigest][]byte, len(filePaths))
-	for d, p := range filePaths {
-		data, err := os.ReadFile(p)
-		if err != nil {
-			return nil, nil, err
-		}
-		blobs[d] = data
-	}
-	return tree, blobs, nil
-}
-
-func isInsideCIPDDir(cleanInstDir, absPath string) bool {
-	relToInst, err := filepath.Rel(cleanInstDir, filepath.Clean(absPath))
-	if err != nil {
-		return false
-	}
-	return relToInst == ".cipd" || strings.HasPrefix(relToInst, ".cipd"+string(filepath.Separator))
-}
-
-func shouldDereferenceCIPDSymlink(cleanInstDir, curAbsDir, logicalRelDir, target string) (string, bool) {
-	resolvedTarget := target
-	if !filepath.IsAbs(target) {
-		resolvedTarget = filepath.Clean(filepath.Join(curAbsDir, target))
-		if _, err := os.Lstat(resolvedTarget); err != nil && isInsideCIPDDir(cleanInstDir, curAbsDir) {
-			logicalCandidate := filepath.Clean(filepath.Join(cleanInstDir, logicalRelDir, target))
-			if isInsideCIPDDir(cleanInstDir, logicalCandidate) {
-				if _, lErr := os.Lstat(logicalCandidate); lErr == nil {
-					resolvedTarget = logicalCandidate
-				}
-			}
-		}
-	} else {
-		resolvedTarget = filepath.Clean(target)
-	}
-	if !isInsideCIPDDir(cleanInstDir, resolvedTarget) {
-		return "", false
-	}
-	if !isInsideCIPDDir(cleanInstDir, curAbsDir) {
-		return resolvedTarget, true
-	}
-	if filepath.IsAbs(target) || pathContainsCIPDComponent(target) {
-		return resolvedTarget, true
-	}
-	relFromRoot := filepath.Clean(filepath.Join(logicalRelDir, target))
-	if relFromRoot == ".." || strings.HasPrefix(relFromRoot, ".."+string(filepath.Separator)) {
-		return resolvedTarget, true
-	}
-	return "", false
-}
-
-// BuildTreeAndFilePathsFromInstanceDir walks an unpacked CIPD instance directory
-// (skipping .cipd metadata and .jiri_cache_hash stamps), computes streaming SHA-256
-// digests via DigestFile without holding all unpacked file bytes in memory, and
-// returns the canonical RBETree along with a map from file RBEDigest to on-disk path.
-func BuildTreeAndFilePathsFromInstanceDir(instDir string) (*RBETree, map[RBEDigest]string, error) {
-	filePaths := make(map[RBEDigest]string)
-	cleanInstDir := filepath.Clean(instDir)
-
-	var buildDir func(absDir, logicalRelDir string) (RBEDirectory, error)
-	buildDir = func(absDir, logicalRelDir string) (RBEDirectory, error) {
-		entries, err := os.ReadDir(absDir)
-		if err != nil {
-			return RBEDirectory{}, err
-		}
-		slices.SortFunc(entries, func(a, b os.DirEntry) int {
-			return cmp.Compare(a.Name(), b.Name())
-		})
-
-		var dir RBEDirectory
-		for _, entry := range entries {
-			name := entry.Name()
-			if name == ".cipd" || name == CacheStampFileName || name == CacheStampFileName+".tmp" {
-				continue
-			}
-			fullPath := filepath.Join(absDir, name)
-			info, err := entry.Info()
-			if err != nil {
-				return RBEDirectory{}, err
-			}
-			mode := info.Mode()
-
-			for hop := 0; mode&os.ModeSymlink != 0; hop++ {
-				target, err := os.Readlink(fullPath)
-				if err != nil {
-					return RBEDirectory{}, err
-				}
-				resolvedTarget, deref := shouldDereferenceCIPDSymlink(cleanInstDir, filepath.Dir(fullPath), logicalRelDir, target)
-				if !deref {
-					break
-				}
-				if hop >= maxCIPDSymlinkHops {
-					return RBEDirectory{}, fmt.Errorf("too many .cipd symlink hops (%d) resolving %s", maxCIPDSymlinkHops, fullPath)
-				}
-				targetInfo, lstatErr := os.Lstat(resolvedTarget)
-				if lstatErr != nil {
-					return RBEDirectory{}, fmt.Errorf("broken .cipd symlink %s -> %s: %w", fullPath, target, lstatErr)
-				}
-				info = targetInfo
-				mode = info.Mode()
-				fullPath = resolvedTarget
-			}
-
-			switch {
-			case mode&os.ModeSymlink != 0:
-				target, err := os.Readlink(fullPath)
-				if err != nil {
-					return RBEDirectory{}, err
-				}
-				dir.Symlinks = append(dir.Symlinks, RBESymlinkNode{
-					Name:   name,
-					Target: target,
-				})
-			case mode.IsDir():
-				childLogicalRel := name
-				if logicalRelDir != "" {
-					childLogicalRel = filepath.Join(logicalRelDir, name)
-				}
-				childDir, err := buildDir(fullPath, childLogicalRel)
-				if err != nil {
-					return RBEDirectory{}, err
-				}
-				childDir.Name = name
-				dir.Directories = append(dir.Directories, childDir)
-			case mode.IsRegular():
-				d, err := DigestFile(fullPath)
-				if err != nil {
-					return RBEDirectory{}, err
-				}
-				if _, exists := filePaths[d]; !exists {
-					filePaths[d] = fullPath
-				}
-				dir.Files = append(dir.Files, RBEFileNode{
-					Name:         name,
-					Digest:       d,
-					IsExecutable: mode&0111 != 0,
-				})
-			}
-		}
-		return dir, nil
-	}
-
-	rootDir, err := buildDir(cleanInstDir, "")
-	if err != nil {
-		return nil, nil, err
-	}
-
-	tree := &RBETree{
-		Root: rootDir,
-	}
-	if err := tree.Validate(); err != nil {
-		return nil, nil, err
-	}
-	return tree, filePaths, nil
-}
-
 // ABFSARICachePath returns the local casfs/cacheman ARI backing file path
 // (<abfsCacheDir>/aris/<sha1[:3]>/<sha1[3:]>, where sha1 = SHA-1("rbe:<sha256>:<size>"))
 // for an RBE CAS file digest.
@@ -752,76 +507,16 @@ func MaterializeRBETreeVirtual(destDir string, tree *RBETree, setXattr func(path
 	return materializeDir(destDir, tree.Root, true)
 }
 
-// ABFSMapClient defines the 20-byte SHA-1 Git object and abfs-maps operations
-// used to store and resolve (pkgName, instanceID) -> RBETree digest pointers.
-type ABFSMapClient interface {
-	PutGitObject(ctx context.Context, sha1Hex string, gitObj []byte) error
-	GetGitObject(ctx context.Context, sha1Hex string) ([]byte, bool, error)
-	AddMapResult(ctx context.Context, fromSHA1Hex, toSHA1Hex string) error
-	MapResults(ctx context.Context, fromSHA1Hex string) ([]string, error)
-}
-
-// RBEClient defines the hybrid abfs-maps pointer store and REAPI v2 ContentAddressableStorage
-// operations used by Jiri's read-through / write-back prebuilt cache.
+// RBEClient defines the read-only prebuilt tree index and REAPI v2
+// ContentAddressableStorage residency check operations used by Jiri's
+// casfs prebuilt virtualization.
 type RBEClient interface {
-	ABFSMapClient
+	InstanceName() string
+	ResolvePrebuiltTree(ctx context.Context, inst PackageCacheInstance) (*RBETree, error)
 	FindMissingBlobs(ctx context.Context, digests []RBEDigest) ([]RBEDigest, error)
-	BatchReadBlobs(ctx context.Context, digests []RBEDigest) (map[RBEDigest][]byte, error)
-	BatchUpdateBlobs(ctx context.Context, blobs map[RBEDigest][]byte) error
-}
-
-// ResolveTreeDigestViaABFSMaps queries abfs-maps for the Git blob corresponding to
-// (pkgName, instanceID) and decodes the target RBETree digest.
-func ResolveTreeDigestViaABFSMaps(ctx context.Context, client ABFSMapClient, pkgName, instanceID string) (RBEDigest, bool, error) {
-	_, fromHash := SynthesizeABFSMapKey(pkgName, instanceID)
-	toHashes, err := client.MapResults(ctx, fromHash)
-	if err != nil || len(toHashes) == 0 {
-		return RBEDigest{}, false, err
-	}
-	for _, toHash := range slices.Backward(toHashes) {
-		toObj, ok, err := client.GetGitObject(ctx, toHash)
-		if err != nil {
-			return RBEDigest{}, false, err
-		}
-		if !ok {
-			continue
-		}
-		treeDigest, err := DecodeRBEResultGitBlob(toObj)
-		if err != nil {
-			continue
-		}
-		return treeDigest, true, nil
-	}
-	return RBEDigest{}, false, nil
-}
-
-// RecordTreeDigestViaABFSMaps uploads both the request Git blob ("cipd-rbe-req:v1:...")
-// and response Git blob ("cipd-rbe-tree:v1:<sha256>:<size>") and binds them via AddMapResult.
-func RecordTreeDigestViaABFSMaps(ctx context.Context, client ABFSMapClient, pkgName, instanceID string, treeDigest RBEDigest) error {
-	reqGitObj, fromHash := SynthesizeABFSMapKey(pkgName, instanceID)
-	respGitObj, toHash := EncodeRBEResultGitBlob(treeDigest)
-	if err := client.PutGitObject(ctx, fromHash, reqGitObj); err != nil {
-		return err
-	}
-	if err := client.PutGitObject(ctx, toHash, respGitObj); err != nil {
-		return err
-	}
-	return client.AddMapResult(ctx, fromHash, toHash)
 }
 
 const (
-	// rbeBatchMaxSingleBlobBytes is the 2 MB threshold above which blobs are streamed
-	// via ByteStream.Write / ByteStream.Read instead of BatchUpdateBlobs / BatchReadBlobs.
-	rbeBatchMaxSingleBlobBytes = 2 * 1024 * 1024
-	// rbeBatchMaxTotalBytes is the 3 MB maximum combined payload size per batch RPC.
-	rbeBatchMaxTotalBytes = 3 * 1024 * 1024
-	// rbePerBlobWireOverhead accounts for the ~80 bytes of REAPI v2 protobuf framing per blob
-	// (64-byte SHA-256 hex string, varint size, and nested message tags/lengths).
-	rbePerBlobWireOverhead = 128
-	// rbeBatchMaxCount caps the number of blobs per BatchUpdateBlobs / BatchReadBlobs RPC.
-	rbeBatchMaxCount = 1000
-	// rbeByteStreamChunkBytes is the 1 MB chunk size per ByteStream.Write frame.
-	rbeByteStreamChunkBytes = 1024 * 1024
 	// rbeFindMissingBatchCount is the max number of digests per FindMissingBlobs call.
 	rbeFindMissingBatchCount = 4000
 	// rbeMaxGRPCFrameBytes is the maximum single gRPC message frame size (16 MiB) accepted from RBE.
@@ -833,32 +528,34 @@ const (
 	rbeDefaultRetryBaseDelay = 200 * time.Millisecond
 	// rbeMaxRetryDelay caps the per-attempt exponential backoff delay for transient RBE RPC errors.
 	rbeMaxRetryDelay = 2 * time.Second
+	// maxRBETreeJSONBytes bounds the size of an RBETree JSON fetched from a PrebuiltTreeIndex.
+	maxRBETreeJSONBytes = 32 << 20 // 32 MiB
 )
 
-// LiveRBEClientOptions configures a LiveRBEClient backed by local ABFS cacheman
-// (for Option 1 abfs-maps pointers) and Google RBE CAS over HTTP/2 gRPC.
+// LiveRBEClientOptions configures a LiveRBEClient backed by a PrebuiltTreeIndex
+// and Google RBE CAS over HTTP/2 gRPC.
 type LiveRBEClientOptions struct {
-	InstanceName   string
-	ServiceAddr    string
-	BaseURL        string
-	ABFSCacheDir   string
-	HTTPClient     *http.Client
-	TokenSource    func(ctx context.Context) (string, error)
-	RetryBaseDelay time.Duration
+	InstanceName      string
+	ServiceAddr       string
+	BaseURL           string
+	ABFSCacheDir      string
+	PrebuiltTreeIndex *PrebuiltTreeIndex
+	HTTPClient        *http.Client
+	TokenSource       func(ctx context.Context) (string, error)
+	RetryBaseDelay    time.Duration
 }
 
-// LiveRBEClient implements RBEClient against the workstation's local ABFS cacheman
-// daemon (<abfsCacheDir>/http.socket, <abfsCacheDir>/socket, <abfsCacheDir>/blobs/)
-// and Google RBE CAS / ByteStream over HTTP/2 gRPC.
+// LiveRBEClient implements RBEClient against a PrebuiltTreeIndex and Google
+// RBE CAS (FindMissingBlobs) over HTTP/2 gRPC.
 type LiveRBEClient struct {
 	instanceName     string
 	baseURL          string
 	abfsCacheDir     string
 	httpClient       *http.Client
-	udsHTTPClient    *http.Client
 	tokenSource      func(ctx context.Context) (string, error)
 	retryBaseDelay   time.Duration
 	findMissingCalls atomic.Int64
+	prebuiltIndex    *PrebuiltTreeIndex
 
 	tokenMu     sync.Mutex
 	cachedToken string
@@ -877,7 +574,6 @@ func NewLiveRBEClient(opts LiveRBEClientOptions) *LiveRBEClient {
 			baseURL = "https://" + strings.TrimRight(svc, "/")
 		}
 	}
-	abfsDir := opts.ABFSCacheDir
 	hc := opts.HTTPClient
 	if hc == nil {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
@@ -887,17 +583,6 @@ func NewLiveRBEClient(opts LiveRBEClientOptions) *LiveRBEClient {
 			Timeout:   10 * time.Minute,
 		}
 	}
-	httpSockPath := filepath.Join(abfsDir, "http.socket")
-	udsClient := &http.Client{
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, "unix", httpSockPath)
-			},
-		},
-		Timeout: 60 * time.Second,
-	}
-
 	retryBaseDelay := opts.RetryBaseDelay
 	if retryBaseDelay <= 0 {
 		retryBaseDelay = rbeDefaultRetryBaseDelay
@@ -905,10 +590,10 @@ func NewLiveRBEClient(opts LiveRBEClientOptions) *LiveRBEClient {
 	c := &LiveRBEClient{
 		instanceName:   inst,
 		baseURL:        baseURL,
-		abfsCacheDir:   abfsDir,
+		abfsCacheDir:   opts.ABFSCacheDir,
 		httpClient:     hc,
-		udsHTTPClient:  udsClient,
 		retryBaseDelay: retryBaseDelay,
+		prebuiltIndex:  opts.PrebuiltTreeIndex,
 	}
 	if opts.TokenSource != nil {
 		c.tokenSource = opts.TokenSource
@@ -931,6 +616,21 @@ func (c *LiveRBEClient) InstanceName() string {
 // BaseURL returns the RBE service base URL configured on this LiveRBEClient.
 func (c *LiveRBEClient) BaseURL() string {
 	return c.baseURL
+}
+
+// ABFSCacheDir returns the local ABFS cache directory configured on this LiveRBEClient.
+func (c *LiveRBEClient) ABFSCacheDir() string {
+	return c.abfsCacheDir
+}
+
+// ResolvePrebuiltTree resolves inst's tree from the configured
+// PrebuiltTreeIndex. It returns (nil, nil) if no index is configured or the
+// index has no manifest for inst.
+func (c *LiveRBEClient) ResolvePrebuiltTree(ctx context.Context, inst PackageCacheInstance) (*RBETree, error) {
+	if c.prebuiltIndex == nil {
+		return nil, nil
+	}
+	return c.prebuiltIndex.Resolve(ctx, inst)
 }
 
 // CachemanConfig holds the active daemon configuration returned by ABFS cacheman's
@@ -985,322 +685,38 @@ func ReadCachemanConfig(ctx context.Context, abfsCacheDir string) (*CachemanConf
 }
 
 // NewRBEClientForCheckout returns a LiveRBEClient configured from checkout.
-// It requires ABFSCacheDir to be configured via 'jiri init', and auto-discovers
-// RBEInstance and RBEService from cacheman's /read-config endpoint on
-// <abfsCacheDir>/http.socket whenever they are not explicitly overridden in .jiri_root/config.
+// It requires PrebuiltTreeIndex and ABFSCacheDir to be configured, and
+// auto-discovers RBEInstance and RBERemote from cacheman's /read-config
+// endpoint on <abfsCacheDir>/http.socket.
 func NewRBEClientForCheckout(checkout *jiri.Checkout) (RBEClient, error) {
-	if checkout == nil || checkout.ABFSCacheDir == "" {
-		return nil, fmt.Errorf("RBE prebuilt provider requires -abfs-cache-dir to be configured via 'jiri init'")
+	if checkout == nil || strings.TrimSpace(checkout.PrebuiltTreeIndex) == "" {
+		return nil, fmt.Errorf("prebuilt tree index is not configured")
 	}
-	rbeInstance := strings.TrimSpace(checkout.RBEInstance)
-	rbeService := strings.TrimSpace(checkout.RBEService)
+	if checkout.ABFSCacheDir == "" {
+		return nil, fmt.Errorf("prebuilt_tree_index requires -abfs-cache-dir to be configured via 'jiri init'")
+	}
+	cmCfg, err := ReadCachemanConfig(context.Background(), checkout.ABFSCacheDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to auto-discover RBE configuration from cacheman (%w); ensure RBEInstance and RBERemote are configured in your ABFS instance ('abfs init --rbe-instance=... --rbe-remote=...')", err)
+	}
+	rbeInstance := strings.TrimSpace(cmCfg.RBEInstance)
+	rbeService := strings.TrimSpace(cmCfg.RBERemote)
 	if rbeInstance == "" || rbeService == "" {
-		cmCfg, err := ReadCachemanConfig(context.Background(), checkout.ABFSCacheDir)
-		if err != nil {
-			return nil, fmt.Errorf("failed to auto-discover RBE configuration from cacheman (%w); ensure RBEInstance and RBERemote are configured in your ABFS instance ('abfs init --rbe-instance=... --rbe-remote=...') or pass 'jiri init -rbe-instance=... -rbe-service=...'", err)
-		}
-		if rbeInstance == "" {
-			rbeInstance = strings.TrimSpace(cmCfg.RBEInstance)
-		}
-		if rbeService == "" {
-			rbeService = strings.TrimSpace(cmCfg.RBERemote)
-		}
+		return nil, fmt.Errorf("cacheman /read-config returned empty RBEInstance (%q) or RBERemote (%q); configure them in your ABFS instance ('abfs init --rbe-instance=... --rbe-remote=...')", rbeInstance, rbeService)
 	}
-	if rbeInstance == "" || rbeService == "" {
-		return nil, fmt.Errorf("cacheman /read-config returned empty RBEInstance (%q) or RBERemote (%q); configure them in your ABFS instance ('abfs init --rbe-instance=... --rbe-remote=...') or pass 'jiri init -rbe-instance=... -rbe-service=...'", rbeInstance, rbeService)
-	}
-	return NewLiveRBEClient(LiveRBEClientOptions{
+	c := NewLiveRBEClient(LiveRBEClientOptions{
 		InstanceName: rbeInstance,
 		ServiceAddr:  rbeService,
 		ABFSCacheDir: checkout.ABFSCacheDir,
-	}), nil
-}
-
-func (c *LiveRBEClient) abfsBlobPath(sha1Hex string) string {
-	return filepath.Join(c.abfsCacheDir, "blobs", sha1Hex[:3], sha1Hex[3:])
-}
-
-// ABFSCacheDir returns the local ABFS cache directory configured on this LiveRBEClient.
-func (c *LiveRBEClient) ABFSCacheDir() string {
-	return c.abfsCacheDir
-}
-
-// PutGitObject verifies the 20-byte SHA-1 of gitObj, strips the "blob <len>\x00" header,
-// writes the raw payload atomically into <abfsCacheDir>/blobs/<sha1[:3]>/<sha1[3:]>,
-// and sends a 21-byte NewBlobType (0x07 + 20-byte SHA-1) notification to <abfsCacheDir>/socket.
-func (c *LiveRBEClient) PutGitObject(ctx context.Context, sha1Hex string, gitObj []byte) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	sha1Hex = strings.ToLower(strings.TrimSpace(sha1Hex))
-	if len(sha1Hex) != 40 {
-		return fmt.Errorf("PutGitObject invalid SHA-1 hex %q", sha1Hex)
-	}
-	rawHash, err := hex.DecodeString(sha1Hex)
-	if err != nil {
-		return err
-	}
-	sum := sha1.Sum(gitObj)
-	if got := hex.EncodeToString(sum[:]); got != sha1Hex {
-		return fmt.Errorf("PutGitObject SHA-1 mismatch: declared %s, actual %s", sha1Hex, got)
-	}
-
-	payload := gitObj
-	if bytes.HasPrefix(gitObj, []byte("blob ")) {
-		if _, body, ok := bytes.Cut(gitObj, []byte{0}); ok {
-			payload = body
-		}
-	}
-
-	blobPath := c.abfsBlobPath(sha1Hex)
-	blobDir := filepath.Dir(blobPath)
-	if err := os.MkdirAll(blobDir, 0755); err != nil {
-		return err
-	}
-	tmpFile, err := os.CreateTemp(blobDir, ".tmp-blob-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmpFile.Name()
-	if _, err := tmpFile.Write(payload); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Chmod(tmpName, 0644); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, blobPath); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-
-	// Notify cacheman's binary socket so DAGSync queues the blob for upload.
-	binSock := filepath.Join(c.abfsCacheDir, "socket")
-	var d net.Dialer
-	d.Timeout = 5 * time.Second
-	conn, dialErr := d.DialContext(ctx, "unix", binSock)
-	if dialErr != nil {
-		return fmt.Errorf("failed to connect to cacheman binary socket %s: %w", binSock, dialErr)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
-		deadline = ctxDeadline
-	}
-	_ = conn.SetWriteDeadline(deadline)
-	var msg [21]byte
-	msg[0] = 0x07 // NewBlobType
-	copy(msg[1:], rawHash)
-	_, writeErr := conn.Write(msg[:])
-	closeErr := conn.Close()
-	if writeErr != nil {
-		return fmt.Errorf("cacheman NewBlob write failed: %w", writeErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("cacheman NewBlob close failed: %w", closeErr)
-	}
-	return nil
-}
-
-func verifyGitBlobPayloadSHA1(data []byte, wantSHA1Hex string) bool {
-	framed := data
-	if !bytes.HasPrefix(data, []byte("blob ")) || !bytes.Contains(data, []byte{0}) {
-		framed = encodeGitBlob(data)
-	}
-	sum := sha1.Sum(framed)
-	return hex.EncodeToString(sum[:]) == wantSHA1Hex
-}
-
-// GetGitObject checks <abfsCacheDir>/blobs/<sha1[:3]>/<sha1[3:]> on disk first, and on miss
-// sends a 25-byte FetchBlobType (0x01) request over <abfsCacheDir>/socket so cacheman fetches
-// the blob from abfs-server into the local blob cache.
-func (c *LiveRBEClient) GetGitObject(ctx context.Context, sha1Hex string) ([]byte, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
-	}
-	sha1Hex = strings.ToLower(strings.TrimSpace(sha1Hex))
-	if len(sha1Hex) != 40 {
-		return nil, false, fmt.Errorf("GetGitObject invalid SHA-1 hex %q", sha1Hex)
-	}
-	rawHash, err := hex.DecodeString(sha1Hex)
-	if err != nil {
-		return nil, false, err
-	}
-	blobPath := c.abfsBlobPath(sha1Hex)
-	if data, err := os.ReadFile(blobPath); err == nil {
-		if verifyGitBlobPayloadSHA1(data, sha1Hex) {
-			return data, true, nil
-		}
-		_ = os.Remove(blobPath)
-	}
-
-	binSock := filepath.Join(c.abfsCacheDir, "socket")
-	var d net.Dialer
-	d.Timeout = 10 * time.Second
-	conn, err := d.DialContext(ctx, "unix", binSock)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, false, nil
-		}
-		return nil, false, fmt.Errorf("failed to connect to cacheman binary socket %s: %w", binSock, err)
-	}
-	defer conn.Close()
-	deadline := time.Now().Add(30 * time.Second)
-	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
-		deadline = ctxDeadline
-	}
-	_ = conn.SetDeadline(deadline)
-
-	var req [25]byte
-	req[0] = 0x01 // FetchBlobType
-	binary.LittleEndian.PutUint32(req[1:5], 1)
-	copy(req[5:25], rawHash)
-	if _, err := conn.Write(req[:]); err != nil {
-		return nil, false, fmt.Errorf("cacheman FetchBlob write failed: %w", err)
-	}
-
-	var resp [6]byte
-	if _, err := io.ReadFull(conn, resp[:]); err != nil {
-		return nil, false, fmt.Errorf("cacheman FetchBlob read failed: %w", err)
-	}
-	if resp[0] != 0x02 { // FetchBlobResponseType
-		return nil, false, fmt.Errorf("unexpected cacheman response type 0x%02x (want 0x02)", resp[0])
-	}
-	if count := binary.LittleEndian.Uint32(resp[1:5]); count != 1 {
-		return nil, false, fmt.Errorf("unexpected cacheman FetchBlob response count %d (want 1)", count)
-	}
-	switch resp[5] {
-	case 0x01: // ResultSuccess
-		data, err := os.ReadFile(blobPath)
-		if err != nil {
-			return nil, false, err
-		}
-		if !verifyGitBlobPayloadSHA1(data, sha1Hex) {
-			_ = os.Remove(blobPath)
-			return nil, false, fmt.Errorf("corrupted git blob at %s after FetchBlob: SHA-1 mismatch for %s", blobPath, sha1Hex)
-		}
-		return data, true, nil
-	case 0x02: // ResultNotFound
-		return nil, false, nil
-	default:
-		return nil, false, fmt.Errorf("cacheman FetchBlob(%s) returned status 0x%02x", sha1Hex, resp[5])
-	}
-}
-
-// AddMapResult registers a (fromSHA1Hex -> toSHA1Hex) mapping via cacheman's /new-map
-// endpoint and flushes pending DAGSync uploads via /sync/wait.
-func (c *LiveRBEClient) AddMapResult(ctx context.Context, fromSHA1Hex, toSHA1Hex string) error {
-	payload, err := json.Marshal(struct {
-		From      string `json:"From"`
-		To        string `json:"To"`
-		LocalOnly bool   `json:"LocalOnly"`
-	}{
-		From:      fromSHA1Hex,
-		To:        toSHA1Hex,
-		LocalOnly: false,
 	})
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/new-map", bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.udsHTTPClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("cacheman /new-map failed: %w", err)
-	}
-	respBody, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("cacheman /new-map status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
-	}
-
-	syncReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/sync/wait?timeout=30", nil)
-	if err != nil {
-		return err
-	}
-	syncResp, err := c.udsHTTPClient.Do(syncReq)
-	if err != nil {
-		return fmt.Errorf("cacheman /sync/wait failed: %w", err)
-	}
-	syncBody, _ := io.ReadAll(syncResp.Body)
-	_ = syncResp.Body.Close()
-	if syncResp.StatusCode < 200 || syncResp.StatusCode >= 300 {
-		return fmt.Errorf("cacheman /sync/wait status %d: %s", syncResp.StatusCode, strings.TrimSpace(string(syncBody)))
-	}
-	return nil
-}
-
-// MapResults queries cacheman's local /map-results first, and if empty invokes /fetch-map
-// to pull the mapping from abfs-server before querying /map-results again.
-func (c *LiveRBEClient) MapResults(ctx context.Context, fromSHA1Hex string) ([]string, error) {
-	res, err := c.queryCachemanMapResults(ctx, fromSHA1Hex)
-	if err != nil || len(res) > 0 {
-		return res, err
-	}
-
-	bodyBytes, err := json.Marshal(fromSHA1Hex)
+	idx, err := NewPrebuiltTreeIndex(strings.TrimSpace(checkout.PrebuiltTreeIndex), "", c.httpClient, c.tokenSource)
 	if err != nil {
 		return nil, err
 	}
-	fetchReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/fetch-map", bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, err
-	}
-	fetchReq.Header.Set("Content-Type", "application/json")
-	fetchResp, err := c.udsHTTPClient.Do(fetchReq)
-	if err != nil {
-		return nil, fmt.Errorf("cacheman /fetch-map failed: %w", err)
-	}
-	fetchBody, _ := io.ReadAll(fetchResp.Body)
-	_ = fetchResp.Body.Close()
-	if fetchResp.StatusCode == http.StatusNotFound {
-		return nil, nil
-	}
-	if fetchResp.StatusCode < 200 || fetchResp.StatusCode >= 300 {
-		return nil, fmt.Errorf("cacheman /fetch-map status %d: %s", fetchResp.StatusCode, strings.TrimSpace(string(fetchBody)))
-	}
-
-	return c.queryCachemanMapResults(ctx, fromSHA1Hex)
-}
-
-func (c *LiveRBEClient) queryCachemanMapResults(ctx context.Context, fromSHA1Hex string) ([]string, error) {
-	bodyBytes, err := json.Marshal(fromSHA1Hex)
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/map-results", bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.udsHTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("cacheman /map-results failed: %w", err)
-	}
-	raw, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, nil
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("cacheman /map-results status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	var results []string
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil, nil
-	}
-	if err := json.Unmarshal(raw, &results); err != nil {
-		return nil, fmt.Errorf("cacheman /map-results decode failed: %w", err)
-	}
-	return results, nil
+	idx.invalidateToken = c.invalidateCachedToken
+	idx.retryBaseDelay = c.retryBaseDelay
+	c.prebuiltIndex = idx
+	return c, nil
 }
 
 type grpcStatusError struct {
@@ -1310,6 +726,10 @@ type grpcStatusError struct {
 
 func (e *grpcStatusError) Error() string {
 	return fmt.Sprintf("gRPC status %s: %s", e.code, e.message)
+}
+
+type httpStatusCoder interface {
+	httpStatusCode() int
 }
 
 type rbeHTTPStatusError struct {
@@ -1322,6 +742,10 @@ func (e *rbeHTTPStatusError) Error() string {
 	return fmt.Sprintf("RBE gRPC %s HTTP %d: %s", e.rpcPath, e.statusCode, e.body)
 }
 
+func (e *rbeHTTPStatusError) httpStatusCode() int {
+	return e.statusCode
+}
+
 func isUnauthenticatedRBEError(err error) bool {
 	if err == nil {
 		return false
@@ -1330,8 +754,8 @@ func isUnauthenticatedRBEError(err error) bool {
 	if errors.As(err, &statusErr) && statusErr.code == "16" {
 		return true
 	}
-	var httpErr *rbeHTTPStatusError
-	if errors.As(err, &httpErr) && httpErr.statusCode == http.StatusUnauthorized {
+	var httpErr httpStatusCoder
+	if errors.As(err, &httpErr) && httpErr.httpStatusCode() == http.StatusUnauthorized {
 		return true
 	}
 	return false
@@ -1348,10 +772,10 @@ func isTransientRBEError(err error) bool {
 			return true
 		}
 	}
-	var httpErr *rbeHTTPStatusError
+	var httpErr httpStatusCoder
 	if errors.As(err, &httpErr) {
-		switch httpErr.statusCode {
-		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		switch httpErr.httpStatusCode() {
+		case http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 			return true
 		}
 	}
@@ -1625,24 +1049,10 @@ func frameGRPCMessage(msg []byte) []byte {
 	return out
 }
 
-func (c *LiveRBEClient) invokeGRPCStream(ctx context.Context, rpcPath string, framedReqBody []byte) ([][]byte, error) {
-	var frames [][]byte
-	err := c.invokeGRPCStreamWithHandler(ctx, rpcPath, framedReqBody, func() {
-		frames = nil
-	}, func(frame []byte) error {
-		frames = append(frames, frame)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return frames, nil
-}
-
-func (c *LiveRBEClient) retryRBERPC(ctx context.Context, fn func() error) error {
+func retryWithBackoff(ctx context.Context, baseDelay time.Duration, fn func() error) error {
 	authRetried := false
 	transientRetries := 0
-	delay := c.retryBaseDelay
+	delay := baseDelay
 	if delay <= 0 {
 		delay = rbeDefaultRetryBaseDelay
 	}
@@ -1679,114 +1089,98 @@ func (c *LiveRBEClient) retryRBERPC(ctx context.Context, fn func() error) error 
 	}
 }
 
-func (c *LiveRBEClient) invokeGRPCStreamWithHandler(ctx context.Context, rpcPath string, framedReqBody []byte, onStart func(), onFrame func(frame []byte) error) error {
-	return c.retryRBERPC(ctx, func() error {
-		if onStart != nil {
-			onStart()
-		}
-		return c.invokeGRPCStreamReaderWithHandler(ctx, rpcPath, bytes.NewReader(framedReqBody), onFrame)
-	})
+func (c *LiveRBEClient) retryRBERPC(ctx context.Context, fn func() error) error {
+	return retryWithBackoff(ctx, c.retryBaseDelay, fn)
 }
 
-func (c *LiveRBEClient) invokeGRPCStreamReader(ctx context.Context, rpcPath string, reqBody io.Reader) ([][]byte, error) {
-	var frames [][]byte
-	err := c.invokeGRPCStreamReaderWithHandler(ctx, rpcPath, reqBody, func(frame []byte) error {
-		frames = append(frames, frame)
+func (c *LiveRBEClient) invokeGRPCUnary(ctx context.Context, rpcPath string, reqMsg []byte) ([]byte, error) {
+	framed := frameGRPCMessage(reqMsg)
+	var respFrame []byte
+	err := c.retryRBERPC(ctx, func() error {
+		respFrame = nil
+		token, err := c.tokenSource(ctx)
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+rpcPath, bytes.NewReader(framed))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/grpc")
+		req.Header.Set("Te", "trailers")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return fmt.Errorf("RBE gRPC %s failed: %w", rpcPath, err)
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			if resp.StatusCode == http.StatusUnauthorized {
+				c.invalidateCachedToken(token)
+			}
+			errBody, _ := io.ReadAll(resp.Body)
+			return &rbeHTTPStatusError{
+				rpcPath:    rpcPath,
+				statusCode: resp.StatusCode,
+				body:       strings.TrimSpace(string(errBody)),
+			}
+		}
+
+		var frames [][]byte
+		for {
+			var hdr [5]byte
+			_, err := io.ReadFull(resp.Body, hdr[:])
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return fmt.Errorf("RBE gRPC %s frame header read error: %w", rpcPath, err)
+			}
+			if hdr[0] != 0 {
+				return fmt.Errorf("RBE gRPC %s compressed frame flag %d not supported", rpcPath, hdr[0])
+			}
+			length := binary.BigEndian.Uint32(hdr[1:5])
+			if length > rbeMaxGRPCFrameBytes {
+				return fmt.Errorf("RBE gRPC %s frame size %d exceeds maximum %d", rpcPath, length, rbeMaxGRPCFrameBytes)
+			}
+			payload := make([]byte, length)
+			if _, err := io.ReadFull(resp.Body, payload); err != nil {
+				return fmt.Errorf("RBE gRPC %s frame body read error: %w", rpcPath, err)
+			}
+			frames = append(frames, payload)
+		}
+
+		grpcStatus := resp.Trailer.Get("Grpc-Status")
+		if grpcStatus == "" {
+			grpcStatus = resp.Header.Get("Grpc-Status")
+		}
+		if grpcStatus == "" {
+			return fmt.Errorf("RBE gRPC %s missing Grpc-Status header/trailer", rpcPath)
+		}
+		if grpcStatus != "0" {
+			if grpcStatus == "16" {
+				c.invalidateCachedToken(token)
+			}
+			grpcMsg := resp.Trailer.Get("Grpc-Message")
+			if grpcMsg == "" {
+				grpcMsg = resp.Header.Get("Grpc-Message")
+			}
+			return &grpcStatusError{code: grpcStatus, message: grpcMsg}
+		}
+		if len(frames) != 1 {
+			return fmt.Errorf("RBE gRPC unary %s returned %d frames, want 1", rpcPath, len(frames))
+		}
+		respFrame = frames[0]
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return frames, nil
-}
-
-func (c *LiveRBEClient) invokeGRPCStreamReaderWithHandler(ctx context.Context, rpcPath string, reqBody io.Reader, onFrame func(frame []byte) error) error {
-	token, err := c.tokenSource(ctx)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+rpcPath, reqBody)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/grpc")
-	req.Header.Set("Te", "trailers")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("RBE gRPC %s failed: %w", rpcPath, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusUnauthorized {
-			c.invalidateCachedToken(token)
-		}
-		errBody, _ := io.ReadAll(resp.Body)
-		return &rbeHTTPStatusError{
-			rpcPath:    rpcPath,
-			statusCode: resp.StatusCode,
-			body:       strings.TrimSpace(string(errBody)),
-		}
-	}
-
-	for {
-		var hdr [5]byte
-		_, err := io.ReadFull(resp.Body, hdr[:])
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("RBE gRPC %s frame header read error: %w", rpcPath, err)
-		}
-		if hdr[0] != 0 {
-			return fmt.Errorf("RBE gRPC %s compressed frame flag %d not supported", rpcPath, hdr[0])
-		}
-		length := binary.BigEndian.Uint32(hdr[1:5])
-		if length > rbeMaxGRPCFrameBytes {
-			return fmt.Errorf("RBE gRPC %s frame size %d exceeds maximum %d", rpcPath, length, rbeMaxGRPCFrameBytes)
-		}
-		payload := make([]byte, length)
-		if _, err := io.ReadFull(resp.Body, payload); err != nil {
-			return fmt.Errorf("RBE gRPC %s frame body read error: %w", rpcPath, err)
-		}
-		if err := onFrame(payload); err != nil {
-			return err
-		}
-	}
-
-	grpcStatus := resp.Trailer.Get("Grpc-Status")
-	if grpcStatus == "" {
-		grpcStatus = resp.Header.Get("Grpc-Status")
-	}
-	if grpcStatus == "" {
-		return fmt.Errorf("RBE gRPC %s missing Grpc-Status header/trailer", rpcPath)
-	}
-	if grpcStatus != "0" {
-		if grpcStatus == "16" {
-			c.invalidateCachedToken(token)
-		}
-		grpcMsg := resp.Trailer.Get("Grpc-Message")
-		if grpcMsg == "" {
-			grpcMsg = resp.Header.Get("Grpc-Message")
-		}
-		return &grpcStatusError{code: grpcStatus, message: grpcMsg}
-	}
-	return nil
-}
-
-func (c *LiveRBEClient) invokeGRPCUnary(ctx context.Context, rpcPath string, reqMsg []byte) ([]byte, error) {
-	frames, err := c.invokeGRPCStream(ctx, rpcPath, frameGRPCMessage(reqMsg))
-	if err != nil {
-		return nil, err
-	}
-	if len(frames) != 1 {
-		return nil, fmt.Errorf("RBE gRPC unary %s returned %d frames, want 1", rpcPath, len(frames))
-	}
-	return frames[0], nil
+	return respFrame, nil
 }
 
 // FindMissingBlobs queries REAPI v2 ContentAddressableStorage.FindMissingBlobs in batches of up to 4,000 digests.
@@ -1828,292 +1222,7 @@ func (c *LiveRBEClient) FindMissingBlobs(ctx context.Context, digests []RBEDiges
 	return allMissing, nil
 }
 
-// BatchUpdateBlobs uploads blobs <= 2 MB via ContentAddressableStorage.BatchUpdateBlobs (batched up to 3 MB)
-// and streams blobs > 2 MB via ByteStream.Write.
-func (c *LiveRBEClient) BatchUpdateBlobs(ctx context.Context, blobs map[RBEDigest][]byte) error {
-	if len(blobs) == 0 {
-		return nil
-	}
-	keys := make([]RBEDigest, 0, len(blobs))
-	for d, data := range blobs {
-		if err := d.Validate(); err != nil {
-			return err
-		}
-		if got := DigestBytes(data); got != d {
-			return fmt.Errorf("BatchUpdateBlobs digest mismatch: declared %s, actual %s", d, got)
-		}
-		keys = append(keys, d)
-	}
-	slices.SortFunc(keys, compareDigests)
-
-	batchMap := make(map[RBEDigest][]byte)
-	var batchBytes int64
-	flushBatch := func() error {
-		if len(batchMap) == 0 {
-			return nil
-		}
-		reqBytes := MarshalBatchUpdateBlobsRequest(c.instanceName, batchMap)
-		respBytes, err := c.invokeGRPCUnary(ctx, "/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchUpdateBlobs", reqBytes)
-		if err != nil {
-			return err
-		}
-		if err := verifyBatchUpdateBlobsResponseDigests(respBytes, batchMap); err != nil {
-			return err
-		}
-		batchMap = make(map[RBEDigest][]byte)
-		batchBytes = 0
-		return nil
-	}
-
-	for _, d := range keys {
-		data := blobs[d]
-		if len(data) > rbeBatchMaxSingleBlobBytes {
-			if err := c.byteStreamWrite(ctx, d, data); err != nil {
-				return err
-			}
-			continue
-		}
-		entryCost := int64(len(data)) + rbePerBlobWireOverhead
-		if (batchBytes+entryCost > rbeBatchMaxTotalBytes || len(batchMap) >= rbeBatchMaxCount) && len(batchMap) > 0 {
-			if err := flushBatch(); err != nil {
-				return err
-			}
-		}
-		batchMap[d] = data
-		batchBytes += entryCost
-	}
-	return flushBatch()
-}
-
-func newRandomUUID() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
-}
-
-func (c *LiveRBEClient) byteStreamWrite(ctx context.Context, d RBEDigest, data []byte) error {
-	return c.retryRBERPC(ctx, func() error {
-		return c.byteStreamWriteOnce(ctx, d, data)
-	})
-}
-
-func (c *LiveRBEClient) byteStreamWriteOnce(ctx context.Context, d RBEDigest, data []byte) error {
-	resName := fmt.Sprintf("%s/uploads/%s/blobs/%s/%d", c.instanceName, newRandomUUID(), d.Hash, d.SizeBytes)
-	pr, pw := io.Pipe()
-	done := make(chan struct{})
-	defer func() {
-		_ = pr.Close()
-		<-done
-	}()
-	go func() {
-		defer close(done)
-		if len(data) == 0 {
-			msg := MarshalByteStreamWriteRequest(resName, 0, true, nil)
-			if _, err := pw.Write(frameGRPCMessage(msg)); err != nil {
-				_ = pw.CloseWithError(err)
-				return
-			}
-			_ = pw.Close()
-			return
-		}
-		for offset := 0; offset < len(data); offset += rbeByteStreamChunkBytes {
-			end := min(offset+rbeByteStreamChunkBytes, len(data))
-			finish := end == len(data)
-			rn := ""
-			if offset == 0 {
-				rn = resName
-			}
-			msg := MarshalByteStreamWriteRequest(rn, int64(offset), finish, data[offset:end])
-			if _, err := pw.Write(frameGRPCMessage(msg)); err != nil {
-				_ = pw.CloseWithError(err)
-				return
-			}
-		}
-		_ = pw.Close()
-	}()
-	frames, err := c.invokeGRPCStreamReader(ctx, "/google.bytestream.ByteStream/Write", pr)
-	if err != nil {
-		return err
-	}
-	return verifyByteStreamWriteResponse(frames, d.SizeBytes)
-}
-
-func (c *LiveRBEClient) byteStreamWriteFile(ctx context.Context, d RBEDigest, filePath string) error {
-	return c.retryRBERPC(ctx, func() error {
-		return c.byteStreamWriteFileOnce(ctx, d, filePath)
-	})
-}
-
-func (c *LiveRBEClient) byteStreamWriteFileOnce(ctx context.Context, d RBEDigest, filePath string) error {
-	f, err := os.Open(filePath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	resName := fmt.Sprintf("%s/uploads/%s/blobs/%s/%d", c.instanceName, newRandomUUID(), d.Hash, d.SizeBytes)
-	pr, pw := io.Pipe()
-	done := make(chan struct{})
-	defer func() {
-		_ = pr.Close()
-		<-done
-	}()
-	go func() {
-		defer close(done)
-		if d.SizeBytes == 0 {
-			msg := MarshalByteStreamWriteRequest(resName, 0, true, nil)
-			if _, wErr := pw.Write(frameGRPCMessage(msg)); wErr != nil {
-				_ = pw.CloseWithError(wErr)
-				return
-			}
-			_ = pw.Close()
-			return
-		}
-		buf := make([]byte, rbeByteStreamChunkBytes)
-		var offset int64
-		for offset < d.SizeBytes {
-			toRead := min(int64(len(buf)), d.SizeBytes-offset)
-			n, rErr := io.ReadFull(f, buf[:toRead])
-			if rErr != nil && rErr != io.EOF && rErr != io.ErrUnexpectedEOF {
-				_ = pw.CloseWithError(rErr)
-				return
-			}
-			if n == 0 {
-				_ = pw.CloseWithError(fmt.Errorf("unexpected EOF streaming %s at offset %d/%d", filePath, offset, d.SizeBytes))
-				return
-			}
-			finish := offset+int64(n) == d.SizeBytes
-			rn := ""
-			if offset == 0 {
-				rn = resName
-			}
-			msg := MarshalByteStreamWriteRequest(rn, offset, finish, buf[:n])
-			if _, wErr := pw.Write(frameGRPCMessage(msg)); wErr != nil {
-				_ = pw.CloseWithError(wErr)
-				return
-			}
-			offset += int64(n)
-		}
-		_ = pw.Close()
-	}()
-	frames, err := c.invokeGRPCStreamReader(ctx, "/google.bytestream.ByteStream/Write", pr)
-	if err != nil {
-		return err
-	}
-	return verifyByteStreamWriteResponse(frames, d.SizeBytes)
-}
-
-// BatchReadBlobs reads blobs <= 2 MB via ContentAddressableStorage.BatchReadBlobs (batched up to 3 MB)
-// and streams blobs > 2 MB via ByteStream.Read.
-func (c *LiveRBEClient) BatchReadBlobs(ctx context.Context, digests []RBEDigest) (map[RBEDigest][]byte, error) {
-	out := make(map[RBEDigest][]byte, len(digests))
-	seen := make(map[RBEDigest]bool, len(digests))
-	var smallDigests []RBEDigest
-	for _, d := range digests {
-		if err := d.Validate(); err != nil {
-			return nil, err
-		}
-		if seen[d] {
-			continue
-		}
-		seen[d] = true
-		if d.SizeBytes == 0 && d.Hash == EmptyDirectoryDigest.Hash {
-			out[d] = nil
-			continue
-		}
-		if d.SizeBytes > rbeBatchMaxSingleBlobBytes {
-			data, err := c.byteStreamRead(ctx, d)
-			if err != nil {
-				return nil, err
-			}
-			out[d] = data
-			continue
-		}
-		smallDigests = append(smallDigests, d)
-	}
-
-	var curBatch []RBEDigest
-	var curBytes int64
-	flushSmall := func() error {
-		if len(curBatch) == 0 {
-			return nil
-		}
-		reqBytes := MarshalBatchReadBlobsRequest(c.instanceName, curBatch)
-		respBytes, err := c.invokeGRPCUnary(ctx, "/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchReadBlobs", reqBytes)
-		if err != nil {
-			return err
-		}
-		readMap, err := UnmarshalBatchReadBlobsResponse(respBytes)
-		if err != nil {
-			return err
-		}
-		for _, wantD := range curBatch {
-			data, ok := readMap[wantD]
-			if !ok {
-				return fmt.Errorf("BatchReadBlobs response missing blob %s", wantD)
-			}
-			if got := DigestBytes(data); got != wantD {
-				return fmt.Errorf("BatchReadBlobs digest mismatch for %s: got %s", wantD, got)
-			}
-			out[wantD] = data
-		}
-		curBatch = nil
-		curBytes = 0
-		return nil
-	}
-
-	for _, d := range smallDigests {
-		entryCost := d.SizeBytes + rbePerBlobWireOverhead
-		if (curBytes+entryCost > rbeBatchMaxTotalBytes || len(curBatch) >= rbeBatchMaxCount) && len(curBatch) > 0 {
-			if err := flushSmall(); err != nil {
-				return nil, err
-			}
-		}
-		curBatch = append(curBatch, d)
-		curBytes += entryCost
-	}
-	if err := flushSmall(); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *LiveRBEClient) byteStreamRead(ctx context.Context, d RBEDigest) ([]byte, error) {
-	if err := d.Validate(); err != nil {
-		return nil, err
-	}
-	resName := fmt.Sprintf("%s/blobs/%s/%d", c.instanceName, d.Hash, d.SizeBytes)
-	reqMsg := MarshalByteStreamReadRequest(resName)
-	var buf bytes.Buffer
-	err := c.invokeGRPCStreamWithHandler(ctx, "/google.bytestream.ByteStream/Read", frameGRPCMessage(reqMsg), func() {
-		buf.Reset()
-		if d.SizeBytes > 0 {
-			buf.Grow(int(d.SizeBytes))
-		}
-	}, func(frame []byte) error {
-		chunk, err := UnmarshalByteStreamReadResponse(frame)
-		if err != nil {
-			return err
-		}
-		if int64(buf.Len())+int64(len(chunk)) > d.SizeBytes {
-			return fmt.Errorf("ByteStream.Read for %s exceeded declared size %d bytes (got at least %d bytes)", d, d.SizeBytes, int64(buf.Len())+int64(len(chunk)))
-		}
-		_, _ = buf.Write(chunk)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	data := buf.Bytes()
-	if got := DigestBytes(data); got != d {
-		return nil, fmt.Errorf("ByteStream.Read digest mismatch for %s: got %s", d, got)
-	}
-	return data, nil
-}
-
-// REAPI v2 & ByteStream protobuf wire helpers.
+// REAPI v2 protobuf wire helpers.
 
 // MarshalFindMissingBlobsRequest encodes FindMissingBlobsRequest (1: instance_name, 2: repeated Digest).
 func MarshalFindMissingBlobsRequest(instanceName string, digests []RBEDigest) []byte {
@@ -2155,455 +1264,44 @@ func UnmarshalFindMissingBlobsResponse(data []byte) ([]RBEDigest, error) {
 	return UnmarshalFindMissingBlobsRequest(data)
 }
 
-// MarshalBatchUpdateBlobsRequest encodes BatchUpdateBlobsRequest (1: instance_name, 2: repeated Request{1: Digest, 2: data}).
-func MarshalBatchUpdateBlobsRequest(instanceName string, blobs map[RBEDigest][]byte) []byte {
-	var b []byte
-	b = appendProtoString(b, 1, instanceName)
-	keys := make([]RBEDigest, 0, len(blobs))
-	for d := range blobs {
-		keys = append(keys, d)
-	}
-	slices.SortFunc(keys, compareDigests)
-	for _, d := range keys {
-		var entry []byte
-		entry = appendProtoBytes(entry, 1, d.MarshalProto())
-		entry = appendProtoBytes(entry, 2, blobs[d])
-		b = appendProtoBytes(b, 2, entry)
-	}
-	return b
-}
-
-// UnmarshalBatchUpdateBlobsRequest decodes BatchUpdateBlobsRequest into a map[RBEDigest][]byte.
-func UnmarshalBatchUpdateBlobsRequest(data []byte) (map[RBEDigest][]byte, error) {
-	out := make(map[RBEDigest][]byte)
-	err := walkProtoFields(data, func(fieldNum int, wireType int, _ uint64, raw []byte) error {
-		if fieldNum == 2 && wireType == 2 {
-			var d RBEDigest
-			var payload []byte
-			err := walkProtoFields(raw, func(fn int, wt int, _ uint64, r []byte) error {
-				switch fn {
-				case 1:
-					if wt == 2 {
-						var err error
-						d, err = UnmarshalRBEDigest(r)
-						return err
-					}
-				case 2:
-					if wt == 2 {
-						payload = append([]byte(nil), r...)
-					}
-				}
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-			out[d] = payload
-		}
-		return nil
-	})
-	return out, err
-}
-
-// MarshalBatchUpdateBlobsResponse encodes BatchUpdateBlobsResponse with status code 0 for each digest.
-func MarshalBatchUpdateBlobsResponse(digests []RBEDigest) []byte {
-	var b []byte
-	for _, d := range digests {
-		var entry []byte
-		entry = appendProtoBytes(entry, 1, d.MarshalProto())
-		b = appendProtoBytes(b, 1, entry)
-	}
-	return b
-}
-
-// VerifyBatchUpdateBlobsResponse checks that every per-blob Response in BatchUpdateBlobsResponse succeeded (status.code == 0).
-func VerifyBatchUpdateBlobsResponse(data []byte) error {
-	return verifyBatchUpdateBlobsResponseDigests(data, nil)
-}
-
-func verifyBatchUpdateBlobsResponseDigests(data []byte, wantBlobs map[RBEDigest][]byte) error {
-	seen := 0
-	var acked map[RBEDigest]bool
-	if wantBlobs != nil {
-		acked = make(map[RBEDigest]bool, len(wantBlobs))
-	}
-	err := walkProtoFields(data, func(fieldNum int, wireType int, _ uint64, raw []byte) error {
-		if fieldNum == 1 && wireType == 2 {
-			seen++
-			var d RBEDigest
-			var hasDigest bool
-			var code uint64
-			var msg string
-			err := walkProtoFields(raw, func(fn int, wt int, _ uint64, r []byte) error {
-				switch fn {
-				case 1:
-					if wt == 2 {
-						var err error
-						d, err = UnmarshalRBEDigest(r)
-						if err != nil {
-							return err
-						}
-						hasDigest = true
-						return nil
-					}
-				case 2:
-					if wt == 2 {
-						return walkProtoFields(r, func(sfn int, swt int, sval uint64, sr []byte) error {
-							if sfn == 1 && swt == 0 {
-								code = sval
-							} else if sfn == 2 && swt == 2 {
-								msg = string(sr)
-							}
-							return nil
-						})
-					}
-				}
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-			if !hasDigest {
-				return fmt.Errorf("BatchUpdateBlobs response entry missing digest field")
-			}
-			if code != 0 {
-				return fmt.Errorf("BatchUpdateBlobs failed for %s: code %d (%s)", d, code, msg)
-			}
-			if wantBlobs != nil {
-				if _, ok := wantBlobs[d]; !ok {
-					return fmt.Errorf("BatchUpdateBlobs response returned unexpected digest %s", d)
-				}
-				if acked[d] {
-					return fmt.Errorf("BatchUpdateBlobs response contained duplicate acknowledgement for %s", d)
-				}
-				acked[d] = true
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	if wantBlobs != nil && seen != len(wantBlobs) {
-		return fmt.Errorf("BatchUpdateBlobs response count mismatch: got %d responses, want %d", seen, len(wantBlobs))
-	}
-	return nil
-}
-
-// MarshalBatchReadBlobsRequest encodes BatchReadBlobsRequest (1: instance_name, 2: repeated Digest).
-func MarshalBatchReadBlobsRequest(instanceName string, digests []RBEDigest) []byte {
-	return MarshalFindMissingBlobsRequest(instanceName, digests)
-}
-
-// UnmarshalBatchReadBlobsRequest decodes BatchReadBlobsRequest.
-func UnmarshalBatchReadBlobsRequest(data []byte) ([]RBEDigest, error) {
-	return UnmarshalFindMissingBlobsRequest(data)
-}
-
-// MarshalBatchReadBlobsResponse encodes BatchReadBlobsResponse (1: repeated Response{1: Digest, 2: data}).
-func MarshalBatchReadBlobsResponse(blobs map[RBEDigest][]byte) []byte {
-	var b []byte
-	keys := make([]RBEDigest, 0, len(blobs))
-	for d := range blobs {
-		keys = append(keys, d)
-	}
-	slices.SortFunc(keys, compareDigests)
-	for _, d := range keys {
-		var entry []byte
-		entry = appendProtoBytes(entry, 1, d.MarshalProto())
-		entry = appendProtoBytes(entry, 2, blobs[d])
-		b = appendProtoBytes(b, 1, entry)
-	}
-	return b
-}
-
-// UnmarshalBatchReadBlobsResponse decodes BatchReadBlobsResponse and checks per-blob status.code == 0.
-func UnmarshalBatchReadBlobsResponse(data []byte) (map[RBEDigest][]byte, error) {
-	out := make(map[RBEDigest][]byte)
-	err := walkProtoFields(data, func(fieldNum int, wireType int, _ uint64, raw []byte) error {
-		if fieldNum == 1 && wireType == 2 {
-			var d RBEDigest
-			var payload []byte
-			var code uint64
-			var msg string
-			err := walkProtoFields(raw, func(fn int, wt int, _ uint64, r []byte) error {
-				switch fn {
-				case 1:
-					if wt == 2 {
-						var err error
-						d, err = UnmarshalRBEDigest(r)
-						return err
-					}
-				case 2:
-					if wt == 2 {
-						payload = append([]byte(nil), r...)
-					}
-				case 3:
-					if wt == 2 {
-						return walkProtoFields(r, func(sfn int, swt int, sval uint64, sr []byte) error {
-							if sfn == 1 && swt == 0 {
-								code = sval
-							} else if sfn == 2 && swt == 2 {
-								msg = string(sr)
-							}
-							return nil
-						})
-					}
-				}
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-			if code != 0 {
-				return fmt.Errorf("BatchReadBlobs failed for %s: code %d (%s)", d, code, msg)
-			}
-			out[d] = payload
-		}
-		return nil
-	})
-	return out, err
-}
-
-// MarshalByteStreamWriteRequest encodes google.bytestream.WriteRequest (1: resource_name, 2: write_offset, 3: finish_write, 10: data).
-func MarshalByteStreamWriteRequest(resourceName string, writeOffset int64, finishWrite bool, data []byte) []byte {
-	var b []byte
-	b = appendProtoString(b, 1, resourceName)
-	b = appendProtoInt64(b, 2, writeOffset)
-	b = appendProtoBool(b, 3, finishWrite)
-	b = appendProtoBytes(b, 10, data)
-	return b
-}
-
-// UnmarshalByteStreamWriteRequest decodes google.bytestream.WriteRequest.
-func UnmarshalByteStreamWriteRequest(data []byte) (resourceName string, chunk []byte, finish bool, err error) {
-	err = walkProtoFields(data, func(fieldNum int, wireType int, val uint64, raw []byte) error {
-		switch fieldNum {
-		case 1:
-			if wireType == 2 {
-				resourceName = string(raw)
-			}
-		case 3:
-			if wireType == 0 {
-				finish = val != 0
-			}
-		case 10:
-			if wireType == 2 {
-				chunk = append([]byte(nil), raw...)
-			}
-		}
-		return nil
-	})
-	return resourceName, chunk, finish, err
-}
-
-// MarshalByteStreamWriteResponse encodes google.bytestream.WriteResponse (1: committed_size).
-func MarshalByteStreamWriteResponse(committedSize int64) []byte {
-	return appendProtoInt64(nil, 1, committedSize)
-}
-
-// UnmarshalByteStreamWriteResponse decodes committed_size (field 1) from google.bytestream.WriteResponse.
-func UnmarshalByteStreamWriteResponse(data []byte) (int64, error) {
-	var committedSize int64
-	err := walkProtoFields(data, func(fieldNum int, wireType int, val uint64, _ []byte) error {
-		if fieldNum == 1 && wireType == 0 {
-			committedSize = int64(val)
-		}
-		return nil
-	})
-	return committedSize, err
-}
-
-func verifyByteStreamWriteResponse(frames [][]byte, wantSize int64) error {
-	if len(frames) != 1 {
-		return fmt.Errorf("ByteStream.Write returned %d response frames, want 1", len(frames))
-	}
-	committedSize, err := UnmarshalByteStreamWriteResponse(frames[0])
-	if err != nil {
-		return fmt.Errorf("ByteStream.Write response decode failed: %w", err)
-	}
-	if committedSize != wantSize {
-		return fmt.Errorf("ByteStream.Write committed_size mismatch: got %d, want %d", committedSize, wantSize)
-	}
-	return nil
-}
-
-// MarshalByteStreamReadRequest encodes google.bytestream.ReadRequest (1: resource_name).
-func MarshalByteStreamReadRequest(resourceName string) []byte {
-	return appendProtoString(nil, 1, resourceName)
-}
-
-// UnmarshalByteStreamReadRequest decodes resource_name from google.bytestream.ReadRequest.
-func UnmarshalByteStreamReadRequest(data []byte) (string, error) {
-	var resName string
-	err := walkProtoFields(data, func(fieldNum int, wireType int, _ uint64, raw []byte) error {
-		if fieldNum == 1 && wireType == 2 {
-			resName = string(raw)
-		}
-		return nil
-	})
-	return resName, err
-}
-
-// MarshalByteStreamReadResponse encodes google.bytestream.ReadResponse (10: data).
-func MarshalByteStreamReadResponse(chunk []byte) []byte {
-	return appendProtoBytes(nil, 10, chunk)
-}
-
-// UnmarshalByteStreamReadResponse decodes data from google.bytestream.ReadResponse.
-func UnmarshalByteStreamReadResponse(data []byte) ([]byte, error) {
-	var chunk []byte
-	err := walkProtoFields(data, func(fieldNum int, wireType int, _ uint64, raw []byte) error {
-		if fieldNum == 10 && wireType == 2 {
-			chunk = append(chunk, raw...)
-		}
-		return nil
-	})
-	return chunk, err
-}
-
-func treeHasCIPDInternalSymlink(tree *RBETree) bool {
-	if tree == nil {
-		return false
-	}
-	var checkDir func(relDir string, dir RBEDirectory) bool
-	checkDir = func(relDir string, dir RBEDirectory) bool {
-		for _, sym := range dir.Symlinks {
-			if filepath.IsAbs(sym.Target) {
-				continue
-			}
-			cleaned := filepath.ToSlash(filepath.Clean(filepath.Join(relDir, sym.Target)))
-			if cleaned == ".cipd" || strings.HasPrefix(cleaned, ".cipd/") {
-				return true
-			}
-		}
-		for _, sub := range dir.Directories {
-			subRel := sub.Name
-			if relDir != "" {
-				subRel = filepath.Join(relDir, sub.Name)
-			}
-			if checkDir(subRel, sub) {
-				return true
-			}
-		}
-		return false
-	}
-	return checkDir("", tree.Root)
-}
-
-const (
-	maxRBETreeJSONBytes       = 32 << 20 // 32 MiB
-	staleRBECIPDTempDirMaxAge = 6 * time.Hour
-)
-
-func isRBEBlobNotFoundError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var statusErr *grpcStatusError
-	if errors.As(err, &statusErr) && statusErr.code == "5" {
-		return true
-	}
-	msg := err.Error()
-	return strings.Contains(msg, ": code 5 (") ||
-		strings.Contains(msg, "with status 5:") ||
-		strings.Contains(msg, "gRPC status 5:") ||
-		strings.Contains(msg, "BatchReadBlobs response missing blob ")
-}
-
+// resolveAndVerifyInstanceTree returns inst's tree from rbeClient's
+// PrebuiltTreeIndex if it has a valid tree matching rbeClient.InstanceName()
+// (when rbe_instance is set) and all of the tree's blobs are present in CAS.
+// Index errors and rbe_instance mismatches are logged and treated as a miss
+// unless ctx is done.
 func resolveAndVerifyInstanceTree(ctx context.Context, rbeClient RBEClient, inst PackageCacheInstance) (*RBETree, error) {
-	_, fromHash := SynthesizeABFSMapKey(inst.Name, inst.InstanceID)
-	toHashes, err := rbeClient.MapResults(ctx, fromHash)
-	if err != nil || len(toHashes) == 0 {
-		return nil, err
+	if rbeClient == nil {
+		return nil, nil
 	}
-
-	// Iterate backwards through all candidate mappings (since cacheman's /map-results
-	// may return multiple entries sorted lexicographically by SHA-1 hex, e.g. when an
-	// earlier mapping predated the JSON RBETree format).
-	for _, toHash := range slices.Backward(toHashes) {
-		toObj, ok, err := rbeClient.GetGitObject(ctx, toHash)
+	tree, err := rbeClient.ResolvePrebuiltTree(ctx, inst)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		log.Warningf(ctx, "ignoring prebuilt tree index for %s@%s: %v", inst.Name, inst.InstanceID, err)
+		return nil, nil
+	}
+	if tree == nil {
+		return nil, nil
+	}
+	if tree.RBEInstance != "" && tree.RBEInstance != rbeClient.InstanceName() {
+		log.Warningf(ctx, "ignoring prebuilt tree index for %s@%s: rbe_instance mismatch (index %q, client %q)", inst.Name, inst.InstanceID, tree.RBEInstance, rbeClient.InstanceName())
+		return nil, nil
+	}
+	if digests := tree.FileDigests(); len(digests) > 0 {
+		missing, err := rbeClient.FindMissingBlobs(ctx, digests)
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
-			continue
-		}
-		treeDigest, err := DecodeRBEResultGitBlob(toObj)
-		if err != nil || treeDigest.Hash == "" || treeDigest.SizeBytes <= 0 || treeDigest.SizeBytes > maxRBETreeJSONBytes {
-			continue
-		}
-		treeBlobMap, readErr := rbeClient.BatchReadBlobs(ctx, []RBEDigest{treeDigest})
-		if readErr != nil {
-			if isRBEBlobNotFoundError(readErr) {
-				continue
-			}
-			return nil, readErr
-		}
-		treeBytes, ok := treeBlobMap[treeDigest]
-		if !ok {
-			continue
-		}
-		parsedTree, parseErr := UnmarshalRBETree(treeBytes)
-		if parseErr != nil || treeHasCIPDInternalSymlink(parsedTree) {
-			continue
-		}
-		allDigests := append(parsedTree.FileDigests(), treeDigest)
-		missing, missErr := rbeClient.FindMissingBlobs(ctx, allDigests)
-		if missErr != nil {
-			return nil, missErr
-		}
 		if len(missing) > 0 {
-			continue
+			return nil, nil
 		}
-		return parsedTree, nil
 	}
-	return nil, nil
+	return tree, nil
 }
 
 // InstanceFetcher downloads and unpacks a single CIPD package instance into destDir.
 type InstanceFetcher func(ctx context.Context, inst PackageCacheInstance, destDir string, fetchTimeout uint) error
-
-// BuildDefaultCIPDInstanceEnsureContent constructs the ephemeral CIPD ensure file
-// content used by DefaultCIPDInstanceFetcher.
-func BuildDefaultCIPDInstanceEnsureContent(inst PackageCacheInstance, paranoidMode bool) string {
-	var content strings.Builder
-	for _, plat := range cipd.DefaultPlatforms() {
-		fmt.Fprintf(&content, "$VerifiedPlatform %s\n", plat)
-	}
-	content.WriteString("$OverrideInstallMode copy\n")
-	if paranoidMode {
-		content.WriteString("$ParanoidMode CheckPresence\n")
-	}
-	content.WriteString("\n")
-	fmt.Fprintf(&content, "%s %s\n", inst.Name, inst.InstanceID)
-	return content.String()
-}
-
-// DefaultCIPDInstanceFetcher extracts a single CIPD package instance directly into destDir
-// using an ephemeral ensure file without touching .jiri_root/packages.
-func DefaultCIPDInstanceFetcher(ctx context.Context, inst PackageCacheInstance, destDir string, fetchTimeout uint) error {
-	checkout := jiri.CheckoutFromContext(ctx)
-	if err := os.MkdirAll(destDir, 0755); err != nil {
-		return err
-	}
-	ensureFile, err := os.CreateTemp("", "jiri-rbe-ensure-*.ensure")
-	if err != nil {
-		return err
-	}
-	ensurePath := ensureFile.Name()
-	defer os.Remove(ensurePath)
-
-	paranoidMode := checkout == nil || checkout.CipdParanoidMode
-	if _, err := ensureFile.WriteString(BuildDefaultCIPDInstanceEnsureContent(inst, paranoidMode)); err != nil {
-		_ = ensureFile.Close()
-		return err
-	}
-	if err := ensureFile.Close(); err != nil {
-		return err
-	}
-	return cipd.Ensure(ctx, ensurePath, destDir, fetchTimeout)
-}
 
 func resolveABFSCacheDir(ctx context.Context, rbeClient RBEClient) string {
 	if seeder, ok := rbeClient.(interface{ ABFSCacheDir() string }); ok {
@@ -2617,28 +1315,13 @@ func resolveABFSCacheDir(ctx context.Context, rbeClient RBEClient) string {
 	return ""
 }
 
-func sweepStaleRBECIPDTempDirs(abfsCacheDir string, maxAge time.Duration) {
-	if abfsCacheDir == "" || maxAge <= 0 {
-		return
-	}
-	tmpDir := filepath.Join(abfsCacheDir, "tmp")
-	entries, err := os.ReadDir(tmpDir)
-	if err != nil {
-		return
-	}
-	cutoff := time.Now().Add(-maxAge)
-	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "jiri-rbe-cipd-") {
-			continue
+func packageCacheDirForWorkspace(ctx context.Context, wsRoot string) string {
+	if checkout := jiri.CheckoutFromContext(ctx); checkout != nil && filepath.Clean(checkout.Root) == filepath.Clean(wsRoot) {
+		if dir := checkout.PackageCacheDir(); dir != "" {
+			return dir
 		}
-		info, err := entry.Info()
-		if err != nil || !info.ModTime().Before(cutoff) {
-			continue
-		}
-		dirPath := filepath.Join(tmpDir, entry.Name())
-		makeDirectoriesWritable(dirPath)
-		_ = os.RemoveAll(dirPath)
 	}
+	return filepath.Join(wsRoot, jiri.RootMetaDir, "packages")
 }
 
 func ensureEmptyARIFile(abfsCacheDir string) error {
@@ -2684,226 +1367,6 @@ func makeDirectoriesWritable(rootDir string) {
 		}
 		return nil
 	})
-}
-
-func seedLocalARICache(abfsCacheDir string, filePaths map[RBEDigest]string) error {
-	if abfsCacheDir == "" || len(filePaths) == 0 {
-		return nil
-	}
-	for d, srcPath := range filePaths {
-		if d.SizeBytes == 0 {
-			if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
-				return err
-			}
-			continue
-		}
-		dstPath := ABFSARICachePath(abfsCacheDir, d)
-		if fi, err := os.Stat(dstPath); err == nil && fi.Size() == d.SizeBytes {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
-			return err
-		}
-		if err := os.Chmod(srcPath, 0444); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		if err := os.Rename(srcPath, dstPath); err == nil {
-			continue
-		}
-		// Fallback if srcPath was on a different filesystem from abfsCacheDir: stream-copy without loading into memory.
-		srcFile, err := os.Open(srcPath)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return err
-		}
-		tmpFile, err := os.CreateTemp(filepath.Dir(dstPath), ".ari-tmp-*")
-		if err != nil {
-			_ = srcFile.Close()
-			return err
-		}
-		tmpName := tmpFile.Name()
-		_, copyErr := io.Copy(tmpFile, srcFile)
-		_ = srcFile.Close()
-		closeErr := tmpFile.Close()
-		if copyErr != nil {
-			_ = os.Remove(tmpName)
-			return copyErr
-		}
-		if closeErr != nil {
-			_ = os.Remove(tmpName)
-			return closeErr
-		}
-		if err := os.Chmod(tmpName, 0444); err != nil {
-			_ = os.Remove(tmpName)
-			return err
-		}
-		if err := os.Rename(tmpName, dstPath); err != nil {
-			_ = os.Remove(tmpName)
-			return err
-		}
-	}
-	return nil
-}
-
-func uploadMissingBlobsFromPaths(
-	ctx context.Context,
-	rbeClient RBEClient,
-	missingDigests []RBEDigest,
-	filePaths map[RBEDigest]string,
-	treeDigest RBEDigest,
-	treeBytes []byte,
-) error {
-	if len(missingDigests) == 0 {
-		return nil
-	}
-	liveClient, isLive := rbeClient.(*LiveRBEClient)
-	batchMap := make(map[RBEDigest][]byte)
-	var batchBytes int64
-	flushBatch := func() error {
-		if len(batchMap) == 0 {
-			return nil
-		}
-		if err := rbeClient.BatchUpdateBlobs(ctx, batchMap); err != nil {
-			return err
-		}
-		batchMap = make(map[RBEDigest][]byte)
-		batchBytes = 0
-		return nil
-	}
-
-	for _, d := range missingDigests {
-		if d == treeDigest {
-			if int64(len(treeBytes)) > rbeBatchMaxSingleBlobBytes {
-				if err := flushBatch(); err != nil {
-					return err
-				}
-				if err := rbeClient.BatchUpdateBlobs(ctx, map[RBEDigest][]byte{d: treeBytes}); err != nil {
-					return err
-				}
-				continue
-			}
-			entryWireBytes := int64(len(treeBytes)) + rbePerBlobWireOverhead
-			if (batchBytes+entryWireBytes > rbeBatchMaxTotalBytes || len(batchMap) >= rbeBatchMaxCount) && len(batchMap) > 0 {
-				if err := flushBatch(); err != nil {
-					return err
-				}
-			}
-			batchMap[d] = treeBytes
-			batchBytes += entryWireBytes
-			continue
-		}
-
-		srcPath, ok := filePaths[d]
-		if !ok {
-			if d.SizeBytes == 0 && d == EmptyDirectoryDigest {
-				continue
-			}
-			return fmt.Errorf("missing file path for digest %s", d)
-		}
-		if d.SizeBytes > rbeBatchMaxSingleBlobBytes {
-			if err := flushBatch(); err != nil {
-				return err
-			}
-			if isLive {
-				if err := liveClient.byteStreamWriteFile(ctx, d, srcPath); err != nil {
-					return err
-				}
-			} else {
-				data, err := os.ReadFile(srcPath)
-				if err != nil {
-					return err
-				}
-				if err := rbeClient.BatchUpdateBlobs(ctx, map[RBEDigest][]byte{d: data}); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		entryWireBytes := d.SizeBytes + rbePerBlobWireOverhead
-		if (batchBytes+entryWireBytes > rbeBatchMaxTotalBytes || len(batchMap) >= rbeBatchMaxCount) && len(batchMap) > 0 {
-			if err := flushBatch(); err != nil {
-				return err
-			}
-		}
-		data, err := os.ReadFile(srcPath)
-		if err != nil {
-			return err
-		}
-		batchMap[d] = data
-		batchBytes += entryWireBytes
-	}
-	return flushBatch()
-}
-
-func populateInstanceTreeFromCIPD(
-	ctx context.Context,
-	rbeClient RBEClient,
-	inst PackageCacheInstance,
-	fetchInstance InstanceFetcher,
-	fetchTimeout uint,
-) (*RBETree, error) {
-	abfsCacheDir := resolveABFSCacheDir(ctx, rbeClient)
-	tmpBaseDir := ""
-	if abfsCacheDir != "" {
-		candidateTmp := filepath.Join(abfsCacheDir, "tmp")
-		if err := os.MkdirAll(candidateTmp, 0755); err == nil {
-			tmpBaseDir = candidateTmp
-		}
-	}
-	tmpInstDir, err := os.MkdirTemp(tmpBaseDir, "jiri-rbe-cipd-*")
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		makeDirectoriesWritable(tmpInstDir)
-		_ = os.RemoveAll(tmpInstDir)
-	}()
-
-	if err := fetchInstance(ctx, inst, tmpInstDir, fetchTimeout); err != nil {
-		return nil, fmt.Errorf("failed to sync CIPD instance %s (%s): %w", inst.Name, inst.InstanceID, err)
-	}
-
-	tree, filePaths, err := BuildTreeAndFilePathsFromInstanceDir(tmpInstDir)
-	if err != nil {
-		return nil, err
-	}
-	treeBytes := tree.MarshalJSONBytes()
-	treeDigest := DigestBytes(treeBytes)
-
-	allUploadDigests := make([]RBEDigest, 0, len(filePaths)+1)
-	for d := range filePaths {
-		allUploadDigests = append(allUploadDigests, d)
-	}
-	if _, exists := filePaths[treeDigest]; !exists {
-		allUploadDigests = append(allUploadDigests, treeDigest)
-	}
-	slices.SortFunc(allUploadDigests, compareDigests)
-
-	missingDigests, err := rbeClient.FindMissingBlobs(ctx, allUploadDigests)
-	if err != nil {
-		return nil, err
-	}
-	if err := uploadMissingBlobsFromPaths(ctx, rbeClient, missingDigests, filePaths, treeDigest, treeBytes); err != nil {
-		return nil, err
-	}
-
-	// Ensure any read-only (0555) directories unpacked by CIPD are writable before
-	// moving files out of tmpInstDir into <abfsCacheDir>/aris.
-	makeDirectoriesWritable(tmpInstDir)
-
-	// Move unpacked files into <abfsCacheDir>/aris/<sha1[:3]>/<sha1[3:]> BEFORE publishing
-	// the pointer in abfs-maps so casfs can open them immediately on the same host.
-	if err := seedLocalARICache(abfsCacheDir, filePaths); err != nil {
-		return nil, err
-	}
-
-	// Record the (pkgName, instanceID) -> treeDigest pointer in abfs-maps.
-	if err := RecordTreeDigestViaABFSMaps(ctx, rbeClient, inst.Name, inst.InstanceID, treeDigest); err != nil {
-		return nil, err
-	}
-	return tree, nil
 }
 
 var (
@@ -3167,14 +1630,14 @@ func treeContainsEmptyFile(tree *RBETree) bool {
 	return false
 }
 
-// EnsureDestinationViaRBE ensures that a WorkspaceDestination is materialized using
-// the Option 1 hybrid abfs-maps pointer ("cipd-rbe-req:v1:..." -> "cipd-rbe-tree:v1:...")
-// and RBE CAS blobs as a read-through / write-back cache, with casfs.ari_size
+// EnsureDestinationViaRBE ensures that a WorkspaceDestination is materialized
+// via the configured prebuilt tree index and RBE CAS with casfs.ari_size
 // virtualization and periodic stamp TTL refresh.
 //
-// On a cold RBE miss (or partial blob eviction during TTL refresh), each missing
-// CIPD instance is unpacked into an ephemeral temporary directory and cleaned up
-// immediately after uploading its blobs to RBE CAS, never touching .jiri_root/packages.
+// If any instance in dest misses the prebuilt tree index (404, index error,
+// rbe_instance mismatch, or missing CAS blobs), the entire destination falls
+// back to plain physical CIPD materialization (Virtualized: false) via
+// CIPDPrebuiltProvider without writing to RBE CAS.
 func EnsureDestinationViaRBE(
 	ctx context.Context,
 	wsRoot string,
@@ -3183,7 +1646,6 @@ func EnsureDestinationViaRBE(
 	fetchInstance InstanceFetcher,
 	setXattr func(path, attr string, data []byte) error,
 	fetchTimeout uint,
-	ttlRefresh time.Duration,
 ) (cacheHits, cacheMisses int, err error) {
 	if len(dest.Instances) == 0 {
 		return 0, 0, nil
@@ -3194,15 +1656,12 @@ func EnsureDestinationViaRBE(
 	if err := dest.validatePath(wsRoot); err != nil {
 		return 0, 0, err
 	}
-	if fetchInstance == nil {
-		fetchInstance = DefaultCIPDInstanceFetcher
-	}
 
 	abfsCacheDir := resolveABFSCacheDir(ctx, rbeClient)
 	destDir := dest.AbsDir(wsRoot)
 	stamp := dest.Stamp(wsRoot)
 	if fi, err := os.Lstat(destDir); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 && stamp.MatchesDestinationMode(dest, true) && dest.hasRequiredPaths(wsRoot) {
-		if !stamp.NeedsTTLRefresh(ttlRefresh, time.Now()) {
+		if !stamp.NeedsTTLRefresh(jiri.DefaultPrebuiltTTLRefresh, time.Now()) {
 			if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
 				return 0, 0, err
 			}
@@ -3222,7 +1681,7 @@ func EnsureDestinationViaRBE(
 	fi, fiErr := os.Lstat(destDir)
 	stampValid := fiErr == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 && stamp.MatchesDestinationMode(dest, true) && dest.hasRequiredPaths(wsRoot)
 	now := time.Now()
-	if stampValid && !stamp.NeedsTTLRefresh(ttlRefresh, now) {
+	if stampValid && !stamp.NeedsTTLRefresh(jiri.DefaultPrebuiltTTLRefresh, now) {
 		if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
 			return 0, 0, err
 		}
@@ -3230,71 +1689,79 @@ func EnsureDestinationViaRBE(
 	}
 
 	resolvedTrees := make([]*RBETree, len(dest.Instances))
-	allAlive := true
+	allResolved := true
 	for i, inst := range dest.Instances {
 		hitTree, err := resolveAndVerifyInstanceTree(ctx, rbeClient, inst)
 		if err != nil {
 			return 0, 0, err
 		}
 		resolvedTrees[i] = hitTree
-		if hitTree == nil {
-			allAlive = false
+		if hitTree != nil {
+			cacheHits++
+		} else {
+			cacheMisses++
+			allResolved = false
 		}
-	}
-	if stampValid && allAlive {
-		if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
-			return 0, 0, err
-		}
-		if err := stamp.Touch(now); err != nil {
-			return 0, 0, err
-		}
-		return len(dest.Instances), 0, nil
 	}
 
-	for i, inst := range dest.Instances {
-		if resolvedTrees[i] != nil {
-			if treeContainsEmptyFile(resolvedTrees[i]) {
+	if allResolved {
+		if stampValid {
+			if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
+				return 0, 0, err
+			}
+			if err := stamp.Touch(now); err != nil {
+				return 0, 0, err
+			}
+			return cacheHits, 0, nil
+		}
+
+		for _, tree := range resolvedTrees {
+			if treeContainsEmptyFile(tree) {
 				if err := ensureEmptyARIFile(abfsCacheDir); err != nil {
-					return cacheHits, cacheMisses, err
+					return cacheHits, 0, err
+				}
+				break
+			}
+		}
+
+		if err := cleanDestinationPreservingNestedDestinations(destDir); err != nil {
+			return cacheHits, 0, err
+		}
+
+		casfsARIs := make(map[string]string)
+		baseSetXattr := setXattr
+		if baseSetXattr == nil {
+			baseSetXattr = defaultSetCasfsXattr
+		}
+		effectiveSetXattr := func(path, attr string, data []byte) error {
+			if attr == CasfsARISizeXattr {
+				if rel, relErr := filepath.Rel(destDir, path); relErr == nil {
+					casfsARIs[filepath.Clean(rel)] = string(data)
 				}
 			}
-			cacheHits++
-			continue
+			return baseSetXattr(path, attr, data)
 		}
-		tree, err := populateInstanceTreeFromCIPD(ctx, rbeClient, inst, fetchInstance, fetchTimeout)
-		if err != nil {
-			return cacheHits, cacheMisses, err
-		}
-		resolvedTrees[i] = tree
-		cacheMisses++
-	}
 
-	if err := cleanDestinationPreservingNestedDestinations(destDir); err != nil {
-		return cacheHits, cacheMisses, err
-	}
-
-	casfsARIs := make(map[string]string)
-	baseSetXattr := setXattr
-	if baseSetXattr == nil {
-		baseSetXattr = defaultSetCasfsXattr
-	}
-	effectiveSetXattr := func(path, attr string, data []byte) error {
-		if attr == CasfsARISizeXattr {
-			if rel, relErr := filepath.Rel(destDir, path); relErr == nil {
-				casfsARIs[filepath.Clean(rel)] = string(data)
+		for _, tree := range resolvedTrees {
+			pruneOverwrittenCasfsARIs(casfsARIs, tree)
+			if err := MaterializeRBETreeVirtual(destDir, tree, effectiveSetXattr); err != nil {
+				return cacheHits, 0, err
 			}
 		}
-		return baseSetXattr(path, attr, data)
-	}
 
-	for _, tree := range resolvedTrees {
-		pruneOverwrittenCasfsARIs(casfsARIs, tree)
-		if err := MaterializeRBETreeVirtual(destDir, tree, effectiveSetXattr); err != nil {
-			return cacheHits, cacheMisses, err
+		if err := stamp.WriteWithMode(dest, true, casfsARIs); err != nil {
+			return cacheHits, 0, err
 		}
+		return cacheHits, 0, nil
 	}
 
-	if err := stamp.WriteWithMode(dest, true, casfsARIs); err != nil {
+	// All-or-nothing per destination: fall back to plain CIPD materialization
+	// (real physical files, Virtualized=false) without touching RBE CAS.
+	cipdProvider := &CIPDPrebuiltProvider{
+		cache:           NewPackageCache(packageCacheDirForWorkspace(ctx, wsRoot)),
+		instanceFetcher: fetchInstance,
+	}
+	if err := cipdProvider.EnsureDestinations(ctx, wsRoot, []WorkspaceDestination{dest}, fetchTimeout); err != nil {
 		return cacheHits, cacheMisses, err
 	}
 	return cacheHits, cacheMisses, nil
@@ -3312,14 +1779,6 @@ func appendProtoInt64(b []byte, fieldNum int, v int64) []byte {
 	}
 	b = appendProtoTag(b, fieldNum, 0)
 	return binary.AppendUvarint(b, uint64(v))
-}
-
-func appendProtoBool(b []byte, fieldNum int, v bool) []byte {
-	if !v {
-		return b
-	}
-	b = appendProtoTag(b, fieldNum, 0)
-	return append(b, 1)
 }
 
 func appendProtoString(b []byte, fieldNum int, s string) []byte {
@@ -3387,9 +1846,9 @@ func walkProtoFields(data []byte, fn func(fieldNum int, wireType int, val uint64
 			if len(data) < 4 {
 				return fmt.Errorf("truncated 32-bit field %d", fieldNum)
 			}
-			v := uint64(binary.LittleEndian.Uint32(data[:4]))
+			v := binary.LittleEndian.Uint32(data[:4])
 			data = data[4:]
-			if err := fn(fieldNum, wireType, v, nil); err != nil {
+			if err := fn(fieldNum, wireType, uint64(v), nil); err != nil {
 				return err
 			}
 		default:

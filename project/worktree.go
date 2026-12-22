@@ -1186,7 +1186,7 @@ func syncWorktreePackages(ctx context.Context, parentCheckout *jiri.Checkout, pk
 	}
 
 	checkout := jiri.CheckoutFromContext(ctx)
-	if checkout != nil && checkout.PrebuiltProvider != "" && checkout.PrebuiltProvider != jiri.DefaultPrebuiltProvider {
+	if checkout.UsePrebuiltTreeIndex() {
 		if err := FetchPackages(ctx, pkgs, DefaultPackageTimeout); err != nil {
 			return false, err
 		}
@@ -1282,7 +1282,7 @@ func resolvePkgForCurrentPlatform(pkg Package) (expectedPkgInstance, bool, error
 // can release the lock and fall back to FetchPackages.
 func tryLinkPackagesFromParentCache(ctx context.Context, parentCheckout *jiri.Checkout, pkgs Packages, hasInternalPkgs bool) (Packages, bool, bool, error) {
 	checkout := jiri.CheckoutFromContext(ctx)
-	if checkout.PrebuiltProvider != "" && checkout.PrebuiltProvider != jiri.DefaultPrebuiltProvider {
+	if checkout.UsePrebuiltTreeIndex() {
 		return nil, false, false, nil
 	}
 	cache := NewPackageCache(checkout.PackageCacheDir())

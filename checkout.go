@@ -40,9 +40,6 @@ const (
 	// rather than mutating it.
 	PreservePathEnv = "JIRI_PRESERVE_PATH"
 
-	// DefaultPrebuiltProvider is the default backend provider for prebuilt packages.
-	DefaultPrebuiltProvider = "cipd"
-
 	// DefaultPrebuiltTTLRefresh is the default maximum age of a workspace prebuilt
 	// .jiri_cache_hash stamp before jiri re-verifies and refreshes blob TTLs in
 	// RBE CAS (7 days, safely inside RBE's 14-30 day blob retention).
@@ -90,19 +87,14 @@ type Config struct {
 	// worktrees of this checkout. A relative path is relative to the checkout
 	// root. Empty means .jiri_root/worktrees.
 	WorktreesDir string `xml:"worktrees_dir,omitempty"`
-	// PrebuiltProvider selects the backend provider for prebuilt packages
-	// ("cipd" or "rbe-casfs").
-	PrebuiltProvider string `xml:"prebuilt_provider,omitempty"`
-	// PrebuiltTTLRefresh is the duration string (e.g. "168h") after which a cached
-	// RBE prebuilt stamp triggers a FindMissingBlobs TTL refresh check.
-	PrebuiltTTLRefresh string `xml:"prebuilt_ttl_refresh,omitempty"`
-	// RBEInstance is the REAPI v2 instance name used when prebuilt_provider is "rbe-casfs".
-	RBEInstance string `xml:"rbe_instance,omitempty"`
-	// RBEService is the REAPI v2 gRPC service address used when prebuilt_provider is "rbe-casfs".
-	RBEService string `xml:"rbe_service,omitempty"`
 	// ABFSCacheDir is the path to the local ABFS cacheman directory containing
-	// http.socket, socket, and blobs/.
+	// http.socket and aris/.
 	ABFSCacheDir string `xml:"abfs_cache_dir,omitempty"`
+	// PrebuiltTreeIndex is an optional gs://<bucket>/<prefix> URL holding
+	// <package>/<instance_id>.json RBETree files. When non-empty, jiri
+	// materializes indexed prebuilt packages as virtual casfs ARI stubs and
+	// falls back to CIPD on a miss.
+	PrebuiltTreeIndex string `xml:"prebuilt_tree_index,omitempty"`
 
 	// DelegatedCommands specifies jiri subcommands that should be delegated to an
 	// external tool (e.g. delegating "update" to "fuchsia-workspace sync").
@@ -200,11 +192,14 @@ type Checkout struct {
 	ExcludeDirs             []string
 	WorktreeParentRoot      string
 	WorktreeCurrentUpdateID string
-	PrebuiltProvider        string
-	PrebuiltTTLRefresh      time.Duration
-	RBEInstance             string
-	RBEService              string
 	ABFSCacheDir            string
+	PrebuiltTreeIndex       string
+}
+
+// UsePrebuiltTreeIndex reports whether prebuilt packages should be resolved
+// through the configured prebuilt tree index and casfs virtualization.
+func (c *Checkout) UsePrebuiltTreeIndex() bool {
+	return c != nil && strings.TrimSpace(c.PrebuiltTreeIndex) != ""
 }
 
 func (c *Checkout) PartialCloneFilter(remote string) string {
@@ -294,13 +289,11 @@ func newCheckout(ctx context.Context, flags TopLevelFlags, requiresRoot bool) (*
 	}
 
 	c := &Checkout{
-		Cwd:                cwd,
-		Root:               root,
-		Jobs:               flags.Jobs,
-		Attempts:           1,
-		PrebuiltProvider:   DefaultPrebuiltProvider,
-		PrebuiltTTLRefresh: DefaultPrebuiltTTLRefresh,
-		config:             &Config{},
+		Cwd:      cwd,
+		Root:     root,
+		Jobs:     flags.Jobs,
+		Attempts: 1,
+		config:   &Config{},
 	}
 
 	if root != "" {
@@ -343,20 +336,11 @@ func (c *Config) InheritParentPrebuilt(parentRoot string) {
 	if err != nil || parentCfg == nil {
 		return
 	}
-	if parentCfg.PrebuiltProvider != "" {
-		c.PrebuiltProvider = parentCfg.PrebuiltProvider
-	}
-	if parentCfg.PrebuiltTTLRefresh != "" {
-		c.PrebuiltTTLRefresh = parentCfg.PrebuiltTTLRefresh
-	}
-	if parentCfg.RBEInstance != "" {
-		c.RBEInstance = parentCfg.RBEInstance
-	}
-	if parentCfg.RBEService != "" {
-		c.RBEService = parentCfg.RBEService
-	}
 	if parentCfg.ABFSCacheDir != "" {
 		c.ABFSCacheDir = parentCfg.ABFSCacheDir
+	}
+	if parentCfg.PrebuiltTreeIndex != "" {
+		c.PrebuiltTreeIndex = parentCfg.PrebuiltTreeIndex
 	}
 }
 
@@ -389,14 +373,6 @@ func (c *Checkout) ApplyConfig(cfg *Config) error {
 		} else {
 			return fmt.Errorf("'config>partial' flag has been deprecated, use 'config>partialFilter' instead")
 		}
-	}
-	prebuiltTTLRefresh := DefaultPrebuiltTTLRefresh
-	if cfg.PrebuiltTTLRefresh != "" {
-		ttl, err := time.ParseDuration(cfg.PrebuiltTTLRefresh)
-		if err != nil || ttl <= 0 {
-			return fmt.Errorf("'config>prebuilt_ttl_refresh' should be a positive duration: %v", err)
-		}
-		prebuiltTTLRefresh = ttl
 	}
 	cache, err := findCache(cfg)
 	if err != nil {
@@ -434,14 +410,8 @@ func (c *Checkout) ApplyConfig(cfg *Config) error {
 	if len(c.ExcludeDirs) == 0 && cfg.ExcludeDirs == nil {
 		c.ExcludeDirs = []string{"out", "prebuilt"}
 	}
-	c.PrebuiltProvider = cfg.PrebuiltProvider
-	if c.PrebuiltProvider == "" {
-		c.PrebuiltProvider = DefaultPrebuiltProvider
-	}
-	c.PrebuiltTTLRefresh = prebuiltTTLRefresh
-	c.RBEInstance = cfg.RBEInstance
-	c.RBEService = cfg.RBEService
 	c.ABFSCacheDir = cfg.ABFSCacheDir
+	c.PrebuiltTreeIndex = cfg.PrebuiltTreeIndex
 	c.Cache = cache
 	return nil
 }

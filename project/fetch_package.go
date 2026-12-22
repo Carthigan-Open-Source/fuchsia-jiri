@@ -106,7 +106,7 @@ func FetchPackagePaths(ctx context.Context, relPaths []string, fetchTimeout uint
 	var isDestUpToDate func(WorkspaceDestination) bool
 	if provider.Name() == "rbe-casfs" {
 		isDestUpToDate = func(dest WorkspaceDestination) bool {
-			return isRBECasfsDestinationUpToDate(checkout.Root, checkout.PrebuiltTTLRefresh, dest)
+			return isRBECasfsDestinationUpToDate(checkout.Root, dest)
 		}
 	} else {
 		cache := NewPackageCache(checkout.PackageCacheDir())

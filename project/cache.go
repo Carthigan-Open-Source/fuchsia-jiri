@@ -34,7 +34,7 @@ import (
 func RunUnifiedPackageCachePipeline(ctx context.Context, activePkgs Packages, fetchTimeout uint) error {
 	checkout := jiri.CheckoutFromContext(ctx)
 	var dests []WorkspaceDestination
-	if checkout != nil && checkout.PrebuiltProvider == "rbe-casfs" {
+	if checkout.UsePrebuiltTreeIndex() {
 		standaloneCipd := filepath.Join(checkout.Root, ".cipd")
 		if _, err := os.Lstat(standaloneCipd); err == nil {
 			if err := os.RemoveAll(standaloneCipd); err != nil {
@@ -57,7 +57,7 @@ func RunUnifiedPackageCachePipeline(ctx context.Context, activePkgs Packages, fe
 	if err := provider.EnsureDestinations(ctx, checkout.Root, dests, fetchTimeout); err != nil {
 		return err
 	}
-	if checkout != nil && checkout.PrebuiltProvider == "rbe-casfs" {
+	if checkout.UsePrebuiltTreeIndex() {
 		return pruneRBECasfsLocalPackageCache(ctx, checkout, activePkgs)
 	}
 	return nil

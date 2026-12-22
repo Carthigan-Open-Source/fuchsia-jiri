@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/subcommands"
 	"go.fuchsia.dev/jiri"
@@ -25,33 +24,30 @@ const (
 type initCmd struct {
 	cmdBase
 
-	flagSet            *flag.FlagSet
-	cache              string
-	dissociate         bool
-	shared             bool
-	showAnalyticsData  bool
-	analyticsOpt       string
-	rewriteSsoToHttps  string
-	keepGitHooks       string
-	enableLockfile     string
-	lockfileName       string
-	prebuiltJSON       string
-	optionalAttrs      string
-	partial            bool
-	partialFilter      string
-	partialSkip        arrayFlag
-	offloadPackfiles   bool
-	cipdParanoid       string
-	cipdMaxThreads     int
-	packageCache       string
-	packageCachePath   string
-	worktreesDir       string
-	excludeDirs        arrayFlag
-	prebuiltProvider   string
-	prebuiltTTLRefresh string
-	rbeInstance        string
-	rbeService         string
-	abfsCacheDir       string
+	flagSet           *flag.FlagSet
+	cache             string
+	dissociate        bool
+	shared            bool
+	showAnalyticsData bool
+	analyticsOpt      string
+	rewriteSsoToHttps string
+	keepGitHooks      string
+	enableLockfile    string
+	lockfileName      string
+	prebuiltJSON      string
+	optionalAttrs     string
+	partial           bool
+	partialFilter     string
+	partialSkip       arrayFlag
+	offloadPackfiles  bool
+	cipdParanoid      string
+	cipdMaxThreads    int
+	packageCache      string
+	packageCachePath  string
+	worktreesDir      string
+	excludeDirs       arrayFlag
+	abfsCacheDir      string
+	prebuiltTreeIndex string
 }
 
 func (c *initCmd) Name() string     { return "init" }
@@ -96,11 +92,8 @@ func (c *initCmd) SetFlags(f *flag.FlagSet) {
 	f.StringVar(&c.packageCachePath, "package-cache-path", "", "Jiri package cache directory.")
 	f.StringVar(&c.worktreesDir, "worktrees-dir", "", "Directory where tools such as 'fx worktree' keep worktrees of this checkout. Relative paths are relative to the checkout root. Defaults to "+jiri.DefaultWorktreesDir+".")
 	f.Var(&c.excludeDirs, "exclude-dirs", "Directories to skip when searching for local projects (Default: out).")
-	f.StringVar(&c.prebuiltProvider, "prebuilt-provider", "", "Provider for fetching prebuilt packages (cipd or rbe-casfs).")
-	f.StringVar(&c.prebuiltTTLRefresh, "prebuilt-ttl-refresh", "", "TTL refresh window for RBE prebuilt cache stamps (e.g. 168h).")
-	f.StringVar(&c.rbeInstance, "rbe-instance", "", "Optional RBE instance name override when prebuilt-provider is rbe-casfs (defaults to RBEInstance from cacheman /read-config).")
-	f.StringVar(&c.rbeService, "rbe-service", "", "Optional RBE gRPC service address override when prebuilt-provider is rbe-casfs (defaults to RBERemote from cacheman /read-config).")
-	f.StringVar(&c.abfsCacheDir, "abfs-cache-dir", "", "Directory for local ABFS cacheman socket and blobs required when prebuilt-provider is rbe-casfs.")
+	f.StringVar(&c.abfsCacheDir, "abfs-cache-dir", "", "Directory for local ABFS cacheman http.socket and aris/ required when -prebuilt-tree-index is set.")
+	f.StringVar(&c.prebuiltTreeIndex, "prebuilt-tree-index", "", "Optional gs://<bucket>/<prefix> URL of <package>/<instance_id>.json RBETree files enabling casfs prebuilt virtualization.")
 }
 
 func (c *initCmd) Execute(ctx context.Context, f *flag.FlagSet, _ ...any) subcommands.ExitStatus {
@@ -291,34 +284,6 @@ func (c *initCmd) run(_ context.Context, args []string) error {
 		config.WorktreesDir = c.worktreesDir
 	}
 
-	if c.prebuiltProvider != "" {
-		switch c.prebuiltProvider {
-		case "cipd", "rbe-casfs":
-			config.PrebuiltProvider = c.prebuiltProvider
-		default:
-			return fmt.Errorf("'prebuilt-provider' should be one of cipd or rbe-casfs")
-		}
-	}
-
-	if c.prebuiltTTLRefresh != "" {
-		d, err := time.ParseDuration(c.prebuiltTTLRefresh)
-		if err != nil {
-			return fmt.Errorf("'prebuilt-ttl-refresh' should be a valid duration: %w", err)
-		}
-		if d <= 0 {
-			return fmt.Errorf("'prebuilt-ttl-refresh' should be a positive duration (got %q)", c.prebuiltTTLRefresh)
-		}
-		config.PrebuiltTTLRefresh = c.prebuiltTTLRefresh
-	} else if visitedFlags["prebuilt-ttl-refresh"] {
-		config.PrebuiltTTLRefresh = ""
-	}
-
-	if c.rbeInstance != "" || visitedFlags["rbe-instance"] {
-		config.RBEInstance = c.rbeInstance
-	}
-	if c.rbeService != "" || visitedFlags["rbe-service"] {
-		config.RBEService = c.rbeService
-	}
 	if c.abfsCacheDir != "" {
 		abfsDir := c.abfsCacheDir
 		if abfsDir == "~" || strings.HasPrefix(abfsDir, "~/") {
@@ -341,16 +306,19 @@ func (c *initCmd) run(_ context.Context, args []string) error {
 		config.ABFSCacheDir = ""
 	}
 
-	if config.PrebuiltProvider == "rbe-casfs" {
-		if config.PackageCachePath != "" {
-			if c.packageCachePath != "" || visitedFlags["package-cache-path"] {
-				return fmt.Errorf("cannot combine -package-cache-path with -prebuilt-provider=rbe-casfs")
-			}
-			config.PackageCachePath = ""
+	if c.prebuiltTreeIndex != "" {
+		rest, ok := strings.CutPrefix(c.prebuiltTreeIndex, "gs://")
+		bucket, _, _ := strings.Cut(rest, "/")
+		if !ok || bucket == "" {
+			return fmt.Errorf("'prebuilt-tree-index' should be a gs://<bucket>/<prefix> URL (got %q)", c.prebuiltTreeIndex)
 		}
-		if config.ABFSCacheDir == "" {
-			return fmt.Errorf("prebuilt-provider %q requires -abfs-cache-dir", config.PrebuiltProvider)
-		}
+		config.PrebuiltTreeIndex = c.prebuiltTreeIndex
+	} else if visitedFlags["prebuilt-tree-index"] {
+		config.PrebuiltTreeIndex = ""
+	}
+
+	if config.PrebuiltTreeIndex != "" && config.ABFSCacheDir == "" {
+		return fmt.Errorf("'prebuilt-tree-index' requires -abfs-cache-dir")
 	}
 
 	if err := config.Write(configPath); err != nil {

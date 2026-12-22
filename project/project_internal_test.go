@@ -1200,7 +1200,7 @@ func TestEnsureDestinationViaRBE_RejectsOverrideAbsDir(t *testing.T) {
 		}},
 		OverrideAbsDir: filepath.Join(t.TempDir(), "prebuilt", "tools", "pkg"),
 	}
-	_, _, err := EnsureDestinationViaRBE(ctx, checkout.Root, dest, nil, nil, nil, 5, 0)
+	_, _, err := EnsureDestinationViaRBE(ctx, checkout.Root, dest, nil, nil, nil, 5)
 	if err == nil || !strings.Contains(err.Error(), "OverrideAbsDir") {
 		t.Fatalf("expected EnsureDestinationViaRBE to reject OverrideAbsDir, got %v", err)
 	}
